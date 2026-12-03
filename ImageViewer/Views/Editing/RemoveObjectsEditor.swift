@@ -920,7 +920,7 @@ struct RemoveObjectsEditor: View {
         let w = CGFloat(picture.width), h = CGFloat(picture.height)
         let points = stroke.map { CGPoint(x: $0.x * w, y: (1 - $0.y) * h) }   // CG pixels, y up
         let diameter = strokeWidth * w
-        guard let mask = Self.strokeMask(points, diameter: diameter, closed: Self.isLoop(points, diameter: diameter),
+        guard let mask = Self.strokeMask(points, diameter: diameter, closed: Self.isLoop(points, diameter: diameter, enclosing: 0.3),
                                          width: picture.width, height: picture.height) else { return stroke = [] }
         remove(RemovalMark(mask: sourceMask(CIImage(cgImage: mask)), grow: 0, shadow: ShadowStep(point: CGPoint(x: 0.5, y: 0.5), painted: true)))
     }
@@ -1141,7 +1141,10 @@ struct RemoveObjectsEditor: View {
     }
 
     /// A stroke that comes back around to where it started and encloses more than it paints: circling something.
-    private static func isLoop(_ points: [CGPoint], diameter: CGFloat) -> Bool {
+    /// (`enclosing`: how much of what it paints it must enclose. A shadow circled with a broad brush encloses less
+    /// than the brush paints, and a ring of lifted shade round a dark middle is never what was meant: Remove
+    /// Shadows asks for three tenths.)
+    private static func isLoop(_ points: [CGPoint], diameter: CGFloat, enclosing: CGFloat = 1) -> Bool {
         guard points.count > 8, let first = points.first, let last = points.last else { return false }
         var length: CGFloat = 0
         var area: CGFloat = 0
@@ -1151,7 +1154,7 @@ struct RemoveObjectsEditor: View {
         }
         area += last.x * first.y - first.x * last.y
         let gap = hypot(last.x - first.x, last.y - first.y)
-        return length > 6 * diameter && gap < max(1.5 * diameter, 0.12 * length) && abs(area) / 2 > length * diameter
+        return length > 6 * diameter && gap < max(1.5 * diameter, 0.12 * length) && abs(area) / 2 > enclosing * length * diameter
     }
 
     /// A clicked object's outline, tinted, for showing over it while it's removed. `edged` (Change Objects'

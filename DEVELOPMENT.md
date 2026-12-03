@@ -290,7 +290,10 @@ There's no step there, so the depth is taken from the part of the edge that has 
 the whole edge counted, half a shadow painted came out half as deep, or was refused), and the edge is left where it
 was painted there instead of being moved to wherever the picture's own darker and lighter things would put it. The
 next piece, painted against the first, has lifted shade along one side and sunlit ground along the rest, and learns
-from the rest as usual.
+from the rest as usual. What the paint encloses counts as painted (a ring round a shadow means the shadow), and in
+this tool the editor fills a closed stroke that encloses three tenths of what it paints, where Remove Objects asks
+for all of it: with the brush as broad as it starts, a loop round a modest shadow painted more than it enclosed,
+and only the ring was lifted.
 
 *The light inside a shadow isn't the same all over.* Deep in one, less of the sky and of the sunlit ground reaches
 the shade than at its edge, where the curves are learned; on the photo the tool was built for (a square in Lisbon),

@@ -482,6 +482,30 @@ static int find_shadow(float *const lin[3], int w, int h, int seed_x, int seed_y
         long k = 0;
         for (long i = 0; i < n; i++) k += lim[i];
         if (k == 0) goto done;
+        // What the paint encloses is painted: a ring round a shadow (a loop too tight for the editor to have
+        // filled) means the shadow, and a ring of lifted shade round a dark middle is never what was meant.
+        {
+            int *queue = (int *)malloc(sizeof(int) * (size_t)n);
+            long head = 0, tail = 0;
+            memset(mask, 0, (size_t)n);                     // (mask: reached from the picture's edge without crossing paint)
+            for (int y = 0; y < gh; y++) {
+                for (int x = 0; x < gw; x++) {
+                    if (x != 0 && y != 0 && x != gw - 1 && y != gh - 1) continue;
+                    long i = (long)y * gw + x;
+                    if (!lim[i] && !mask[i]) { mask[i] = 1; queue[tail++] = (int)i; }
+                }
+            }
+            while (head < tail) {
+                int i = queue[head++];
+                int x = i % gw, y = i / gw;
+                if (x + 1 < gw && !lim[i + 1] && !mask[i + 1]) { mask[i + 1] = 1; queue[tail++] = i + 1; }
+                if (x > 0 && !lim[i - 1] && !mask[i - 1]) { mask[i - 1] = 1; queue[tail++] = i - 1; }
+                if (y + 1 < gh && !lim[i + gw] && !mask[i + gw]) { mask[i + gw] = 1; queue[tail++] = i + gw; }
+                if (y > 0 && !lim[i - gw] && !mask[i - gw]) { mask[i - gw] = 1; queue[tail++] = i - gw; }
+            }
+            for (long i = 0; i < n; i++) if (!lim[i] && !mask[i]) { lim[i] = 1; k++; }
+            free(queue);
+        }
         final = bnew(n);
         memcpy(final, lim, (size_t)n);
         if (by_color) {

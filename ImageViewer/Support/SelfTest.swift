@@ -2277,6 +2277,21 @@ enum SelfTest {
             } catch {
                 check(false, "part of a shadow painted over is lifted: \(error.localizedDescription)")
             }
+            // A ring painted round the first piece (a loop too tight for the editor to fill it): what it encloses
+            // is lifted with it.
+            let ring = (0..<(w * h)).map { i -> UInt8 in
+                let x = Double(i % w), y = Double(i / w)
+                let depth = ((y - 300) - 0.45 * (x - 400)) / (1 + 0.45 * 0.45).squareRoot()
+                return depth > -40 && x < 420 && !(depth > 30 && x > 70 && x < 350 && y < 530) ? 255 : 0
+            }
+            if let mask = ObjectSelection.image(ring, width: w, height: h), let lifted = try? await ObjectRemover.liftShadow(dark, after: [], at: CGPoint(x: 0.5, y: 0.5), painted: mask),
+               let got = rendered(dark, [lifted.removal]) {
+                var sum = 0.0, wanted = 0.0, count = 0.0
+                for y in 440..<500 { for x in 120..<280 { sum += Double(got[(y * w + x) * 4 + 1]); wanted += Double(want[(y * w + x) * 4 + 1]); count += 1 } }
+                check(abs(sum / count - wanted / count) < 9, String(format: "a ring painted round a shadow lifts what it encloses too (%.0f in its middle, the paving %.0f)", sum / count, wanted / count))
+            } else {
+                check(false, "lift a shadow with a ring painted round it")
+            }
         }
 
         // 3c. Shade that isn't lit alike all over: deeper in the shadow it's darker and bluer than at its edge (less
