@@ -13,6 +13,14 @@ private struct RemovalMark: @unchecked Sendable {
     var change: ChangeRequest? = nil
     /// A Clone & Heal stroke: what's painted is copied from this far away (image pixels, Core Image's y up).
     var clone: CloneStep? = nil
+    /// Remove Shadows: the shadow at this point lifted (normalized, top-left origin, in the image as decoded), or
+    /// with `painted`, the one `mask` marks.
+    var shadow: ShadowStep? = nil
+}
+
+private struct ShadowStep {
+    let point: CGPoint
+    let painted: Bool
 }
 
 private struct CloneStep {
@@ -36,8 +44,11 @@ private final class RemovalProgress {
 ///
 /// Clone & Heal paints with the picture itself: ⌥-click where to copy from, then paint where it goes; Heal blends
 /// it into the color and light there.
+///
+/// Remove Shadows lifts a shadow: click it (a clear one is found from the click) or paint over it, and what's
+/// in it is redrawn as it would look in the sun, from samples of the same surfaces in shade and in sun.
 struct RemoveObjectsEditor: View {
-    enum Mode { case remove, change, clone }
+    enum Mode { case remove, change, clone, shadow }
 
     @Environment(ViewerModel.self) private var model
     let mode: Mode
@@ -105,6 +116,11 @@ struct RemoveObjectsEditor: View {
     @State private var cloneOffset: CGSize?
     @State private var pickingSource = false
     @State private var heal = Prefs.cloneHeals
+
+    // Remove Shadows
+    /// What the lifts so far learned of this picture's shadows (what shade becomes in sun), for a shadow with
+    /// nothing sunlit beside it.
+    @State private var shadowLearned: [Float]?
 
     init(mode: Mode = .remove) {
         self.mode = mode
@@ -174,6 +190,7 @@ struct RemoveObjectsEditor: View {
         }
         .onAppear {
             start = model.currentEdits
+            if mode == .shadow { brush = Prefs.shadowBrush }
             if !method.isAvailable { method = .match }
             Task {
                 await render(initial: true)
@@ -381,9 +398,17 @@ struct RemoveObjectsEditor: View {
                     stroke = []
                     // (A click beside the picture, in the margin around it, isn't on anything.)
                     guard (0...1).contains(p.x), (0...1).contains(p.y) else { return }
-                    mode == .change ? select(at: p, subtract: option) : removeObject(at: p)
+                    switch mode {
+                    case .change: select(at: p, subtract: option)
+                    case .shadow: liftShadow(at: p)
+                    default: removeObject(at: p)
+                    }
                 } else {
-                    mode == .change ? selectStroke(subtract: option) : removeStroke()
+                    switch mode {
+                    case .change: selectStroke(subtract: option)
+                    case .shadow: liftShadowStroke()
+                    default: removeStroke()
+                    }
                 }
             }
     }
@@ -394,6 +419,7 @@ struct RemoveObjectsEditor: View {
         if let message { return message }
         if mode == .change { return changeHint }
         if mode == .clone { return cloneHint }
+        if mode == .shadow { return shadowHint }
         if busy {
             if let p = progress.value, p > 0 {
                 return method == .generate ? "Generating on this Mac… \(Int(p * 100))%" : "Removing… \(Int(p * 100))%"
@@ -409,6 +435,15 @@ struct RemoveObjectsEditor: View {
                 + (eraseInstalled || !GenerativeModel.isSupported ? "" : " (Using Match Photo: for Erase, the best fill, click Get the Model for Erase… below.)")
         }
         return "Removed. Paint or click to remove more; Try Again fills it differently, ⌘Z takes it back."
+    }
+
+    private var shadowHint: String {
+        if busy { return "Lifting the shadow…" }
+        if showOriginal { return "The original. Turn off Original to keep going." }
+        guard !removals.isEmpty else {
+            return "Click a shadow, or paint over it (circle it to take all inside). It's redrawn as it would look in the sun. Pinch or ⌘-scroll to zoom in."
+        }
+        return "Lifted. Paint over more that's in shade (things standing in it, another shadow); Strength eases the last one, ⌘Z takes it back."
     }
 
     private var cloneHint: String {
@@ -462,6 +497,7 @@ struct RemoveObjectsEditor: View {
                 case .remove: removeControls
                 case .change: changeControls
                 case .clone: cloneControls
+                case .shadow: shadowControls
                 }
                 Spacer()
                 Button { setZoom(zoom / 1.5, about: nil) } label: { Image(systemName: "minus.magnifyingglass") }
@@ -484,7 +520,7 @@ struct RemoveObjectsEditor: View {
             HStack(spacing: 10) {
                 Button { undo() } label: { Image(systemName: "arrow.uturn.backward") }
                     .disabled(busy || removals.isEmpty)
-                    .help("Undo the last removal (⌘Z)")
+                    .help(mode == .shadow ? "Take back the last shadow lifted (⌘Z)" : "Undo the last removal (⌘Z)")
                 Button { redo() } label: { Image(systemName: "arrow.uturn.forward") }
                     .disabled(busy || undone.isEmpty)
                     .help("Redo (⇧⌘Z)")
@@ -503,11 +539,19 @@ struct RemoveObjectsEditor: View {
                     Button("Try Again") { tryAgain() }
                         .disabled(busy || removals.isEmpty)
                         .help("Remove the last one again, filled differently (with the Fill chosen now)")
+                } else if mode == .shadow {
+                    Text("Strength")
+                        .foregroundStyle(.secondary)
+                    Slider(value: Binding(get: { strength }, set: { setStrength($0) }), in: 0...1) { Text("Strength") }
+                        .labelsHidden()
+                        .frame(width: 110)
+                        .disabled(busy || removals.isEmpty)
+                        .help("How much of the last shadow is lifted")
                 }
                 Toggle(isOn: $showOriginal) { Label("Original", systemImage: "eye") }
                     .toggleStyle(.button)
                     .disabled(busy || removals.isEmpty)
-                    .help(mode == .remove ? "Compare with the picture before these removals" : "Compare with the picture before these changes")
+                    .help(mode == .remove ? "Compare with the picture before these removals" : mode == .shadow ? "Compare with the picture with its shadows" : "Compare with the picture before these changes")
                 if mode == .change {
                     Button("Deselect") { clearSelection() }
                         .disabled(busy || selection == nil)
@@ -557,6 +601,13 @@ struct RemoveObjectsEditor: View {
             .controlSize(.small)
             .help("Erase uses \(RemovalModel.displayName), which runs on this Mac (a one-time download of \(DownloadableModel.removal.formattedSize))")
         }
+    }
+
+    @ViewBuilder
+    private var shadowControls: some View {
+        Label("Click a shadow, or paint over it", systemImage: "sun.max")
+            .foregroundStyle(.secondary)
+            .help("A clear shadow is found from a click. Paint over one a click doesn't find, or over things standing in the shade.")
     }
 
     @ViewBuilder
@@ -617,7 +668,7 @@ struct RemoveObjectsEditor: View {
 
     private func setBrush(_ value: Double) {
         brush = min(max(value, 8), 200)
-        Prefs.set(brush, PrefKey.removalBrush)
+        Prefs.set(brush, mode == .shadow ? PrefKey.shadowBrush : PrefKey.removalBrush)
     }
 
     private var allRemovals: [Removal] { (start.removals ?? []) + removals }
@@ -710,7 +761,15 @@ struct RemoveObjectsEditor: View {
                     Task { @MainActor in if relay.value != nil { relay.value = fraction } }
                     return flag.isSet
                 }
-                var removal = try await withTaskCancellationHandler {
+                var removal: Removal
+                if let shadow = mark.shadow {
+                    let lifted = try await ObjectRemover.liftShadow(d, after: earlier, at: shadow.point, painted: shadow.painted ? mark.mask : nil, learned: shadowLearned)
+                    shadowLearned = lifted.learned
+                    removal = lifted.removal
+                    // (A new lift shows fully.)
+                    strength = 1
+                } else {
+                removal = try await withTaskCancellationHandler {
                     if let clone = mark.clone {
                         return try await ObjectRemover.clone(d, after: earlier, mask: mark.mask, offset: clone.offset, heal: clone.heal)
                     }
@@ -726,6 +785,7 @@ struct RemoveObjectsEditor: View {
                     }
                 } onCancel: {
                     flag.set()
+                }
                 }
                 guard !Task.isCancelled else { return }
                 if mark.change != nil {
@@ -779,7 +839,8 @@ struct RemoveObjectsEditor: View {
     private func finish() {
         task?.cancel()
         if let url = model.currentURL, let d = model.decoded, !removals.isEmpty {
-            model.finishRemovingObjects(removals, url: url, decoded: d, operation: mode == .change ? .changeObjects : mode == .clone ? .cloneHeal : .removeObjects)
+            model.finishRemovingObjects(removals, url: url, decoded: d,
+                                        operation: mode == .change ? .changeObjects : mode == .clone ? .cloneHeal : mode == .shadow ? .removeShadows : .removeObjects)
         }
         model.activeTool = nil
     }
@@ -792,6 +853,23 @@ struct RemoveObjectsEditor: View {
         guard let picture else { return }
         let size = CGSize(width: picture.width, height: picture.height)
         switch DebugHooks.scene {
+        case "shadow":
+            // The brush over the shadow, about to be clicked.
+            if viewport.width > 0 {
+                let shown = shownRect(fitted: Self.fittedRect(picture, in: viewport))
+                let p = DebugHooks.point ?? CGPoint(x: 0.25, y: 0.8)
+                hover = CGPoint(x: shown.minX + p.x * shown.width, y: shown.minY + p.y * shown.height)
+            }
+        case "shadow-lift":
+            liftShadow(at: DebugHooks.point ?? CGPoint(x: 0.25, y: 0.8))
+        case "shadow-paint":
+            // A loop round the lower left, as someone circling a shadow there would paint it.
+            strokeWidth = 0.03
+            stroke = (0...40).map { i in
+                let a = Double(i) / 40 * 2 * Double.pi
+                return CGPoint(x: 0.3 + 0.27 * cos(a), y: 0.72 + 0.24 * sin(a))
+            }
+            liftShadowStroke()
         case "remove":
             // The boat, outlined as clicking it shows it.
             let point = CGPoint(x: 0.68, y: 0.345)
@@ -817,6 +895,30 @@ struct RemoveObjectsEditor: View {
         default:
             break
         }
+    }
+
+    // MARK: Remove Shadows
+
+    /// A click: the shadow found from that point (in the picture as shown; the engine works on the image's own
+    /// pixels).
+    private func liftShadow(at p: CGPoint) {
+        guard let picture, let d = model.decoded else { return }
+        let shown = CGSize(width: picture.width, height: picture.height)
+        let q = ObjectRemover.sourcePoint(CGPoint(x: p.x * shown.width, y: (1 - p.y) * shown.height), shownWith: start, shown: shown, size: d.pixelSize)
+        let point = CGPoint(x: min(max(q.x / d.pixelSize.width, 0), 1), y: min(max(1 - q.y / d.pixelSize.height, 0), 1))
+        remove(RemovalMark(mask: CIImage.empty(), grow: 0, shadow: ShadowStep(point: point, painted: false)))
+    }
+
+    /// A stroke: what's painted is the shadow (a loop, everything inside it); its edge is found again by where the
+    /// light steps.
+    private func liftShadowStroke() {
+        guard let picture else { return }
+        let w = CGFloat(picture.width), h = CGFloat(picture.height)
+        let points = stroke.map { CGPoint(x: $0.x * w, y: (1 - $0.y) * h) }   // CG pixels, y up
+        let diameter = strokeWidth * w
+        guard let mask = Self.strokeMask(points, diameter: diameter, closed: Self.isLoop(points, diameter: diameter),
+                                         width: picture.width, height: picture.height) else { return stroke = [] }
+        remove(RemovalMark(mask: sourceMask(CIImage(cgImage: mask)), grow: 0, shadow: ShadowStep(point: CGPoint(x: 0.5, y: 0.5), painted: true)))
     }
 
     // MARK: Clone & Heal

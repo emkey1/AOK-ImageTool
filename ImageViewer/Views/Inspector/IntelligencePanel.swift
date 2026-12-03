@@ -237,6 +237,10 @@ struct IntelligencePanel: View {
                     model.beginChangeObjects()
                 }
                 .disabled(!model.canRemoveObjects)
+                ActionButton("Remove Shadows…", systemImage: "sun.max") {
+                    model.beginRemoveShadows()
+                }
+                .disabled(!model.canRemoveObjects)
                 ActionButton("Copy Subject", systemImage: "doc.on.clipboard") {
                     ai.copySubject()
                 }

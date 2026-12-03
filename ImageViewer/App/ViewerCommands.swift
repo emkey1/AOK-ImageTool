@@ -332,6 +332,8 @@ struct ViewerCommands: Commands {
             Button("Change Objects…") { viewer?.beginChangeObjects() }
                 .keyboardShortcut("j", modifiers: [.command, .shift])
                 .disabled(!(viewer?.canRemoveObjects ?? false))
+            Button("Remove Shadows…") { viewer?.beginRemoveShadows() }
+                .disabled(!(viewer?.canRemoveObjects ?? false))
             Button("Adjust Objects…") { viewer?.beginAdjustingObjects() }
                 .disabled(!canEdit)
             Divider()

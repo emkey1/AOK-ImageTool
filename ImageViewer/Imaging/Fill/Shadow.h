@@ -1,0 +1,59 @@
+#ifndef IV_SHADOW_H
+#define IV_SHADOW_H
+
+#include <stdint.h>
+
+/// How many floats a plan keeps of what it learned of a picture's shadows (what shade becomes in sun, per
+/// channel), to use again where a later shadow in the same picture has nothing sunlit beside it.
+#define IV_SHADOW_TRANSFER 780
+
+/// The long side of the small copy of the picture a plan is made from.
+#define IV_SHADOW_WORK 1024
+
+typedef struct iv_shadow_plan iv_shadow_plan;
+
+/// Remove Shadows, first half: the shadow at a point found, and what lifting it takes worked out, on a small copy
+/// of the picture.
+///
+/// The shadow is found from the point, one of two ways: what's as dark as it there and joined to it, less the dark
+/// things its own edge shows to be sunlit (exact, where a shadow lies on paving or a wall); or, in a picture too
+/// busy for that (a field of flowers: a white one in shade is brighter than a dark one in sun), what's in shade
+/// there by the colors of the shade and of the sun, each thing in shade having its twin in the sun. Or the shadow
+/// is what `limit` marks (what was painted over). Either way its edge is found again by where the light steps.
+/// Along that edge, where the same surface lies in shade on one side and in sun on the other, the
+/// two are sampled in pairs (straight across the edge); from the pairs come what each level of shade becomes in
+/// sun (a curve per channel) and how much flatter the sunlit side's texture is, and the shaded side is redrawn by
+/// them. The shadow's soft edge is brought to the sunlit side's level distance by distance, so no line is left
+/// where it was. What's too bright to be a matte thing in shade (a reflection, a lamp) is left alone.
+///
+/// - rgb:    width * height * 3 floats: the small copy (IV_SHADOW_WORK on its long side, or the picture itself if
+///           smaller), linear light, rows top to bottom.
+/// - x, y:   the point clicked, 0...1 from the top left. (Not used with `limit`.)
+/// - limit:  width * height bytes, or NULL: what was painted over (more than half), which is then the shadow.
+/// - transfer: IV_SHADOW_TRANSFER floats. With `have_transfer` nonzero, what an earlier plan for this picture
+///           learned, used if this shadow's edge has no pairs to learn from. Filled with what this one learned.
+/// - plan:   out: the plan, to lay on with `iv_shadow_plan_apply` and free with `iv_shadow_plan_free`.
+/// - bounds: out: x, y, width, height (0...1 of the picture, from the top left) of what the plan changes.
+///
+/// A shadow found from a point has to show itself to be one (its step every channel darker and blue least, the
+/// same things either side of its edge, most of that edge the light's own); what's painted over is taken at its
+/// word.
+///
+/// Returns 0 with a plan; 1 when there's no shadow at the point (nothing darker than its surroundings and joined
+/// to it), or nothing was painted; 2 when what was found there doesn't show itself to be a shadow, or what was
+/// painted has nothing sunlit beside it to go by.
+int iv_shadow_plan_make(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
+                        float *transfer, int have_transfer, iv_shadow_plan **plan, double bounds[4]);
+
+/// Second half: the plan laid on the picture at full size, or on a part of it.
+///
+/// - rgba:   width * height * 4 floats, linear light: the part of the picture whose top left is at (x, y) in a
+///           picture full_width × full_height. On return the pixels `cover` covers hold the lifted picture
+///           (alpha untouched).
+/// - cover:  width * height bytes, out: how much of each pixel is the lifted picture (0 = none of it).
+void iv_shadow_plan_apply(const iv_shadow_plan *plan, float *rgba, int width, int height, int x, int y, int full_width, int full_height,
+                          uint8_t *cover);
+
+void iv_shadow_plan_free(iv_shadow_plan *plan);
+
+#endif

@@ -34,6 +34,9 @@ nonisolated enum RemovalMethod: String, Codable, CaseIterable, Identifiable, Sen
 
 nonisolated enum RemovalError: LocalizedError {
     case nothingMarked, noDescription, cancelled, failed
+    /// Remove Shadows: no shadow it can be sure of where it was clicked; too little painted over to tell a shadow
+    /// by; or nothing in the sun beside what was painted to go by.
+    case noShadow, tooLittlePainted, nothingSunlit
 
     var errorDescription: String? {
         switch self {
@@ -41,6 +44,9 @@ nonisolated enum RemovalError: LocalizedError {
         case .noDescription: "Describe what Generate should put there, or choose Erase to just remove it."
         case .cancelled: "Removing was cancelled."
         case .failed: "That couldn't be removed."
+        case .noShadow: "No clear shadow was found there. Paint over the shadow instead."
+        case .tooLittlePainted: "That's too little to tell the shadow by. Paint over more of it."
+        case .nothingSunlit: "That shadow has nothing in the sun beside it to go by. Paint over a shadow that lies on something sunlit, first."
         }
     }
 }
@@ -299,6 +305,107 @@ nonisolated enum ObjectRemover {
         let path = try RemovalStore.save(picture)
         return Removal(path: path, rect: CGRect(x: rect.minX / full.width, y: 1 - rect.maxY / full.height,
                                                 width: rect.width / full.width, height: rect.height / full.height))
+    }
+
+    #if DEBUG
+    /// Where `liftShadow` writes the small copy it plans on (width, height, then linear RGB floats), if anywhere.
+    nonisolated(unsafe) static var shadowWorkDump: URL?
+    #endif
+
+    /// Remove Shadows: the shadow at `point` (normalized, top-left origin, in the image as decoded), or the one
+    /// `painted` marks (a mask on the image's own pixels), lifted so what's in it looks as it would in the sun: a
+    /// patch over `decoded` as the `earlier` changes left it (the C engine, `iv_shadow_plan_make` and
+    /// `iv_shadow_plan_apply`). `learned` is what an earlier lift in this picture learned of its shadows, for one
+    /// with nothing sunlit beside it; it comes back with what this one learned.
+    ///
+    /// The engine works in linear light (an HDR photo's sunlit side is brighter than white, and its shade is to be
+    /// lifted to that): a small copy to plan on, then the part of the picture the plan changes, a band at a time.
+    @concurrent
+    static func liftShadow(_ decoded: DecodedImage, after earlier: [Removal], at point: CGPoint, painted: CIImage? = nil,
+                           learned: [Float]? = nil) async throws -> (removal: Removal, learned: [Float]) {
+        let renderer = EditRenderer.shared
+        var e = EditState()
+        e.removals = earlier.isEmpty ? nil : earlier
+        let source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+        let full = source.extent
+        let W = Int(full.width), H = Int(full.height)
+        guard W >= 32, H >= 32, let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { throw RemovalError.noShadow }
+        // The small copy (the picture itself when it's small).
+        let scale = min(1, CGFloat(IV_SHADOW_WORK) / max(full.width, full.height))
+        let w = max(1, Int((full.width * scale).rounded())), h = max(1, Int((full.height * scale).rounded()))
+        func small(_ image: CIImage) -> CIImage {
+            scale >= 1 ? image : image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+        }
+        let workRect = CGRect(x: 0, y: 0, width: w, height: h)
+        var rgba = [Float](repeating: 0, count: w * h * 4)
+        rgba.withUnsafeMutableBytes {
+            renderer.context.render(small(source).clampedToExtent().cropped(to: workRect), toBitmap: $0.baseAddress!, rowBytes: w * 16, bounds: workRect, format: .RGBAf, colorSpace: linear)
+        }
+        var rgb = [Float](repeating: 0, count: w * h * 3)
+        for i in 0..<(w * h) { rgb[i * 3] = rgba[i * 4]; rgb[i * 3 + 1] = rgba[i * 4 + 1]; rgb[i * 3 + 2] = rgba[i * 4 + 2] }
+        let limit = painted.map { renderer.context.renderGray(small($0).cropped(to: workRect), bounds: workRect) }
+        #if DEBUG
+        // (For the lab: the small copy as the engine gets it, to try the engine on outside the app.)
+        if let url = shadowWorkDump {
+            var data = Data()
+            withUnsafeBytes(of: Int32(w)) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: Int32(h)) { data.append(contentsOf: $0) }
+            rgb.withUnsafeBytes { data.append(contentsOf: $0) }
+            try? data.write(to: url)
+        }
+        #endif
+        var transfer = learned ?? []
+        let had: Int32 = transfer.count == Int(IV_SHADOW_TRANSFER) ? 1 : 0
+        if had == 0 { transfer = [Float](repeating: 0, count: Int(IV_SHADOW_TRANSFER)) }
+        var plan: OpaquePointer?
+        var bounds = [Double](repeating: 0, count: 4)
+        let status: Int32
+        if let limit {
+            status = limit.withUnsafeBufferPointer {
+                iv_shadow_plan_make(rgb, Int32(w), Int32(h), Double(point.x), Double(point.y), $0.baseAddress, &transfer, had, &plan, &bounds)
+            }
+        } else {
+            status = iv_shadow_plan_make(rgb, Int32(w), Int32(h), Double(point.x), Double(point.y), nil, &transfer, had, &plan, &bounds)
+        }
+        // (A click that comes to nothing has one thing to say, whichever way it failed: paint over it instead.)
+        guard status == 0, let plan else {
+            throw painted == nil ? RemovalError.noShadow : status == 1 ? RemovalError.tooLittlePainted : RemovalError.nothingSunlit
+        }
+        defer { iv_shadow_plan_free(plan) }
+
+        // The part of the picture it changes (pixels from the top left), lifted a band at a time, and kept as the
+        // other patches are: 8 bits in the picture's own color space.
+        let bx = max(0, Int((bounds[0] * Double(W)).rounded(.down))), by = max(0, Int((bounds[1] * Double(H)).rounded(.down)))
+        let bw = min(W - bx, Int((bounds[2] * Double(W)).rounded(.up)) + 1), bh = min(H - by, Int((bounds[3] * Double(H)).rounded(.up)) + 1)
+        guard bw > 0, bh > 0 else { throw RemovalError.noShadow }
+        let space = CGColorSpaceCreateCopyWithStandardRange(renderer.outputColorSpace(for: decoded))
+        var pixels = [UInt8](repeating: 0, count: bw * bh * 4), cover = [UInt8](repeating: 0, count: bw * bh)
+        let rows = max(64, 4_000_000 / bw)
+        var band = [Float](repeating: 0, count: bw * min(rows, bh) * 4)
+        var y = 0
+        while y < bh {
+            let n = min(rows, bh - y)
+            // (Core Image's rows run upward: this band's are these.)
+            let rect = CGRect(x: full.minX + CGFloat(bx), y: full.maxY - CGFloat(by + y + n), width: CGFloat(bw), height: CGFloat(n))
+            band.withUnsafeMutableBytes {
+                renderer.context.render(source, toBitmap: $0.baseAddress!, rowBytes: bw * 16, bounds: rect, format: .RGBAf, colorSpace: linear)
+            }
+            cover.withUnsafeMutableBufferPointer { cov in
+                iv_shadow_plan_apply(plan, &band, Int32(bw), Int32(n), Int32(bx), Int32(by + y), Int32(W), Int32(H), cov.baseAddress! + y * bw)
+            }
+            let lifted = band.withUnsafeBytes {
+                CIImage(bitmapData: Data(bytes: $0.baseAddress!, count: bw * n * 16), bytesPerRow: bw * 16, size: CGSize(width: bw, height: n), format: .RGBAf, colorSpace: linear)
+            }
+            pixels.withUnsafeMutableBytes {
+                renderer.context.render(lifted, toBitmap: $0.baseAddress! + y * bw * 4, rowBytes: bw * 4, bounds: CGRect(x: 0, y: 0, width: bw, height: n), format: .RGBA8, colorSpace: space)
+            }
+            y += n
+        }
+        guard cover.contains(where: { $0 > 0 }) else { throw RemovalError.noShadow }
+        guard let picture = patch(pixels, cover: cover, width: bw, height: bh, space: space) else { throw RemovalError.failed }
+        let path = try RemovalStore.save(picture)
+        let rect = CGRect(x: CGFloat(bx) / full.width, y: CGFloat(by) / full.height, width: CGFloat(bw) / full.width, height: CGFloat(bh) / full.height)
+        return (Removal(path: path, rect: rect), transfer)
     }
 
     /// The area worked on (Core Image pixels): `marked` with room around it, square where the image allows,

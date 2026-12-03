@@ -2056,6 +2056,260 @@ enum SelfTest {
         }
     }
 
+    /// Remove Shadows: a shadow over a textured picture (made here, so what's under it is known) is found from a
+    /// click and lifted to what's under it, with no line where its edge was and nothing changed outside it; a
+    /// shallow one over a busier picture is lifted when painted over, roughly; a click where there's no shadow, or
+    /// on a busy picture's dark parts, finds none; a lamp in the shade is left alone; a patch painted in the middle
+    /// of a shadow needs what an earlier lift learned; Strength eases it; Done saves a stacked copy.
+    /// (`AOK_SELFTEST_ONLY=shadow` runs just these.)
+    private static func shadowChecks(out: URL) async {
+        let w = 800, h = 600
+        func hash(_ a: Int, _ b: Int) -> Double {
+            var x = UInt64(truncatingIfNeeded: a &* 73856093 ^ b &* 19349663) &* 0x9E3779B97F4A7C15
+            x ^= x >> 29; x &*= 0xBF58476D1CE4E5B9; x ^= x >> 32
+            return Double(x % 10_000) / 10_000
+        }
+        func srgb(_ l: Double) -> UInt8 { UInt8(max(0, min(255, ((l <= 0.0031308 ? l * 12.92 : 1.055 * pow(l, 1 / 2.4) - 0.055) * 255).rounded()))) }
+        // Paving: stones of uneven brightness with dark joints; a red band across it, and a white mark (things of
+        // other colors the shadow falls on too). `busy`: patches of many colors and brightnesses instead.
+        func scene(busy: Bool) -> [Double] {
+            var px = [Double](repeating: 0, count: w * h * 3)
+            for y in 0..<h {
+                for x in 0..<w {
+                    var c: (Double, Double, Double)
+                    if busy {
+                        let k = hash(x / 23, y / 19), k2 = hash(x / 23 + 7, y / 19 + 3), k3 = hash(x / 23 + 31, y / 19 + 11)
+                        c = (0.04 + 0.7 * k, 0.04 + 0.6 * k2, 0.03 + 0.5 * k3)
+                        let fine = 0.8 + 0.4 * hash(x / 3, y / 3)
+                        c = (c.0 * fine, c.1 * fine, c.2 * fine)
+                    } else {
+                        let stone = 0.78 + 0.44 * hash(x / 11, y / 9)
+                        let joint = (x % 11 == 0 || y % 9 == 0) ? 0.45 : 1.0
+                        let grain = 0.93 + 0.14 * hash(x, y)
+                        c = (0.30 * stone * joint * grain, 0.22 * stone * joint * grain, 0.16 * stone * joint * grain)
+                        if abs((x - 2 * y) - 120) < 26 { c = (0.55 * grain, 0.06 * grain, 0.05 * grain) }
+                        if (500..<560).contains(x) && (430..<446).contains(y) { c = (0.8 * grain, 0.8 * grain, 0.78 * grain) }
+                    }
+                    px[(y * w + x) * 3] = c.0; px[(y * w + x) * 3 + 1] = c.1; px[(y * w + x) * 3 + 2] = c.2
+                }
+            }
+            return px
+        }
+        // How much of the sun's light each pixel loses, 0...1: below a slanted line, or within a blob; soft-edged.
+        func shade(blob: Bool) -> [Double] {
+            (0..<(w * h)).map { i in
+                let x = Double(i % w), y = Double(i / w)
+                let dist = blob ? (1 - (pow((x - 330) / 190, 2) + pow((y - 350) / 140, 2)).squareRoot()) * 150
+                                : ((y - 300) - 0.45 * (x - 400)) / (1 + 0.45 * 0.45).squareRoot()
+                let t = max(0, min(1, dist / 6 + 0.5))
+                return t * t * (3 - 2 * t)
+            }
+        }
+        func picture(_ name: String, _ linear: [Double]) -> DecodedImage? {
+            var bytes = [UInt8](repeating: 255, count: w * h * 4)
+            for i in 0..<(w * h) { for c in 0..<3 { bytes[i * 4 + c] = srgb(linear[i * 3 + c]) } }
+            let url = out.appendingPathComponent(name)
+            guard let ctx = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                  let image = ctx.makeImage(),
+                  (try? ImageWriter.write(image, to: url, format: .png, quality: 1, sourceProperties: [:], metadata: .keepAll)) != nil
+            else { return nil }
+            return try? ImageDecoder.decode(url: url, page: 0, allowHDR: false)
+        }
+        func shaded(_ linear: [Double], _ m: [Double], gain: (Double, Double, Double)) -> [Double] {
+            var o = linear
+            for i in 0..<(w * h) {
+                o[i * 3] *= 1 - m[i] * (1 - 1 / gain.0); o[i * 3 + 1] *= 1 - m[i] * (1 - 1 / gain.1); o[i * 3 + 2] *= 1 - m[i] * (1 - 1 / gain.2)
+            }
+            return o
+        }
+        func rgba(_ image: CGImage) -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let ctx = CGContext(data: &px, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return px
+        }
+        func rendered(_ d: DecodedImage, _ removals: [Removal]) -> [UInt8]? {
+            var e = EditState()
+            e.removals = removals.isEmpty ? nil : removals
+            return EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image.width == w ? rgba(EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)!.image) : nil
+        }
+        // Mean difference from the picture without its shadow (sRGB levels): in the shadow, along its edge, and outside.
+        func errors(_ got: [UInt8], _ want: [UInt8], _ m: [Double]) -> (inside: Double, edge: Double, outside: Double) {
+            var sums = (0.0, 0.0, 0.0), counts = (0.0, 0.0, 0.0)
+            for i in 0..<(w * h) {
+                let e = (0..<3).reduce(0.0) { $0 + abs(Double(got[i * 4 + $1]) - Double(want[i * 4 + $1])) } / 3
+                if m[i] > 0.02 && m[i] < 0.98 { sums.1 += e; counts.1 += 1 }
+                else if m[i] >= 0.98 { sums.0 += e; counts.0 += 1 }
+                else { sums.2 += e; counts.2 += 1 }
+            }
+            return (sums.0 / max(counts.0, 1), sums.1 / max(counts.1, 1), sums.2 / max(counts.2, 1))
+        }
+        func text(_ e: (inside: Double, edge: Double, outside: Double)) -> String {
+            String(format: "%.1f in it, %.1f along its edge, %.2f outside", e.inside, e.edge, e.outside)
+        }
+
+        // 1. A deep shadow across paving, clicked.
+        let paving = scene(busy: false), half = shade(blob: false)
+        guard let plain = picture("shadow-paving.png", paving),
+              let dark = picture("shadow-paving-shaded.png", shaded(paving, half, gain: (12, 13, 6))),
+              let want = rendered(plain, []), let before = rendered(dark, [])
+        else { return check(false, "make the pictures for Remove Shadows") }
+        let was = errors(before, want, half)
+        var learned: [Float]?
+        do {
+            let lifted = try await ObjectRemover.liftShadow(dark, after: [], at: CGPoint(x: 0.2, y: 0.8))
+            learned = lifted.learned
+            if let got = rendered(dark, [lifted.removal]) {
+                let now = errors(got, want, half)
+                check(now.inside < 9 && now.inside < was.inside / 6 && now.edge < 14 && now.outside < 0.6,
+                      "a shadow clicked is lifted to what's under it, with no line at its edge (\(text(now)); it was \(text(was)))")
+                if let cg = EditRenderer.shared.renderSync(dark, edits: { var e = EditState(); e.removals = [lifted.removal]; return e }(), maxDimension: nil)?.image {
+                    writeJPEG(cg, to: out.appendingPathComponent("shadow-paving-lifted.jpg"))
+                }
+                // Strength: half of it shows.
+                var eased = lifted.removal
+                eased.opacity = 0.5
+                if let half_ = rendered(dark, [eased]) {
+                    let i = (480 * w + 150) * 4
+                    let a = Int(before[i + 1]), b = Int(got[i + 1]), c = Int(half_[i + 1])
+                    check(c > a + (b - a) / 4 && c < b - (b - a) / 8, "Strength eases the lift (\(a) in shade, \(c) at half, \(b) lifted)")
+                }
+            } else {
+                check(false, "render a lifted shadow")
+            }
+            let r = lifted.removal.rect
+            check(r.minX < 0.02 && r.maxY > 0.98 && r.minY > 0.15 && r.minY < 0.22 && r.width > 0.9, "the patch covers the shadow and not the rest (\(String(format: "%.2f %.2f %.2f %.2f", r.minX, r.minY, r.width, r.height)))")
+        } catch {
+            check(false, "a shadow clicked is lifted: \(error.localizedDescription)")
+        }
+
+        // 2. Where there's no shadow, a click finds none.
+        do {
+            _ = try await ObjectRemover.liftShadow(plain, after: [], at: CGPoint(x: 0.2, y: 0.8))
+            check(false, "a click on a picture without a shadow finds none")
+        } catch {
+            check((error as? RemovalError).map { if case .noShadow = $0 { true } else { false } } == true,
+                  "a click on a picture without a shadow finds none (“\(error.localizedDescription)”)")
+        }
+
+        // 3. A shallow shadow over a busy picture (patches of every color: nothing to tell it by but the colors of
+        //    the shade and of the sun): a click lifts it, or declines; it's never made worse. Painting over it lifts it.
+        let busy = scene(busy: true), blob = shade(blob: true)
+        if let busyPlain = picture("shadow-busy.png", busy), let busyDark = picture("shadow-busy-shaded.png", shaded(busy, blob, gain: (4, 4.4, 2.6))),
+           let busyWant = rendered(busyPlain, []), let busyBefore = rendered(busyDark, []) {
+            let busyWas = errors(busyBefore, busyWant, blob)
+            var clicked = "declined", clickFine = true
+            do {
+                let lifted = try await ObjectRemover.liftShadow(busyDark, after: [], at: CGPoint(x: 0.41, y: 0.58))
+                if let got = rendered(busyDark, [lifted.removal]) {
+                    let now = errors(got, busyWant, blob)
+                    clicked = "lifted: \(text(now))"
+                    clickFine = now.inside < busyWas.inside / 2 && now.edge < busyWas.edge * 1.2 && now.outside < 1.5
+                }
+            } catch {}
+            // Painted roughly: the shadow, a dozen pixels too far here and short there.
+            let rough = (0..<(w * h)).map { i -> UInt8 in
+                let x = Double(i % w), y = Double(i / w)
+                let wobble = 12 * sin(x / 37) * sin(y / 29)
+                return (1 - (pow((x - 330) / (190 + wobble), 2) + pow((y - 350) / (140 + wobble), 2)).squareRoot()) > 0 ? 255 : 0
+            }
+            if let mask = ObjectSelection.image(rough, width: w, height: h) {
+                do {
+                    let lifted = try await ObjectRemover.liftShadow(busyDark, after: [], at: CGPoint(x: 0.5, y: 0.5), painted: mask)
+                    if let got = rendered(busyDark, [lifted.removal]) {
+                        let now = errors(got, busyWant, blob)
+                        check(clickFine && now.inside < busyWas.inside / 3 && now.edge < busyWas.edge && now.outside < 1.5,
+                              "a shallow shadow on a busy picture is lifted from a click or declined (\(clicked)), and lifted when painted over (\(text(now)); it was \(text(busyWas)))")
+                    }
+                } catch {
+                    check(false, "a shadow painted over is lifted: \(error.localizedDescription)")
+                }
+            }
+        }
+
+        // 3b. A shadow circled, the paint running well over its edge onto the sunlit paving (as a broad brush does):
+        //     the paint is trimmed to the shade in it, and the paving round it left as it was.
+        let over = (0..<(w * h)).map { i -> UInt8 in
+            let x = Double(i % w), y = Double(i / w)
+            return ((y - 300) - 0.45 * (x - 400)) / (1 + 0.45 * 0.45).squareRoot() > -45 ? 255 : 0
+        }
+        if let mask = ObjectSelection.image(over, width: w, height: h) {
+            do {
+                let lifted = try await ObjectRemover.liftShadow(dark, after: [], at: CGPoint(x: 0.5, y: 0.5), painted: mask)
+                if let got = rendered(dark, [lifted.removal]) {
+                    let now = errors(got, want, half)
+                    check(now.inside < 9 && now.edge < 14 && now.outside < 1.0,
+                          "a shadow painted over with 45 pixels to spare all round is lifted, and the sunlit paving in the paint left alone (\(text(now)))")
+                }
+            } catch {
+                check(false, "a shadow painted over generously is lifted: \(error.localizedDescription)")
+            }
+        }
+
+        // 4. A lamp in the shade (too bright to be a matte thing there) is left as it is.
+        var lit = shaded(paving, half, gain: (12, 13, 6))
+        for y in 470..<500 { for x in 300..<340 { lit[(y * w + x) * 3] = 0.85; lit[(y * w + x) * 3 + 1] = 0.8; lit[(y * w + x) * 3 + 2] = 0.6 } }
+        if let lamp = picture("shadow-lamp.png", lit), let lampBefore = rendered(lamp, []),
+           let lifted = try? await ObjectRemover.liftShadow(lamp, after: [], at: CGPoint(x: 0.2, y: 0.8)), let got = rendered(lamp, [lifted.removal]) {
+            let i = (485 * w + 320) * 4, j = (520 * w + 200) * 4
+            check(abs(Int(got[i]) - Int(lampBefore[i])) <= 6 && abs(Int(got[i + 2]) - Int(lampBefore[i + 2])) <= 6 && Int(got[j + 1]) > Int(lampBefore[j + 1]) + 60,
+                  "a lamp in the shade is left as it is (\(lampBefore[i]) → \(got[i])) while the paving round it is lifted (\(lampBefore[j + 1]) → \(got[j + 1]))")
+        } else {
+            check(false, "lift a shadow with a lamp in it")
+        }
+
+        // 5. A patch painted in the middle of the shadow has nothing sunlit beside it: it's lifted by what an
+        //    earlier lift in the picture learned, and not without.
+        let disc = (0..<(w * h)).map { i -> UInt8 in pow(Double(i % w) - 160, 2) + pow(Double(i / w) - 480, 2) < 50 * 50 ? 255 : 0 }
+        if let mask = ObjectSelection.image(disc, width: w, height: h) {
+            var alone = false
+            do { _ = try await ObjectRemover.liftShadow(dark, after: [], at: CGPoint(x: 0.2, y: 0.8), painted: mask) } catch { alone = true }
+            if let learned, let lifted = try? await ObjectRemover.liftShadow(dark, after: [], at: CGPoint(x: 0.2, y: 0.8), painted: mask, learned: learned),
+               let got = rendered(dark, [lifted.removal]) {
+                var sum = 0.0, count = 0.0, sumWas = 0.0
+                for y in 450..<510 { for x in 130..<190 { let i = (y * w + x) * 4; sum += abs(Double(got[i + 1]) - Double(want[i + 1])); sumWas += abs(Double(before[i + 1]) - Double(want[i + 1])); count += 1 } }
+                let far = (350 * w + 100) * 4
+                check(alone && sum / count < 12 && sum / count < sumWas / count / 4 && abs(Int(got[far + 1]) - Int(before[far + 1])) <= 2,
+                      "a patch painted in the middle of a shadow is lifted by what an earlier lift learned (\(String(format: "%.1f", sum / count)) off, from \(String(format: "%.1f", sumWas / count))), and not without")
+            } else {
+                check(false, "lift a patch in the middle of a shadow")
+            }
+        }
+
+        // 6. Done saves "<name> (Shadows Removed)", stacked on the original, which stays as it was.
+        let fm = FileManager.default
+        let folder = out.appendingPathComponent("remove-shadows")
+        try? fm.removeItem(at: folder)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let photo = folder.appendingPathComponent("Square.png").standardizedFileURL
+        try? fm.copyItem(at: dark.url, to: photo)
+        let original = try? Data(contentsOf: photo)
+        let model = ViewerModel()
+        model.stacksEnabled = true
+        model.openFolder(folder, selecting: photo)
+        model.select(photo)
+        for _ in 0..<100 where model.decoded?.url != photo { try? await Task.sleep(for: .milliseconds(50)) }
+        if let d = model.decoded, d.url == photo, let lifted = try? await ObjectRemover.liftShadow(d, after: [], at: CGPoint(x: 0.2, y: 0.8)) {
+            model.beginRemoveShadows()
+            let opened = model.activeTool == .removeShadows && model.activeTool?.paintsObjects == true
+            model.activeTool = nil
+            model.finishRemovingObjects([lifted.removal], url: photo, decoded: d, operation: .removeShadows)
+            let copy = folder.appendingPathComponent("Square (Shadows Removed).png")
+            for _ in 0..<300 where !fm.fileExists(atPath: copy.path) || model.items.count < 2 { try? await Task.sleep(for: .milliseconds(100)) }
+            check(opened && fm.fileExists(atPath: copy.path) && (try? Data(contentsOf: photo)) == original && model.edits[photo] == nil
+                  && ImageStacks.source(of: copy) == "Square.png",
+                  "Remove Shadows opens as a retouching tool, and Done saves “Square (Shadows Removed)”, stacked on the original, which stays as it was")
+            if let c = try? ImageDecoder.decode(url: copy, page: 0, allowHDR: false), c.cgImage.width == w {
+                let now = errors(rgba(c.cgImage), want, half)
+                check(now.inside < 9 && now.outside < 0.6, "the copy has the shadow lifted (\(text(now)))")
+            }
+        } else {
+            check(false, "open a picture for Remove Shadows")
+        }
+    }
+
     /// Select Object's selection: what's painted is added or taken away exactly, a circled area is taken whole,
     /// what Vision finds changes only what it changed, each step can be taken back, and the selection shows three
     /// ways. Opened again it starts from what's cut out or adjusted (a selection goes onto the picture as shown
@@ -2832,7 +3086,7 @@ enum SelfTest {
         // The test drives real models, which save preferences; put them back afterwards, so each run starts alike.
         let touchedKeys = [PrefKey.sortKey, PrefKey.sortAscending, PrefKey.recentFolders, PrefKey.lastViewedFiles,
                            PrefKey.includeSubfolders, PrefKey.gridThumbnailSize, PrefKey.showFilmstrip, PrefKey.stackCopies, PrefKey.stacksByOriginal,
-                           CopyOperation.blackAndWhite.key, CopyOperation.removeObjects.key, CopyOperation.changeObjects.key, CopyOperation.cloneHeal.key, CopyOperation.adjustObjects.key, PrefKey.cloneHeals, PrefKey.confirmOverwrite,
+                           CopyOperation.blackAndWhite.key, CopyOperation.removeObjects.key, CopyOperation.changeObjects.key, CopyOperation.cloneHeal.key, CopyOperation.removeShadows.key, CopyOperation.adjustObjects.key, PrefKey.cloneHeals, PrefKey.confirmOverwrite,
                            PrefKey.trashOriginalOnSave, PrefKey.blackAndWhite, PrefKey.extendMethod, PrefKey.removalMethod,
                            PrefKey.removalBrush, PrefKey.fixBlur, CopyOperation.fixBlur.key, PrefKey.stackFronts]
         // From the defaults: a run that's interrupted leaves its settings behind (in the Debug build's own domain),
@@ -2914,6 +3168,16 @@ enum SelfTest {
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "places" {
             print("\n[Places]")
             await placesChecks(decodedByName: decodedByName)
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "shadow" {
+            print("\n[Remove Shadows]")
+            await shadowChecks(out: out)
+            for (key, value) in savedPrefs {
+                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+            }
             print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
@@ -4097,6 +4361,8 @@ enum SelfTest {
         await localAdjustmentChecks(out: out)
         print("\n[Select Object]")
         await selectionChecks(decodedByName: decodedByName, out: out)
+        print("\n[Remove Shadows]")
+        await shadowChecks(out: out)
         print("\n[New Image]")
         await newImageChecks(out: out)
         print("\n[Ratings, captions, Copy Edits]")

@@ -169,6 +169,62 @@ enum ExtendLab {
             }
             exit(0)
         }
+        // `-extendTest -castShadow <image> <out> [depth]`: the photo with a shadow laid across its lower left, as a
+        // building beside it would cast (soft-edged, bluish, `depth` times darker: 9 if not given), to try Remove
+        // Shadows on and for the Guide's picture of it.
+        if let i = args.firstIndex(of: "-castShadow"), i + 2 < args.count {
+            let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])
+            let depth = i + 3 < args.count ? Double(args[i + 3]) ?? 9 : 9
+            guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false) else { exit(1) }
+            let image = CIImage(cgImage: d.cgImage)
+            let ext = image.extent
+            // (Core Image's y runs up: the shadow lies below a line falling to the right.)
+            let middle = CGPoint(x: ext.midX, y: ext.midY), across = CGVector(dx: 0.41, dy: 0.912), soft = 0.004 * ext.width
+            let ramp = CIFilter(name: "CILinearGradient", parameters: [
+                "inputPoint0": CIVector(x: middle.x + across.dx * soft, y: middle.y + across.dy * soft), "inputColor0": CIColor.black,
+                "inputPoint1": CIVector(x: middle.x - across.dx * soft, y: middle.y - across.dy * soft), "inputColor1": CIColor.white,
+            ])!.outputImage!.cropped(to: ext)
+            let shade = image.applyingFilter("CIColorMatrix", parameters: [
+                "inputRVector": CIVector(x: 1 / depth, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 1 / (depth * 1.1), z: 0, w: 0),
+                "inputBVector": CIVector(x: 0, y: 0, z: 1 / (depth * 0.55), w: 0),
+            ])
+            let made = shade.applyingFilter("CIBlendWithMask", parameters: [kCIInputBackgroundImageKey: image, kCIInputMaskImageKey: ramp])
+            guard let cg = ImageDecoder.ciContext.createCGImage(made, from: ext, format: .RGBA8, colorSpace: d.cgImage.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!),
+                  let format = ExportFormat.allCases.first(where: { $0.fileExtension == out.pathExtension.lowercased() }) ?? Optional(.png),
+                  (try? ImageWriter.write(cg, to: out, format: format, quality: 0.9, sourceProperties: [:], metadata: .removeAll)) != nil
+            else { exit(1) }
+            print("\(cg.width)×\(cg.height), in shade \(depth) times darker")
+            exit(0)
+        }
+        // `-extendTest -liftShadow <image> <out.png> <x> <y> [hdr] [work=<file>]`: Remove Shadows clicks the photo
+        // there (normalized, top-left origin) and the result is written, with how sure it was of the shadow (the
+        // pairs across its edge that agreed, and how much of its edge was the light's own). `hdr` opens an HDR photo
+        // as the app does; `work=` writes the small copy the engine planned on.
+        if let i = args.firstIndex(of: "-liftShadow"), i + 4 < args.count {
+            let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])
+            let hdr = args.dropFirst(i + 5).contains("hdr")
+            guard let x = Double(args[i + 3]), let y = Double(args[i + 4]), let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: hdr) else { exit(1) }
+            if let work = args.dropFirst(i + 5).first(where: { $0.hasPrefix("work=") }) {
+                ObjectRemover.shadowWorkDump = URL(fileURLWithPath: String(work.dropFirst(5)))
+            }
+            let t0 = Date()
+            do {
+                let lifted = try await ObjectRemover.liftShadow(d, after: [], at: CGPoint(x: x, y: y))
+                var e = EditState()
+                e.removals = [lifted.removal]
+                guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
+                try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                let r = lifted.removal.rect
+                let k = Int(IV_SHADOW_TRANSFER)
+                print(String(format: "%d×%d (%@, HDR %@) in %.1f s; the patch covers %.2f %.2f %.2f %.2f; pairs agreeing %.2f, edge the light's own %.2f; depth x%.1f x%.1f x%.1f",
+                             made.width, made.height, (d.cgImage.colorSpace?.name as String?) ?? "?", d.isHDR ? "yes" : "no", Date().timeIntervalSince(t0),
+                             r.minX, r.minY, r.width, r.height, lifted.learned[k - 5], lifted.learned[k - 4],
+                             exp(lifted.learned[k - 9]), exp(lifted.learned[k - 8]), exp(lifted.learned[k - 7])))
+            } catch {
+                print("declined:", error.localizedDescription)
+            }
+            exit(0)
+        }
         // `-extendTest -clone <image> <out.png> <from x> <from y> <to x> <to y> <radius> [copy] [hdr]`: Clone & Heal
         // paints a round dab (normalized, top-left origin; radius in fractions of the width) with what's at "from".
         // `hdr` opens an HDR photo as the app does (the patch is then made in its PQ color space).

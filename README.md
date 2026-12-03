@@ -3,7 +3,7 @@
 # AOK-ImageTool
 
 A fast, keyboard-first photo viewer and editor for the Mac: browse a folder with the arrow keys, pick the keepers,
-edit without touching the original, extend a photo past its edges, remove objects, fix blur, cut out subjects, and use
+edit without touching the original, extend a photo past its edges, remove objects and shadows, fix blur, cut out subjects, and use
 Apple's on-device intelligence, on files or on your Photos library. Your pictures never leave your Mac.
 
 <p align="center">
@@ -38,6 +38,9 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   your Mac.
 - **Remove objects:** paint over a passer-by, a sign or a power line, click it or circle it, and it's filled in from
   what's around it, with LaMa (a model made for this) running on your Mac.
+- **Remove shadows:** click a building's or a tree's shadow lying across a photo and it's lifted: what's in it is
+  redrawn as it would look in the sun, worked out from the photo's own shade and sunlight. Paint over a shadow a
+  click doesn't find. No model needed.
 - **New images from a description:** “a lighthouse on a rocky coast at sunset”, painted on your Mac in the shape you
   choose; pick from four previews and it's finished at full size (or make it an illustration with Image Playground).
 - **White balance:** click something that should be white or gray and the color cast is gone; or Auto, or correct
@@ -52,7 +55,7 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
 - **Change objects:** click a shirt and say “blue”, or “a red plaid flannel shirt”: colors change in place keeping
   their shading, anything more is painted in by the generative model, on your Mac.
 - **Copies that stack.** Black & White (with darkroom filters and toning), Colorize, Fix Blur, Upscale with AI (animated
-  GIFs too), Extend, Remove and Change Objects, Clone & Heal, Adjust Objects, Combine, Stitch and Reimagine save new copies,
+  GIFs too), Extend, Remove and Change Objects, Remove Shadows, Clone & Heal, Adjust Objects, Combine, Stitch and Reimagine save new copies,
   stacked with the original in the filmstrip so a folder stays tidy, and Undo takes a copy back. (Settings can have
   most of them change the image itself instead.)
 - **Paste a picture** (⌘V) from anywhere as a new image in the folder.

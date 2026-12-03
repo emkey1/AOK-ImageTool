@@ -3,5 +3,6 @@
 #include "../Straighten/Straighten.h"
 #include "Recolor.h"
 #include "Heal.h"
+#include "Shadow.h"
 #include "../Stitch/Stitch.h"
 #include "../Stitch/StitchDetail.h"

@@ -57,6 +57,7 @@
   <a href="#remove">Removing objects</a>
   <a href="#change">Changing objects</a>
   <a href="#clone">Clone &amp; Heal</a>
+  <a href="#shadows">Removing shadows</a>
   <a href="#newimage">New images from a description</a>
   <a href="#select">Selecting objects</a>
   <a href="#cutouts">Subjects and backgrounds</a>
@@ -132,7 +133,7 @@
   <source media="(prefers-color-scheme: dark)" srcset="guide-stacks-dark.heic">
   <img class="shot" src="guide-stacks-light.heic" alt="The filmstrip with a stack spread out: a black and white copy, an upscaled copy and the original photo side by side on a shared background.">
 </picture>
-<p>Black &amp; White, Colorize, Fix Blur, Upscale with AI, Extend (and the cropped picture it starts from, when there's a crop), Remove Objects, Change Objects, Clone &amp; Heal, Adjust Objects, Combine Pictures, Stitch Pictures, Reimagine and Export (into the same folder) save a <b>copy</b> and leave the original alone. Each copy stacks with the photo it was made from, so a folder doesn't fill up with near-identical pictures. Making a copy (other than with Export) is a step like any edit: <b>Edit › Undo</b> (<kbd>⌘Z</kbd>) moves it to the Trash and shows the original again, and Redo puts it back. (A copy added to your Photos library stays there.)</p>
+<p>Black &amp; White, Colorize, Fix Blur, Upscale with AI, Extend (and the cropped picture it starts from, when there's a crop), Remove Objects, Change Objects, Remove Shadows, Clone &amp; Heal, Adjust Objects, Combine Pictures, Stitch Pictures, Reimagine and Export (into the same folder) save a <b>copy</b> and leave the original alone. Each copy stacks with the photo it was made from, so a folder doesn't fill up with near-identical pictures. Making a copy (other than with Export) is a step like any edit: <b>Edit › Undo</b> (<kbd>⌘Z</kbd>) moves it to the Trash and shows the original again, and Redo puts it back. (A copy added to your Photos library stays there.)</p>
 <ul>
   <li><b>A stack takes one place</b> in the filmstrip and the grid, showing the copy you viewed or made last (at first, the newest), also after you open the folder again. Lines above the thumbnail and a count in its corner mark it.</li>
   <li><b>Step through a stack</b> with <kbd>⌥←</kbd> and <kbd>⌥→</kbd> (or <b>Go › Newer Copy in Stack</b> and <b>Older Copy in Stack</b>): newest first, the original last. The window's title says where you are, such as “Stack 2/3”.</li>
@@ -140,7 +141,7 @@
   <li><b>Copies of copies</b> (a colorized photo, then upscaled) stay in the original's stack. Renaming the original keeps its copies with it.</li>
   <li><b>View › Stack Copies with Originals</b> turns stacking off, showing every file on its own.</li>
   <li>A stack sorts by its <b>original</b>: an old photo you edited today stays with its own date, not the copy's. <b>Sort Stacks by Their Original</b> (View menu, or Sort &amp; Filter) off sorts each stack by its newest copy instead.</li>
-  <li><b>Changing the image itself instead.</b> In <b>Settings › Editing › Copies</b>, each of these has a “makes a copy” switch. Turned off, <b>Upscale with AI</b>, <b>Colorize</b>, <b>Black &amp; White</b> and <b>Fix Blur</b> put their result in place of the image, as Save would: the original goes to the Trash (if Save does that), after asking first (if Save asks), and Undo doesn't bring it back. <b>Extend</b>, <b>Remove Objects</b>, <b>Change Objects</b>, <b>Clone &amp; Heal</b> and <b>Adjust Objects</b> become edits of the photo instead: they can be undone, and are kept with Save like any other edit. Photos from your Photos library, animations, and files Save can't write (such as RAW and PDF) still get a copy.</li>
+  <li><b>Changing the image itself instead.</b> In <b>Settings › Editing › Copies</b>, each of these has a “makes a copy” switch. Turned off, <b>Upscale with AI</b>, <b>Colorize</b>, <b>Black &amp; White</b> and <b>Fix Blur</b> put their result in place of the image, as Save would: the original goes to the Trash (if Save does that), after asking first (if Save asks), and Undo doesn't bring it back. <b>Extend</b>, <b>Remove Objects</b>, <b>Change Objects</b>, <b>Remove Shadows</b>, <b>Clone &amp; Heal</b> and <b>Adjust Objects</b> become edits of the photo instead: they can be undone, and are kept with Save like any other edit. Photos from your Photos library, animations, and files Save can't write (such as RAW and PDF) still get a copy.</li>
 </ul>
 <p class="note">A copy remembers what it was made from in the file's extended attributes; copies with names like “Beach (Colorized)” or “Beach (2×)” stack even without that.</p>
 
@@ -276,6 +277,29 @@
 </ul>
 <p>It works on any Mac, without a download. Healing next to something of a very different color (a shirt collar, a dark edge) can pull a little of that color in: stay a brush width away from it, or switch to Copy there.</p>
 
+<h2 id="shadows">Removing shadows</h2>
+<p><b>Intelligence › Remove Shadows…</b> (or <b>Remove Shadows…</b> in the Intelligence panel) takes a shadow that lies across a photo off it: a building's over a square, a tree's over a lawn, your own over what you were photographing. What's in the shadow is redrawn as it would look in the sun.</p>
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="guide-shadows-dark.heic">
+  <img class="shot" src="guide-shadows-light.heic" alt="Remove Shadows on a photo of a harbor with a building's shadow across the water: the brush over the shadow, about to click it, and the bar with Brush, Strength and Original below.">
+</picture>
+<ol>
+  <li><b>Click the shadow.</b> It's found from the click, the whole of it with the things standing in it, and lifted: the ground, and what's on it, look as they would in the sun, and no line is left where the shadow's edge ran.</li>
+  <li><b>Or paint over it.</b> Where a click finds no clear shadow (you're told), paint over the shadow, or <b>circle</b> it to take everything inside the circle. You needn't follow its edge: paint that runs over the sunlit ground round a shadow is trimmed back to the shade in it. <kbd>[</kbd> and <kbd>]</kbd> (or the slider) size the brush, and you can zoom in as in <a href="#remove">Remove Objects</a> (pinch, <kbd>⌘</kbd>-scroll, <kbd>⌘+</kbd> <kbd>⌘−</kbd> <kbd>⌘0</kbd>).</li>
+  <li><b>Each lift is one step.</b> <b>Strength</b> eases the last one, to soften a shadow instead of removing it; <kbd>⌘Z</kbd> and <kbd>⇧⌘Z</kbd> step back and forward; <b>Original</b> compares with the picture with its shadows. Lift more: another shadow, or something standing in the shade that was left dark (paint over it, and it's lifted by what the first lift learned of this picture's shade).</li>
+  <li><b>Done</b> saves the result as a copy, “<i>name</i> (Shadows Removed)”, which <a href="#stacks">stacks</a> on the original; the original stays as it was. With <b>Remove Shadows makes a copy</b> turned off in <b>Settings › Editing</b>, the lifts become an edit of the photo instead (non-destructive, undoable, saved with Save).</li>
+</ol>
+<p>What the shade should look like comes from the photo itself. Along a shadow's edge the same surface, paving, grass, a wall, lies in shade on one side and in sun on the other. Those pairs say what each color in shade becomes in the sun (shade isn't only darker, it's bluer, lit by the sky), and how the surface's texture looks there; the shaded side is redrawn by them, from its own detail.</p>
+<ul>
+  <li><b>It does best</b> with a shadow that has a clear edge and lies on something that's also in the sun beside it. A shadow that fills the picture's whole ground, with none of that ground in the sun, has nothing to go by.</li>
+  <li><b>A click looks for a shadow it can be sure of</b>, and says so when it finds none: a faint shadow, a night scene, or a picture where the light things in shade are as bright as the dark things in the sun. Painting takes your word for it.</li>
+  <li><b>Dark things in the sun next to a shadow</b> (tree trunks, a dark car) can be taken for part of it by a click, and come out too bright. Take it back (<kbd>⌘Z</kbd>) and paint over the shadow itself.</li>
+  <li><b>Lamps, bright signs and reflections</b> inside a shadow are left as they are: they aren't lit by the sun.</li>
+  <li><b>Very deep shade</b> holds little detail and more grain, and lifting shows both. Strength below full often looks better there than a complete lift.</li>
+  <li>It's for shadows cast across a scene, not for the shaded side of a face or a building: for those, use Shadows in <a href="#editing">Adjust</a>, or <a href="#objects">Adjust Objects</a>.</li>
+</ul>
+<p>It works on any Mac, without a download. Like removals, lifts are made on the photo itself, so cropping, turning, extending or adjusting it afterwards keeps them; on a Live Photo they make it a still.</p>
+
 <h2 id="newimage">New images from a description</h2>
 <p><b>File › New Image from Description…</b> <kbd>⇧⌘N</kbd> (or <b>New Image from Description…</b> in the Intelligence panel's Create section) paints a picture you describe, on this Mac: “a lighthouse on a rocky coast at sunset”, “a red fox in fresh snow”, “a watercolor of a sailboat”.</p>
 <picture>
@@ -389,7 +413,7 @@
 <ul>
   <li><b>General:</b> what <kbd>↑</kbd> <kbd>↓</kbd> do (browse or zoom); whether <kbd>Space</kbd> shows the next image; wrapping around at the end of a folder; moving on after a pick or reject; including subfolders and hidden files; reopening the windows from last time; slideshow timing; <a href="#updates">checking for updates</a>; and the list of supported formats.</li>
   <li><b>Viewing:</b> the canvas background, the checkerboard behind transparency, enlarging small images, crisp pixels when zoomed in, HDR, and file names under thumbnails.</li>
-  <li><b>Editing:</b> moving the original to the Trash on Save, asking before saving over it, reminding you of unsaved edits when you quit, whether Upscale with AI, Colorize, Black &amp; White, Fix Blur, Extend, Remove Objects, Change Objects, Clone &amp; Heal and Adjust Objects each make a <a href="#stacks">copy</a> or change the image itself, and the <a href="#model">image models</a> (generative fill, colorizing, blur fixing, faces, object removal): their status, <b>Download</b>, <b>Remove…</b>, and under <b>More</b>, installing one you converted yourself and the model's license.</li>
+  <li><b>Editing:</b> moving the original to the Trash on Save, asking before saving over it, reminding you of unsaved edits when you quit, whether Upscale with AI, Colorize, Black &amp; White, Fix Blur, Extend, Remove Objects, Change Objects, Remove Shadows, Clone &amp; Heal and Adjust Objects each make a <a href="#stacks">copy</a> or change the image itself, and the <a href="#model">image models</a> (generative fill, colorizing, blur fixing, faces, object removal): their status, <b>Download</b>, <b>Remove…</b>, and under <b>More</b>, installing one you converted yourself and the model's license.</li>
   <li><b>Intelligence:</b> whether Apple Intelligence is available, describing images automatically, <b>Places</b> (naming where photos were taken with Apple Maps, and adding Wikipedia's notes on places nearby to descriptions), Live Text, and <b>Clear Cached Analysis</b> (search analysis is made again when needed).</li>
 </ul>
 
@@ -419,6 +443,7 @@
   <tr><td><kbd>⇧⌘J</kbd></td><td><a href="#change">Change objects</a>, with the same keys; <kbd>⌥</kbd>-click or <kbd>⌥</kbd>-paint takes away from the selection</td></tr>
   <tr><td><kbd>⇧⌘H</kbd></td><td><a href="#clone">Clone &amp; heal</a>, with the same keys; <kbd>⌥</kbd>-click sets where to copy from</td></tr>
   <tr><td><kbd>[</kbd> <kbd>]</kbd> <kbd>⌘Z</kbd></td><td>In <a href="#select">Select Object</a> (Intelligence menu), and when selecting in Adjust Objects, the same keys: brush size, zoom, and stepping through clicks and strokes; <kbd>⌥</kbd>-click or <kbd>⌥</kbd>-paint takes away from the selection</td></tr>
+  <tr><td><kbd>[</kbd> <kbd>]</kbd> <kbd>⌘Z</kbd></td><td>In <a href="#shadows">Remove Shadows</a> (Intelligence menu), the same keys: brush size, zoom, and stepping through the shadows lifted</td></tr>
   <tr><td><kbd>⌘N</kbd> <kbd>⌥⌘O</kbd> <kbd>⌘`</kbd></td><td>New window, open in a new window, next window</td></tr>
   <tr><td><kbd>⌥⌘N</kbd></td><td>New folder, opened</td></tr>
   <tr><td><kbd>⇧⌘N</kbd></td><td><a href="#newimage">New image from a description</a></td></tr>
@@ -450,7 +475,7 @@
   <tr><td>Colorize</td><td colspan="4">Any version, on Apple silicon, once the <a href="#model">colorizing model</a> is installed</td></tr>
   <tr><td>Fix Blur</td><td colspan="4">Any version, on Apple silicon, once its <a href="#model">models</a> are installed</td></tr>
   <tr><td>Remove Objects › Erase</td><td colspan="4">Any version, on Apple silicon, once the <a href="#model">object removal model</a> is installed (Match Photo works everywhere). Clicking an object takes the one under the click on macOS 15 and 26; on 27, any object.</td></tr>
-  <tr><td>Clone &amp; Heal</td><td colspan="4">Any version, on any Mac</td></tr>
+  <tr><td>Clone &amp; Heal, Remove Shadows</td><td colspan="4">Any version, on any Mac</td></tr>
   <tr><td>Stitch Pictures</td><td colspan="4">Any version, on any Mac. Filling its edges with Generate needs Apple silicon and the <a href="#model">generative fill model</a>.</td></tr>
   <tr><td>New Image from Description</td><td colspan="4">Any version, on Apple silicon, once the <a href="#model">generative fill model</a> is installed; its Illustration, Animation or Sketch with Image Playground¹</td></tr>
   <tr><td>Change Objects</td><td colspan="4">Colors on any version. Anything more needs Apple silicon and the <a href="#model">generative fill model</a>.</td></tr>

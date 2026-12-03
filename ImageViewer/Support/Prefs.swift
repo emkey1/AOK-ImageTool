@@ -13,6 +13,7 @@ nonisolated enum PrefKey {
     static let removalMethod = "removalMethod"
     static let removalBrush = "removalBrush"
     static let selectionBrush = "selectionBrush"
+    static let shadowBrush = "shadowBrush"
     static let selectionLook = "selectionLook"
     static let cloneHeals = "cloneHeals"
     static let checkerboard = "checkerboardForTransparency"
@@ -86,7 +87,7 @@ nonisolated enum CanvasBackground: String, CaseIterable, Identifiable {
 /// What makes a new picture: whether it saves it as a copy, stacked on the original (the default), or puts it
 /// in place of the image (Settings ▸ Editing ▸ Copies).
 nonisolated enum CopyOperation: String, CaseIterable, Identifiable, Sendable {
-    case upscale, colorize, blackAndWhite, fixBlur, extend, removeObjects, changeObjects, cloneHeal, adjustObjects
+    case upscale, colorize, blackAndWhite, fixBlur, extend, removeObjects, changeObjects, cloneHeal, removeShadows, adjustObjects
 
     var id: String { rawValue }
     var key: String { "makesCopy." + rawValue }
@@ -101,6 +102,7 @@ nonisolated enum CopyOperation: String, CaseIterable, Identifiable, Sendable {
         case .removeObjects: "Remove Objects"
         case .changeObjects: "Change Objects"
         case .cloneHeal: "Clone & Heal"
+        case .removeShadows: "Remove Shadows"
         case .adjustObjects: "Adjust Objects"
         }
     }
@@ -190,6 +192,12 @@ nonisolated enum Prefs {
     static var removalBrush: Double {
         let v = d.double(forKey: PrefKey.removalBrush)
         return v > 0 ? v : 40
+    }
+
+    /// Remove Shadows' brush diameter, in points on screen.
+    static var shadowBrush: Double {
+        let v = d.double(forKey: PrefKey.shadowBrush)
+        return v > 0 ? v : 60
     }
 
     /// Select Object's brush diameter, in points on screen, and how it shows the selection.
@@ -342,6 +350,11 @@ nonisolated enum DebugHooks {
     static let windowSize: CGSize? = value(after: "-debugWindowSize").flatMap { text in
         let parts = text.split(separator: "x").compactMap { Double($0) }
         return parts.count == 2 ? CGSize(width: parts[0], height: parts[1]) : nil
+    }
+    /// `-debugPoint 0.2,0.85`: where a scene that clicks the picture clicks it (from the top left, 0...1).
+    static let point: CGPoint? = value(after: "-debugPoint").flatMap { text in
+        let parts = text.split(separator: ",").compactMap { Double($0) }
+        return parts.count == 2 ? CGPoint(x: parts[0], y: parts[1]) : nil
     }
     /// `-debugKeys <folder>`: presses the keyboard shortcuts and checks what they did (`KeyTest`).
     static let keyTestFolder: String? = value(after: "-debugKeys")

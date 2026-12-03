@@ -196,6 +196,7 @@ struct ViewerPane: View {
                 case .removeObjects: RemoveObjectsEditor()
                 case .changeObjects: RemoveObjectsEditor(mode: .change)
                 case .cloneHeal: RemoveObjectsEditor(mode: .clone)
+                case .removeShadows: RemoveObjectsEditor(mode: .shadow)
                 }
             } else {
                 stateOverlay

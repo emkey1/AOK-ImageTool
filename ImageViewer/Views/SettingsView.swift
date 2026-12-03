@@ -111,6 +111,7 @@ private struct EditingSettings: View {
     @AppStorage(CopyOperation.removeObjects.key) private var copyRemoveObjects = true
     @AppStorage(CopyOperation.changeObjects.key) private var copyChangeObjects = true
     @AppStorage(CopyOperation.cloneHeal.key) private var copyCloneHeal = true
+    @AppStorage(CopyOperation.removeShadows.key) private var copyRemoveShadows = true
     @AppStorage(CopyOperation.adjustObjects.key) private var copyAdjustObjects = true
 
     var body: some View {
@@ -134,6 +135,7 @@ private struct EditingSettings: View {
                 Toggle("Remove Objects makes a copy", isOn: $copyRemoveObjects)
                 Toggle("Change Objects makes a copy", isOn: $copyChangeObjects)
                 Toggle("Clone & Heal makes a copy", isOn: $copyCloneHeal)
+                Toggle("Remove Shadows makes a copy", isOn: $copyRemoveShadows)
                 Toggle("Adjust Objects makes a copy", isOn: $copyAdjustObjects)
             } header: {
                 Text("Copies")

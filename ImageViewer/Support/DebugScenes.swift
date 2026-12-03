@@ -85,6 +85,10 @@ enum DebugScenes {
             // Select Object with what's under a click selected (`select-alone`: shown on its own; `select-touchup`:
             // part of it painted out and being painted back in).
             model.activeTool = .selectObject
+        case "shadow", "shadow-lift", "shadow-paint":
+            // Remove Shadows, ready (`shadow`), or with the picture clicked at `-debugPoint` (`shadow-lift`), or with a
+            // loop painted round the lower left of the picture (`shadow-paint`).
+            model.beginRemoveShadows()
         case "remove":
             model.beginRemoveObjects()
         case "change":
