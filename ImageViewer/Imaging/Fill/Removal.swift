@@ -49,8 +49,8 @@ nonisolated enum RemovalError: LocalizedError {
         case .noShadow: "No clear shadow was found there. Paint over the shadow instead."
         case .tooLittlePainted: "That's too little to tell the shadow by. Paint over more of it."
         case .nothingSunlit: "That shadow has nothing in the sun beside it to go by. Paint over a shadow that lies on something sunlit, first."
-        case .noFaceShadow: "No clear shadow was found on this face. Paint over the shaded part of it instead."
-        case .noFaceShadowPainted: "No shadow was found on this face under the paint. Paint the shaded skin, leaving some sunlit skin unpainted."
+        case .noFaceShadow: "No clear shadow was found across this face. If part of it is in shade, paint over that part."
+        case .noFaceShadowPainted: "No shadow was found on this face under the paint. Paint only the shaded skin, leaving some sunlit skin unpainted."
         }
     }
 }
@@ -339,15 +339,25 @@ nonisolated enum ObjectRemover {
         // A shadow across a face is another matter than one across a pavement: no clear edge, glasses and hair and
         // a beard in it, and the skin all one surface. If the point is on a face (or the paint over one), it's
         // found the face's way, on a copy of the part of the picture round the face. If that comes to nothing and
-        // the point (or the paint) is on the face itself, nothing is done: the usual way takes a pair of dark
-        // glasses or a head of hair for the shadow there. But a small piece painted on a face (a nose's shadow, a
-        // strap's) is tried the usual way, which does a small patch of skin well enough; and so is what's just
-        // outside a face.
+        // the point (or the paint) is on the face itself, the usual way is held to little: on a face it takes a
+        // pair of dark glasses or a head of hair for the shadow.
+        // - A click: the usual way counts only if the shadow it finds is the scene's, far bigger than the face (a
+        //   person standing in a building's shadow).
+        // - Paint: only for what an earlier lift left dark (a face in a shadow already lifted, by what that lift
+        //   learned), or a small piece (a nose's shadow), which the usual way does well enough.
+        // Just outside a face, it's the usual way as ever.
+        var clickedFace: CGRect?
         if let found = await face(in: source, at: point, painted: painted) {
             let tried = try liftFaceShadow(decoded, source: source, face: found.box, eyes: found.eyes, mouth: found.mouth, outline: found.outline, at: found.at, painted: painted, linear: linear)
             if let lifted = tried.removal { return (lifted, nil, true) }
-            let small = found.paint.map { $0.width * $0.height < 0.25 * found.box.width * found.box.height } ?? false
-            if tried.onFace, !small { throw painted == nil ? RemovalError.noFaceShadow : RemovalError.noFaceShadowPainted }
+            if tried.onFace {
+                if let paint = found.paint {
+                    let small = paint.width * paint.height < 0.25 * found.box.width * found.box.height
+                    if !small, learned == nil { throw RemovalError.noFaceShadowPainted }
+                } else {
+                    clickedFace = found.box
+                }
+            }
         }
         // The small copy (the picture itself when it's small).
         let scale = min(1, CGFloat(IV_SHADOW_WORK) / max(full.width, full.height))
@@ -414,9 +424,11 @@ nonisolated enum ObjectRemover {
         }
         // (A click that comes to nothing has one thing to say, whichever way it failed: paint over it instead.)
         guard status == 0, let plan else {
-            throw painted == nil ? RemovalError.noShadow : status == 1 ? RemovalError.tooLittlePainted : RemovalError.nothingSunlit
+            throw painted == nil ? (clickedFace == nil ? RemovalError.noShadow : RemovalError.noFaceShadow) : status == 1 ? RemovalError.tooLittlePainted : RemovalError.nothingSunlit
         }
         defer { iv_shadow_plan_free(plan) }
+        // (From a click on a face: the scene's shadow, four times the face and more, or nothing.)
+        if let clickedFace, bounds[2] * bounds[3] * Double(W) * Double(H) < 4 * Double(clickedFace.width * clickedFace.height) { throw RemovalError.noFaceShadow }
         guard let removal = try layOn(plan, bounds: bounds, madeOn: (0, 0, W, H), decoded: decoded, source: source, linear: linear) else { throw nothing }
         return (removal, transfer, false)
     }

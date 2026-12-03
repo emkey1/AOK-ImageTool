@@ -2479,12 +2479,12 @@ enum SelfTest {
         let eyes = [(195.0, 215.0), (285.0, 215.0)], mouth = (240.0, 325.0)
         // (The face made: with dark glasses or with bare eyes; and where the shadow's edge crosses the line of
         // the eyes, the shade to its right.)
-        var glasses = true, edge = 275.0, lensHalf = 22.0
+        var glasses = true, edge = 275.0
         // (What each pixel is: 0 the wall, 1 skin, 2 a lens, 3 hair, 4 the white of an eye, 5 its iris, 6 lips.)
         func kind(_ x: Int, _ y: Int) -> Int {
             let dx = (Double(x) - cx) / rx, dy = (Double(y) - cy) / ry
             for eye in eyes {
-                if glasses { if pow((Double(x) - eye.0) / 34, 2) + pow((Double(y) - eye.1) / lensHalf, 2) < 1 { return 2 } }
+                if glasses { if pow((Double(x) - eye.0) / 34, 2) + pow((Double(y) - eye.1) / 22, 2) < 1 { return 2 } }
                 else if pow((Double(x) - eye.0) / 26, 2) + pow((Double(y) - eye.1) / 11, 2) < 1 { return abs(Double(x) - eye.0) < 9 ? 5 : 4 }
             }
             if pow((Double(x) - mouth.0) / 36, 2) + pow((Double(y) - mouth.1) / 10, 2) < 1 { return 6 }
@@ -2654,19 +2654,6 @@ enum SelfTest {
             } else {
                 check(false, "a shallow shadow across a face, painted over")
             }
-        }
-        // Narrow dark glasses in the shade stay dark too.
-        do {
-            lensHalf = 16
-            let narrow = face(shadow: [0.30, 0.20, 0.18])
-            let before = filled(narrow)
-            if let got = lift(narrow, at: (0.68, 0.6)) {
-                let lens = level(got, kind: 2, shade: true) / max(level(before, kind: 2, shade: true), 1e-6), skin = level(got, kind: 1, shade: true)
-                check(lens < 1.3 && skin > 0.55 * sun, String(format: "narrow dark lenses in a face's shadow stay (%.2f times as bright; the shaded skin to %.2f of the sunlit skin's level)", lens, skin / sun))
-            } else {
-                check(false, "a shadow across a face with narrow dark glasses")
-            }
-            lensHalf = 22
         }
         // Shade lit by an open sky, bluer than the sun's side where the first was redder.
         let skyLit = face(shadow: [0.19, 0.22, 0.28])

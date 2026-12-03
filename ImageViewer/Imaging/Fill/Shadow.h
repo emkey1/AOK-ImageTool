@@ -52,8 +52,9 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
 
 /// The same for a shadow across a face, which is found another way: skin is one surface, so every pixel of it
 /// lies between the shade's color and the sun's (the two commonest colors of skin in the face, a good step apart),
-/// by how much sun reaches it, and no edge is needed to learn from. Shaded skin is raised to the level and hue of
-/// the sunlit skin near it (a little under: three quarters), keeping its own modelling and texture; what lies
+/// by how much sun reaches it, and no edge is needed to learn from. Shaded skin is raised to three quarters of the
+/// level of the sunlit skin near it, with the hue the face's sunlit skin has at that level, keeping its own
+/// modelling and texture; what lies
 /// among the skin (eyes, lips, brows, the rims of glasses) goes with it, and what isn't skin (hair, dark lenses,
 /// the background) is left. `rgb` is a small copy of the part of the picture round the face, and `face` the face
 /// in it: an ellipse (its center x, y and its radii across the face and down it), then its two eyes (x, y, x, y)
@@ -65,7 +66,7 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
 /// shade and the sun to be outside it.
 ///
 /// Returns 0 with a plan (`bounds` as above, of the copy); 2 when the face shows no shade and sun to tell apart,
-/// or nothing would change.
+/// or nothing would change, or the copy is under 32 pixels or the face's radii under 8.
 int iv_shadow_plan_make_face(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
                              const double face[10], iv_shadow_plan **made, double bounds[4]);
 

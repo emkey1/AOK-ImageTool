@@ -23,6 +23,8 @@ private struct ShadowStep {
     let painted: Bool
     /// What this lift, with those before it, has learned of the picture's shadows (set once it's made).
     var learned: [Float]? = nil
+    /// Whether it was a shadow across a face that was lifted, the face's own way.
+    var face = false
 }
 
 private struct CloneStep {
@@ -444,7 +446,11 @@ struct RemoveObjectsEditor: View {
         if busy { return "Lifting the shadow…" }
         if showOriginal { return "The original. Turn off Original to keep going." }
         guard !removals.isEmpty else {
-            return "Click a shadow, or paint over it (circle it to take all inside). It's redrawn as it would look in the sun. Pinch or ⌘-scroll to zoom in."
+            return "Click a shadow, or a face with one across it, or paint over it (circle it to take all inside). It's redrawn as it would look in the sun."
+        }
+        // (A face's shadow is lifted whole, and in one go: a piece painted beside it afterwards comes out darker.)
+        if marks.last?.shadow?.face == true {
+            return "Lifted, the face's way. Strength eases it, ⌘Z takes it back; click another face or shadow to go on."
         }
         return "Lifted. Paint over more that's in shade (things standing in it, another shadow); Strength eases the last one, ⌘Z takes it back."
     }
@@ -610,7 +616,7 @@ struct RemoveObjectsEditor: View {
     private var shadowControls: some View {
         Label("Click a shadow, or paint over it", systemImage: "sun.max")
             .foregroundStyle(.secondary)
-            .help("A clear shadow is found from a click. Paint over one a click doesn't find, or over things standing in the shade.")
+            .help("A clear shadow is found from a click, and so is a shadow across a face, from a click on the face. Paint over one a click doesn't find, or over things standing in the shade.")
     }
 
     @ViewBuilder
@@ -769,6 +775,7 @@ struct RemoveObjectsEditor: View {
                 if let shadow = mark.shadow {
                     let lifted = try await ObjectRemover.liftShadow(d, after: earlier, at: shadow.point, painted: shadow.painted ? mark.mask : nil, learned: shadowLearned)
                     mark.shadow?.learned = lifted.learned
+                    mark.shadow?.face = lifted.face
                     removal = lifted.removal
                 } else {
                 removal = try await withTaskCancellationHandler {
