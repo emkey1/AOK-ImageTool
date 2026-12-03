@@ -7,7 +7,8 @@
 
 // (For trying the engine outside the app, with scripts/shadow-lab.c, built with -DIV_SHADOW_LAB: IV_SHADOW_TRACE=1
 // says what it found on the way; IV_SHADOW_WAY=0 or 1 tries only one of the two ways; IV_SHADOW_DUMP=<path> writes
-// what each way found, a cell to a pixel, as <path>-<way>.pgm.)
+// what each way found, a cell to a pixel, as <path>-<way>.pgm; IV_SHADOW_NODRIFT=1 leaves the shade's light as
+// the edge has it all the way across.)
 #ifdef IV_SHADOW_LAB
 #include <stdio.h>
 #define TRACE(...) do { if (getenv("IV_SHADOW_TRACE")) fprintf(stderr, __VA_ARGS__); } while (0)
@@ -1083,6 +1084,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
         // it lower in deep shade than looks right, and a lift left a little crisp passes where a hazy one doesn't.
         for (long i = 0; i < samples; i++) col[i] = (e_ratio[i * 3] + e_ratio[i * 3 + 1] + e_ratio[i * 3 + 2]) / 3;
         float flatter = clampf(quantile(col, samples, 0.5), 0.65f, 1.0f);
+        TRACE("  the sunlit side's texture: %.2f of the shade's by the pairs, taken as %.2f\n", quantile(col, samples, 0.5), flatter);
         for (int ch = 0; ch < 3; ch++) {
             for (long i = 0; i < samples; i++) { cs[i] = e_us[i * 3 + ch]; cl[i] = e_ul[i * 3 + ch]; }
             b[ch] = flatter;
@@ -1145,6 +1147,104 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
         float *gt = fnew(gn);
         for (int ch = 0; ch < 3; ch++) box(resid[ch], gt, gw, gh, 2);
         free(gt);
+    }
+
+    // The shade isn't lit alike all over: deep in a shadow less of the sky and of the sunlit ground reaches it than
+    // at its edge, where the curves were learned, so the same paving lifted by them comes out a different color
+    // (bluer, usually) far from the edge. Where one surface makes up most of the sunlit side of the edge (paving,
+    // grass, sand, a wall), that surface is followed across the shadow: wherever it shows, lifted, it's to be the
+    // color it is in the sun, and what it's off by there, smoothed wide, is taken off everything near (the light
+    // is what drifted, and it lit the things standing there too). A busy edge has no one surface to follow: left.
+#ifdef IV_SHADOW_LAB
+    if (learned && samples >= 200 && !getenv("IV_SHADOW_NODRIFT")) {
+#else
+    if (learned && samples >= 200) {
+#endif
+        // The commonest color on the sunlit side of the samples, and how many of them are it.
+        enum { B = 36, BINS = B * B * B };
+        const float lo = -6.3f, width = 0.2f;
+        float *hist = fnew(BINS);
+        for (long i = 0; i < samples; i++) {
+            int b0 = clampi((int)((e_ul[i * 3] - lo) / width), 0, B - 1), b1 = clampi((int)((e_ul[i * 3 + 1] - lo) / width), 0, B - 1);
+            int b2 = clampi((int)((e_ul[i * 3 + 2] - lo) / width), 0, B - 1);
+            hist[(b0 * B + b1) * B + b2] += 1;
+        }
+        int best = 0;
+        for (int i = 1; i < BINS; i++) if (hist[i] > hist[best]) best = i;
+        free(hist);
+        float target[3] = {lo + ((float)(best / (B * B)) + 0.5f) * width, lo + ((float)((best / B) % B) + 0.5f) * width, lo + ((float)(best % B) + 0.5f) * width};
+        long of_it = 0;
+        for (int it = 0; it < 3; it++) {
+            double sum[3] = {0, 0, 0};
+            of_it = 0;
+            for (long i = 0; i < samples; i++) {
+                float e0 = e_ul[i * 3] - target[0], e1 = e_ul[i * 3 + 1] - target[1], e2 = e_ul[i * 3 + 2] - target[2];
+                if (e0 * e0 + e1 * e1 + e2 * e2 < 0.35f * 0.35f) { sum[0] += e_ul[i * 3]; sum[1] += e_ul[i * 3 + 1]; sum[2] += e_ul[i * 3 + 2]; of_it++; }
+            }
+            if (of_it < 20) break;
+            for (int ch = 0; ch < 3; ch++) target[ch] = (float)(sum[ch] / (double)of_it);
+        }
+        TRACE("  the sunlit side's commonest color %.2f %.2f %.2f: %ld of %ld samples\n", target[0], target[1], target[2], of_it, samples);
+        if (of_it * 2 >= samples) {
+            // Each cell of the shadow, lifted as planned (its middle's level through the curves, with what's left over).
+            float *lifted[3], *drift[3], *weight = fnew(gn), *gt = fnew(gn);
+            uint8_t *inside = bnew(gn);
+            float *deep = fnew(gn);
+            for (int ch = 0; ch < 3; ch++) { lifted[ch] = fnew(gn); drift[ch] = fnew(gn); }
+            for (int gy = 0; gy < gh; gy++) {
+                for (int gx = 0; gx < gw; gx++) {
+                    long g = (long)gy * gw + gx;
+                    int cx = clampi(gx * cell + cell / 2, 0, w - 1), cy = clampi(gy * cell + cell / 2, 0, h - 1);
+                    long i = (long)cy * w + cx;
+                    inside[g] = D[i] <= -R;
+                    for (int ch = 0; ch < 3; ch++) lifted[ch][g] = curve_at(luts + ch * LUT_N, um[ch][i]) + resid[ch][g];
+                }
+            }
+            // (Nothing near the edge, which is brought to the sunlit side's level its own way: from there in, over
+            // twice the soft edge's width, more and more.)
+            {
+                uint16_t *far_in = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)gn);
+                uint8_t *out_of_it = bnew(gn);
+                for (long g = 0; g < gn; g++) out_of_it[g] = !inside[g];
+                distance_to(out_of_it, gw, gh, gw + gh, far_in);
+                for (long g = 0; g < gn; g++) deep[g] = smoothstep(0, 2 * (float)R / (float)cell, (float)far_in[g]);
+                free(far_in); free(out_of_it);
+            }
+            static const float reach[3] = {0.5f, 0.4f, 0.35f};
+            int wide = gw > gh ? gw / 10 : gh / 10;
+            if (wide < 4) wide = 4;
+            for (int round = 0; round < 3; round++) {
+                memset(weight, 0, sizeof(float) * (size_t)gn);
+                float *off_by[3] = {fnew(gn), fnew(gn), fnew(gn)};
+                for (long g = 0; g < gn; g++) {
+                    if (!inside[g]) continue;
+                    float e0 = lifted[0][g] - drift[0][g] - target[0], e1 = lifted[1][g] - drift[1][g] - target[1], e2 = lifted[2][g] - drift[2][g] - target[2];
+                    if (e0 * e0 + e1 * e1 + e2 * e2 >= reach[round] * reach[round]) continue;
+                    weight[g] = 1;
+                    for (int ch = 0; ch < 3; ch++) off_by[ch][g] = lifted[ch][g] - target[ch];
+                }
+                box(weight, gt, gw, gh, wide);
+                box(weight, gt, gw, gh, wide);
+                for (int ch = 0; ch < 3; ch++) {
+                    box(off_by[ch], gt, gw, gh, wide);
+                    box(off_by[ch], gt, gw, gh, wide);
+                    // (Where little of the surface shows nearby, less is made of it.)
+                    for (long g = 0; g < gn; g++) drift[ch][g] = clampf(off_by[ch][g] / (weight[g] > 0.08f ? weight[g] : 0.08f), -0.7f, 0.7f);
+                    free(off_by[ch]);
+                }
+            }
+            double most = 0;
+            for (long g = 0; g < gn; g++) {
+                for (int ch = 0; ch < 3; ch++) {
+                    float take = drift[ch][g] * deep[g];
+                    resid[ch][g] -= take;
+                    if (fabsf(take) > most) most = fabsf(take);
+                }
+            }
+            TRACE("  the shade's light drifts by up to %.2f across the shadow\n", most);
+            for (int ch = 0; ch < 3; ch++) { free(lifted[ch]); free(drift[ch]); }
+            free(weight); free(gt); free(inside); free(deep);
+        }
     }
 
     // The plan inside the shadow: the level's curve, what's left over, and the texture at its slope.

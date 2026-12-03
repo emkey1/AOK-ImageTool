@@ -2248,6 +2248,28 @@ enum SelfTest {
             }
         }
 
+        // 3c. Shade that isn't lit alike all over: deeper in the shadow it's darker and bluer than at its edge (less
+        //     of the sunlit ground's light reaches it, and more of what does is the sky's). The paving is followed
+        //     across the shadow, so far from the edge it still comes out the color it is in the sun.
+        var drifting = paving
+        for i in 0..<(w * h) {
+            let x = Double(i % w), y = Double(i / w)
+            let deep = max(0, min(1, (((y - 300) - 0.45 * (x - 400)) / (1 + 0.45 * 0.45).squareRoot()) / 250))
+            let gain = (12 * (1 + 0.5 * deep), 13 * (1 + 0.45 * deep), 6 * (1 - 0.2 * deep))
+            drifting[i * 3] *= 1 - half[i] * (1 - 1 / gain.0); drifting[i * 3 + 1] *= 1 - half[i] * (1 - 1 / gain.1); drifting[i * 3 + 2] *= 1 - half[i] * (1 - 1 / gain.2)
+        }
+        if let drifted = picture("shadow-paving-drifting.png", drifting), let lifted = try? await ObjectRemover.liftShadow(drifted, after: [], at: CGPoint(x: 0.2, y: 0.8)),
+           let got = rendered(drifted, [lifted.removal]) {
+            // (The lower left corner: as deep in the shadow as the picture goes. Red and blue, lifted, against the paving's own.)
+            var sums = (0.0, 0.0, 0.0, 0.0), count = 0.0
+            for y in 500..<580 { for x in 40..<160 { let i = (y * w + x) * 4; sums.0 += Double(got[i]); sums.1 += Double(got[i + 2]); sums.2 += Double(want[i]); sums.3 += Double(want[i + 2]); count += 1 } }
+            let red = sums.0 / count - sums.2 / count, blue = sums.1 / count - sums.3 / count
+            check(abs(red) < 12 && abs(blue) < 12 && abs(blue - red) < 10,
+                  String(format: "shade that's darker and bluer deep in the shadow is lifted to the paving's own color there too (red %+.1f, blue %+.1f levels off)", red, blue))
+        } else {
+            check(false, "lift a shadow whose shade changes across it")
+        }
+
         // 4. A lamp in the shade (too bright to be a matte thing there) is left as it is.
         var lit = shaded(paving, half, gain: (12, 13, 6))
         for y in 470..<500 { for x in 300..<340 { lit[(y * w + x) * 3] = 0.85; lit[(y * w + x) * 3 + 1] = 0.8; lit[(y * w + x) * 3 + 2] = 0.6 } }

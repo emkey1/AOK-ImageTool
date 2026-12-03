@@ -22,6 +22,9 @@
 //   IV_SHADOW_WAY=0|1      try a point only by darkness (0) or only by color (1); what's painted, only as painted
 //                          (0) or only trimmed (1)
 //   IV_SHADOW_DUMP=<path>  what each way found, a cell to a pixel: <path>-0.pgm, <path>-1.pgm
+//   IV_SHADOW_NODRIFT=1    the shade's light taken to be as the edge has it all the way across the shadow
+//   IV_SHADOW_EXPOSURE=<x> what's written made that much brighter or darker (0.45, to look at an HDR photo's copy,
+//                          whose sunlit side is brighter than white)
 
 #include "Shadow.h"
 #include <math.h>
@@ -86,8 +89,11 @@ static float decode(unsigned char v) {
     return (float)(x <= 0.04045 ? x / 12.92 : pow((x + 0.055) / 1.055, 2.4));
 }
 
+static double exposure = 1;      // (IV_SHADOW_EXPOSURE: what's written is this much brighter or darker)
+
 static unsigned char encode(float l) {
-    double x = l < 0 ? 0 : (l > 1 ? 1 : l);
+    double x = l * exposure;
+    x = x < 0 ? 0 : (x > 1 ? 1 : x);
     x = x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1 / 2.4) - 0.055;
     return (unsigned char)(x * 255 + 0.5);
 }
@@ -97,6 +103,7 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: shadow-lab in.bmp|in.f32 out.bmp x y [painted.bmp | -] [cover.bmp]\n");
         return 2;
     }
+    if (getenv("IV_SHADOW_EXPOSURE")) exposure = atof(getenv("IV_SHADOW_EXPOSURE"));
     int w, h;
     unsigned char *rgba = NULL;
     float *work = NULL;

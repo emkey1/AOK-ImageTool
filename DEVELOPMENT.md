@@ -278,12 +278,22 @@ wall's shade is shallower than the ground's). The soft edge is brought to the su
 from the edge, so no line is left where it ran. A patch painted in the middle of a shadow has no edge to learn from,
 and uses what an earlier lift in the picture learned (`transfer`, kept by the editor while the tool is open).
 
+*The light inside a shadow isn't the same all over.* Deep in one, less of the sky and of the sunlit ground reaches
+the shade than at its edge, where the curves are learned; on the photo the tool was built for (a square in Lisbon),
+paving lifted by them came out right beside the edge and, halfway across the picture from it, a fifth too green and
+two fifths too blue against the sunlit paving. So where one surface makes up at least half of the sunlit side of the samples (its
+commonest color: paving, grass, sand, a wall), that surface is followed across the shadow: wherever it shows, lifted,
+it should be the color it is in the sun, and what it's off by there, averaged wide (a tenth of the picture, twice),
+is taken off everything near, since it's the light that drifted and it lit the things standing there too. It fades
+in over twice the soft edge's width from the edge, and is capped at a factor of two. A busy edge has no one surface
+to follow and is left as it was. On shadows made with one depth all over it changes next to nothing, as it should.
+
 *Trying it.* `-extendTest -castShadow <image> <out> [depth]` lays a shadow across a photo, and `-extendTest -liftShadow
 <image> <out.png> <x> <y> [hdr] [work=<file>]` clicks one and says how sure the engine was. `scripts/shadow-lab.c` is the
 engine on its own (its top says how to build it), on a BMP or on the small copy `work=` wrote, which is what the app
 really gives it: on a picture near a threshold, a BMP scaled by `sips` and the app's own copy can go different ways.
-`IV_SHADOW_TRACE=1` says what it found on the way, `IV_SHADOW_WAY=0|1` tries one way only, and `IV_SHADOW_DUMP=<path>`
-writes what each way found. Two things learned setting the thresholds: judge it on shadows cast in the engine's own
+`IV_SHADOW_TRACE=1` says what it found on the way, `IV_SHADOW_WAY=0|1` tries one way only, `IV_SHADOW_DUMP=<path>`
+writes what each way found, and `IV_SHADOW_EXPOSURE=0.45` darkens what the lab writes, to look at an HDR photo's copy. Two things learned setting the thresholds: judge it on shadows cast in the engine's own
 light (a shadow multiplied in in sRGB's linear light isn't one step per channel in P3 for saturated colors, and pairs
 across it then disagree, which a real shadow's don't); and count false alarms as well as finds (144 clicks on the demo
 photos, which have no cast shadow, lift something in 9, most of them real shade in Waterfall). Known limits: a click
