@@ -61,7 +61,7 @@ struct InfoPanel: View {
                     // too. Worked out then, a histogram cost every picture a draw nobody saw, and on macOS 15 it stayed
                     // blank when the panel was opened afterwards.)
                     HistogramView(image: model.showInspector && model.display?.isPlaceholder == false ? model.display?.image : nil,
-                                  key: model.showInspector ? model.display?.contentKey ?? 0 : 0)
+                                  key: model.showInspector ? model.display?.contentKey ?? 0 : 0, showing: model.showInspector)
 
                     if !PhotosRoundTrip.isFromPhotos(item.url) {
                         HStack {
@@ -99,7 +99,9 @@ struct InfoPanel: View {
                         }
                     }
 
-                    if let props = model.decoded?.properties, let coordinate = MetadataFormatting.gpsCoordinate(props) {
+                    // (Only while the panel shows, like the histogram: built while it's hidden, the map would load
+                    // and the place be looked up for every picture with a position that's merely gone past.)
+                    if model.showInspector, let props = model.decoded?.properties, let coordinate = MetadataFormatting.gpsCoordinate(props) {
                         LocationSection(coordinate: coordinate)
                     }
 
@@ -236,6 +238,8 @@ nonisolated struct Histogram: Sendable {
 struct HistogramView: View {
     let image: CGImage?
     let key: Int
+    /// Whether the panel it's in is showing. (Hidden, it works nothing out and forgets what it showed.)
+    var showing = true
     @State private var histogram: Histogram?
 
     var body: some View {
@@ -261,11 +265,16 @@ struct HistogramView: View {
         .frame(height: 86)
         .background(RoundedRectangle(cornerRadius: 8).fill(Color.black.opacity(0.88)))
         .clipShape(RoundedRectangle(cornerRadius: 8))
-        .task(id: key) {
+        .task(id: "\(key) \(showing)") {
+            // (The panel hidden: nothing, and not the last picture's when the panel next opens. A picture still
+            // loading: the one before stays up till this one's is ready.)
+            guard showing else { histogram = nil; return }
             guard let image else { return }
             try? await Task.sleep(for: .milliseconds(120))
             guard !Task.isCancelled else { return }
-            histogram = await Histogram.compute(image)
+            let made = await Histogram.compute(image)
+            guard !Task.isCancelled else { return }
+            histogram = made
         }
     }
 }

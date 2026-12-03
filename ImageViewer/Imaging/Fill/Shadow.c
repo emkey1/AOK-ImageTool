@@ -1461,51 +1461,105 @@ static long medians(float *const c[3], const uint8_t *pick, long n, float out[3]
     return count;
 }
 
-/// A shadow across a face. Skin is one surface, so there's no need of an edge to learn from: the shade's color
-/// is the skin's where the point is (or under the paint), the sun's is the commonest brighter skin of a related
-/// hue in the face, and every pixel of skin lies somewhere between the two, by how much sun reaches it. What isn't
-/// skin is told by its hue not being what skin that bright would have (glasses, hair, a beard, the wall behind).
+#ifdef IV_SHADOW_LAB
+/// (The lab's: one of the face planner's maps, written as <IV_SHADOW_DUMP>-<what>.pgm.)
+static void dump_map(const char *what, const float *v, int w, int h, float scale) {
+    const char *to = getenv("IV_SHADOW_DUMP");
+    if (!to) return;
+    char name[1024];
+    snprintf(name, sizeof(name), "%s-%s.pgm", to, what);
+    FILE *f = fopen(name, "wb");
+    if (!f) return;
+    fprintf(f, "P5\n%d %d\n255\n", w, h);
+    for (long i = 0; i < (long)w * h; i++) fputc((int)(clampf(v[i] * scale, 0, 1) * 255), f);
+    fclose(f);
+}
+#define DUMP(what, v, scale) dump_map(what, v, w, h, scale)
+#else
+#define DUMP(what, v, scale) do {} while (0)
+#endif
+
+/// A shadow across a face. Skin is one surface, so there's no need of an edge to learn from: the face has two
+/// commonest colors of skin a shadow's step apart, the shade's and the sun's, and its skin parts into the two at
+/// the level least common between them. (No such gap, every level about as common as the next: a face evenly lit,
+/// or one whose own modelling is as deep as a shadow, and nothing is done; unless it's painted, and then the paint
+/// is the shade.) What isn't skin is told by its hue not being what skin that bright would have (glasses, hair, a
+/// beard, the wall behind), and by being much darker than the shade next to skin in the sun (hair).
 ///
-/// The lift then is a matter of levels: the skin's level, smoothed among skin as much in the sun as itself (so a
-/// hard shadow line stays a line, and the skin's own texture isn't taken for light), is raised to that of the
-/// sunlit skin near it, in hue too; skin darker than the shade at the point keeps a part of its extra depth. What
-/// isn't skin but lies among it (eyes, lips, brows, the rims of glasses) goes with the skin round it; a small dark
-/// mark among sunlit skin (a wrinkle) isn't a shadow. `ex, ey, rx, ry`: the face, an ellipse, in pixels. `eyes`:
-/// the two eyes (x, y, x, y, pixels), or NULL: what's very dark round an eye is the lens of a pair of glasses
-/// as likely as skin in deep shade, and is left.
+/// The lift then is a matter of levels: the skin's level at large, smoothed over a quarter of the face's half
+/// width among skin of about its own level (so a hard shadow line stays a line, and the face's own modelling and
+/// texture ride on it and are kept), is raised to that of the sunlit skin near it, in hue too; skin darker than
+/// the face's commonest shade keeps a part of its extra depth. What isn't skin but lies among it (a bare eye,
+/// lips, brows, the rims of glasses) goes with the skin round it; a small dark mark among sunlit skin (a wrinkle)
+/// isn't a shadow.
+///
+/// `ex, ey, rx, ry`: the face, an ellipse, in pixels, its radii across the face and down it. `eyes`: the two eyes
+/// (x, y, x, y, pixels), or NULL; `mouth` (x, y), or NULL. They give the face's own way up, whichever way the
+/// head or the picture is turned. What's very dark round an eye is the lens of a pair of glasses as likely as
+/// skin in deep shade, and isn't taken for skin; whether an eye is bare is told by the skin round it.
 ///
 /// Returns 0 with the plan; 2 when the face shows no shade and sun to tell apart, or nothing comes of it.
 static int face_plan(float *const lin[3], int w, int h, int seed_x, int seed_y, const uint8_t *limit,
-                     double ex, double ey, double rx, double ry, const double *eyes, Plan *plan) {
+                     double ex, double ey, double rx, double ry, const double *eyes, const double *mouth, Plan *plan) {
     long n = (long)w * h;
     const float tau = 0.75f, kappa = 0.3f;
-    float *lg[3], *ls[3], *tmp = fnew(n), *e = fnew(n), *lum = fnew(n);
+    float *lg[3], *ls[3], *tmp = fnew(n), *e = fnew(n), *lum = fnew(n), *down = fnew(n), *zone = fnew(n);
     uint8_t *pick = bnew(n), *joined = bnew(n);
     for (int ch = 0; ch < 3; ch++) {
         lg[ch] = fnew(n); ls[ch] = fnew(n);
         for (long i = 0; i < n; i++) ls[ch][i] = logf(lin[ch][i] + 0.002f);
         blur(ls[ch], tmp, w, h, 2);
     }
+    // The face's own way up: across it along the line of its eyes, and down it toward the mouth (down the
+    // picture, when the mouth isn't known). A head is as often tilted as not, and a picture may be on its side.
+    double ux = 1, uy = 0, eye_apart = 1;
+    if (eyes) {
+        eye_apart = hypot(eyes[2] - eyes[0], eyes[3] - eyes[1]);
+        if (eye_apart >= 1) { ux = (eyes[2] - eyes[0]) / eye_apart; uy = (eyes[3] - eyes[1]) / eye_apart; }
+        else eye_apart = 1;
+    }
+    double vx = -uy, vy = ux;
+    if (eyes && mouth ? (mouth[0] - (eyes[0] + eyes[2]) / 2) * vx + (mouth[1] - (eyes[1] + eyes[3]) / 2) * vy < 0 : vy < 0) { vx = -vx; vy = -vy; }
     long in_face = 0;
     for (int y = 0; y < h; y++) {
         for (int x = 0; x < w; x++) {
             long i = (long)y * w + x;
-            double dx = (x + 0.5 - ex) / rx, dy = (y + 0.5 - ey) / ry;
+            double px = x + 0.5 - ex, py = y + 0.5 - ey;
+            double dx = (px * ux + py * uy) / rx, dy = (px * vx + py * vy) / ry;
             e[i] = (float)sqrt(dx * dx + dy * dy);
+            down[i] = (float)dy;                                      // (below the face's middle, in its half heights)
             in_face += e[i] < 1;
             lum[i] = LUM[0] * ls[0][i] + LUM[1] * ls[1][i] + LUM[2] * ls[2][i];
+            // (Round an eye: as far as a lens reaches, a little over half the way to the other eye along the line
+            // of the eyes, and less than that above and below it. 0 there, 1 away from both.)
+            zone[i] = 1;
+            if (eyes) {
+                for (int k = 0; k < 2; k++) {
+                    double qx = x + 0.5 - eyes[k * 2], qy = y + 0.5 - eyes[k * 2 + 1];
+                    double along = (qx * ux + qy * uy) / 0.55, across = (qx * vx + qy * vy) / 0.38;
+                    zone[i] *= clampf((float)(sqrt(along * along + across * across) / eye_apart - 0.75) / 0.25f, 0, 1);
+                }
+            }
         }
     }
     int status = 2;
     float *sv = NULL, *conf = NULL, *base[3] = {NULL, NULL, NULL}, *near[3] = {NULL, NULL, NULL}, *g[3] = {NULL, NULL, NULL};
-    float *mean = NULL, *den = NULL, *wk = NULL, *frac = NULL, *support = NULL, *thin_gap = NULL;
+    float *mean = NULL, *den = NULL, *wk = NULL, *frac = NULL, *support = NULL, *thin_gap = NULL, *in_sun = NULL, *in_shade = NULL, *loose = NULL;
 
-    // The skin's color at the point: around it, then over what's like that and joined to it. (Under paint: over
-    // what's painted of the face.)
+    // The skin's color at the point: around it, then over what's like that and joined to it, in the face. (Under
+    // paint: over the darker half of what's painted of the face and could be skin, so paint over the whole face
+    // starts from its shade as a point in the shade would.)
     float seed[3];
     if (limit) {
-        for (long i = 0; i < n; i++) pick[i] = limit[i] && e[i] < 1.3f;
-        if (medians(ls, pick, n, seed) < 16) goto done;
+        long k = 0;
+        for (long i = 0; i < n; i++) {
+            pick[i] = limit[i] && e[i] < 1 && ls[0][i] - ls[1][i] > 0.05f;
+            if (pick[i]) tmp[k++] = lum[i];
+        }
+        if (k < 16) goto done;
+        float middle = quantile(tmp, k, 0.5);
+        for (long i = 0; i < n; i++) pick[i] = pick[i] && lum[i] <= middle;
+        if (medians(ls, pick, n, seed) < 8) goto done;
     } else {
         int r0 = (int)lround(rx / 12);
         if (r0 < 2) r0 = 2;
@@ -1517,121 +1571,318 @@ static int face_plan(float *const lin[3], int w, int h, int seed_x, int seed_y, 
             float sl = LUM[0] * seed[0] + LUM[1] * seed[1] + LUM[2] * seed[2];
             for (long i = 0; i < n; i++) {
                 float rg = (ls[0][i] - ls[1][i]) - (seed[0] - seed[1]), bg = (ls[2][i] - ls[1][i]) - (seed[2] - seed[1]);
-                pick[i] = e[i] < 1.3f && fabsf(lum[i] - sl) < 0.45f && fabsf(rg) < 0.22f && fabsf(bg) < 0.22f;
+                pick[i] = e[i] < 1 && fabsf(lum[i] - sl) < 0.45f && fabsf(rg) < 0.22f && fabsf(bg) < 0.22f;
             }
             if (component(pick, w, h, seed_x, seed_y, joined) < 16) break;
             medians(ls, joined, n, seed);
         }
     }
+    // What painting says: what's painted is the shade, and the sun is outside it. Not when it's the whole face
+    // that's painted: that says no more than a point on the face does, and is judged as one.
+    const uint8_t *says = limit;
+    if (limit) {
+        long painted_face = 0;
+        for (long i = 0; i < n; i++) painted_face += limit[i] && e[i] < 1;
+        if (painted_face * 100 >= in_face * 85) says = NULL;
+    }
     // The face's two colors, which don't depend on just where the point is. The sun's: the commonest skin in the
     // face that's clearly brighter than the point's and of a hue the point's could be the shade of; or the
-    // point's own, if nothing is. Then the shade's: the commonest skin clearly darker than that (past what the
-    // turning of a cheek from the sun does, if there's enough of it; or less deep, if that's all there is).
+    // point's own, if nothing is. Then the shade's: the commonest skin clearly darker than that, past what the
+    // turning of a cheek from the sun does (0.9 and more under it); or less deep, if there's little of that and
+    // much more of the other. Not round the eyes: the commonest dark thing there may be a pair of dark lenses.
+    // (Under paint the sun's side is looked for outside the paint first, and the shade's in it, shallower if need
+    // be: that's what painting says.)
     float S[3], T[3];
-    int found = 0;
+    int found = 0, brighter = 0;
     for (int ch = 0; ch < 3; ch++) T[ch] = seed[ch];
-    for (int pass = 0; pass < 3 && !found; pass++) {
-        // pass 0: brighter than the point's (the sun's side). 1: well darker than the sun's. 2: darker than it.
-        const float *from = pass == 0 ? seed : T;
-        float least = pass == 0 ? 0.5f : pass == 1 ? 0.9f : 0.7f;
-        float fl = LUM[0] * from[0] + LUM[1] * from[1] + LUM[2] * from[2], rgf = from[0] - from[1], bgf = from[2] - from[1];
-        enum { BINS = 40 };
-        double hist[BINS] = {0};
-        long count = 0;
-        for (long i = 0; i < n; i++) {
-            float rg = ls[0][i] - ls[1][i], bg = ls[2][i] - ls[1][i];
-            float step = pass == 0 ? lum[i] - fl : fl - lum[i];
-            // (Shade is the redder or the bluer of the two, never by much; and skin is never blue.)
-            int hue = pass == 0 ? (rg > rgf - 0.9f && rg < rgf + 0.2f) : (rg > rgf - 0.2f && rg < rgf + 0.9f);
-            // (The shade no more than three stops and a bit under the sun: darker things of skin's hue there are
-            // in plenty, hair and dark lenses and the underside of a hat, and they aren't the face's shade.)
-            pick[i] = e[i] < 1 && step > least && step < (pass == 0 ? 4.5f : 2.4f) && hue && fabsf(bg - bgf) < 0.4f && rg > 0.05f;
-            if (pick[i]) { hist[clampi((int)((step - 0.5f) / 4.0f * BINS), 0, BINS - 1)] += 1; count++; }
+    for (int pass = 0; pass < 2 && !found; pass++) {
+        for (int anywhere = says ? 0 : 1; anywhere < 2; anywhere++) {
+            // pass 0: brighter than the point's (the sun's side). 1: darker than the sun's.
+            const float *from = pass == 0 ? seed : T;
+            float least = pass == 0 ? 0.5f : anywhere ? 0.7f : 0.4f, most = pass == 0 ? 4.5f : 2.4f;
+            float fl = LUM[0] * from[0] + LUM[1] * from[1] + LUM[2] * from[2], rgf = from[0] - from[1], bgf = from[2] - from[1];
+            enum { BINS = 40 };
+            const float wide = 0.1f;
+            double hist[BINS] = {0};
+            for (long i = 0; i < n; i++) {
+                float rg = ls[0][i] - ls[1][i], bg = ls[2][i] - ls[1][i];
+                float step = pass == 0 ? lum[i] - fl : fl - lum[i];
+                // (Shade is the redder of the two on skin lit by what's about it, the bluer under an open sky;
+                // never by very much. And skin is never blue.)
+                int hue = pass == 0 ? (rg > rgf - 0.9f && rg < rgf + 0.5f && bg > bgf - 0.6f && bg < bgf + 0.4f)
+                                    : (rg > rgf - 0.5f && rg < rgf + 0.9f && bg > bgf - 0.4f && bg < bgf + 0.6f);
+                // (The shade no more than three stops and a bit under the sun: darker things of skin's hue there
+                // are in plenty, hair and dark lenses and the underside of a hat, and they aren't the face's shade.)
+                pick[i] = e[i] < 1 && zone[i] > 0.5f && step > least && step < most && hue && rg > 0.05f
+                    && (anywhere || (pass == 0 ? !limit[i] : limit[i]));
+                if (pick[i]) hist[clampi((int)(step / wide), 0, BINS - 1)] += 1;
+            }
+            // (The commonest level, in the deeper part and in the shallower: `at` 0 and 1.)
+            int best[2] = {-1, -1};
+            double high[2] = {0, 0}, count[2] = {0, 0};
+            for (int k = 0; k < BINS; k++) {
+                int at = pass == 1 && ((float)k + 0.5f) * wide < 0.9f;
+                double v = 0;
+                for (int j = -2; j <= 2; j++) if (k + j >= 0 && k + j < BINS) v += hist[k + j] * (3 - abs(j));
+                count[at] += hist[k];
+                if (v > high[at]) { high[at] = v; best[at] = k; }
+            }
+            int take = count[0] * 25 >= (double)in_face && !(high[1] > 2 * high[0] && count[1] * 25 >= (double)in_face) ? 0
+                : count[1] * 25 >= (double)in_face ? 1 : -1;
+            if (take < 0 || best[take] < 0) continue;
+            float peak = ((float)best[take] + 0.5f) * wide;
+            for (long i = 0; i < n; i++) if (pick[i]) pick[i] = fabsf((pass == 0 ? lum[i] - fl : fl - lum[i]) - peak) < 0.25f;
+            float other[3];
+            if (medians(ls, pick, n, other) < 16) continue;
+            if (pass == 0) { for (int ch = 0; ch < 3; ch++) T[ch] = other[ch]; brighter = 1; }
+            else { for (int ch = 0; ch < 3; ch++) S[ch] = other[ch]; found = 1; }
+            break;
         }
-        if (count * 25 < in_face) continue;
-        int best = 0;
-        double most = -1;
-        for (int k = 0; k < BINS; k++) {
-            double v = 0;
-            for (int j = -2; j <= 2; j++) if (k + j >= 0 && k + j < BINS) v += hist[k + j] * (3 - abs(j));
-            if (v > most) { most = v; best = k; }
-        }
-        float peak = 0.5f + ((float)best + 0.5f) * 4.0f / BINS;
-        for (long i = 0; i < n; i++) if (pick[i]) pick[i] = fabsf((pass == 0 ? lum[i] - fl : fl - lum[i]) - peak) < 0.25f;
-        float other[3];
-        if (medians(ls, pick, n, other) < 16) continue;
-        if (pass == 0) { for (int ch = 0; ch < 3; ch++) T[ch] = other[ch]; }
-        else { for (int ch = 0; ch < 3; ch++) S[ch] = other[ch]; found = 1; }
+    }
+    // (The point's own color stood for the sun's: then little in the face is much brighter and warm as skin is.
+    // If a good deal is, the sun's side is there and wasn't known for skin, and what would be taken for the shade
+    // is something darker than the shade.)
+    if (found && !brighter) {
+        float tl = LUM[0] * T[0] + LUM[1] * T[1] + LUM[2] * T[2];
+        long over = 0;
+        for (long i = 0; i < n; i++) over += e[i] < 1 && lum[i] - tl > 0.6f && ls[0][i] - ls[1][i] > 0.1f;
+        if (over * 8 > in_face) { TRACE("  face: brighter skin than the point's, of another hue\n"); goto done; }
     }
     if (!found) { TRACE("  face: no skin of two levels\n"); goto done; }
-    float Sp[3], ax[3], Tl[3], aa = 0, SpL = 0;
-    for (int ch = 0; ch < 3; ch++) {
-        Sp[ch] = expf(S[ch] - T[ch]); ax[ch] = 1 - Sp[ch]; Tl[ch] = expf(T[ch]);
-        aa += ax[ch] * ax[ch]; SpL += LUM[ch] * Sp[ch];
-    }
-    TRACE("  face: shade %.2f %.2f %.2f, sun %.2f %.2f %.2f, step %.2f %.2f %.2f\n", S[0], S[1], S[2], T[0], T[1], T[2], T[0] - S[0], T[1] - S[1], T[2] - S[2]);
-    // (A shadow's step: every channel a good deal darker, and none much more than another. Skin that's only
-    // redder, a flushed cheek or a sunburnt nose beside paler skin, is darker in green and blue and hardly in
-    // red: that's the skin, not the light.)
-    {
-        float least = T[0] - S[0], most = least;
-        for (int ch = 1; ch < 3; ch++) { float d = T[ch] - S[ch]; if (d < least) least = d; if (d > most) most = d; }
-        if (least < 0.8f || least < 0.55f * most) { TRACE("  face: not a shadow's step\n"); goto done; }
-    }
-
-    // (Round an eye: as far as a lens reaches, a little over half the way to the other eye along the line of
-    // the eyes, and less than that above and below it.)
-    float eye_apart = eyes ? (float)hypot(eyes[2] - eyes[0], eyes[3] - eyes[1]) : 1, eye_ux = 1, eye_uy = 0;
-    if (eye_apart < 1) eye_apart = 1;
-    else if (eyes) { eye_ux = (float)(eyes[2] - eyes[0]) / eye_apart; eye_uy = (float)(eyes[3] - eyes[1]) / eye_apart; }
-    // Each pixel: how much sun reaches it (0 the shade, 1 the sun), and how surely it's skin.
-    sv = fnew(n); conf = fnew(n); mean = fnew(n); den = fnew(n); wk = fnew(n); frac = fnew(n); support = fnew(n); thin_gap = fnew(n);
+    sv = fnew(n); conf = fnew(n); mean = fnew(n); den = fnew(n); wk = fnew(n); frac = fnew(n); support = fnew(n); thin_gap = fnew(n); loose = fnew(n);
     for (int ch = 0; ch < 3; ch++) { base[ch] = fnew(n); near[ch] = fnew(n); g[ch] = fnew(n); }
-    for (long i = 0; i < n; i++) {
-        float p[3], s = 0, lev = 0;
+    float Sp[3], ax[3], Tl[3], aa = 0, SpL = 0, lumT = 0, lumS = 0, span = 0, split = 0;
+    int parted = 0;
+    // Twice: with the two colors as found, to tell the skin and to part it into the sun's and the shade's; then
+    // with the middle color of the sun's side for the sun's. (The commonest brighter skin can be the dark end of
+    // that side, and skin a stop brighter than it would be taken for something else.)
+    for (int round = 0; round < 2; round++) {
+        aa = 0; SpL = 0;
         for (int ch = 0; ch < 3; ch++) {
-            p[ch] = (lin[ch][i] + 0.002f) / Tl[ch];
-            s += (p[ch] - Sp[ch]) * ax[ch];
-            lev += LUM[ch] * p[ch];
-            lg[ch][i] = logf(p[ch]);
+            Sp[ch] = expf(S[ch] - T[ch]); ax[ch] = 1 - Sp[ch]; Tl[ch] = expf(T[ch]);
+            aa += ax[ch] * ax[ch]; SpL += LUM[ch] * Sp[ch];
         }
-        s /= aa; lev /= SpL;
-        // Its hue: what skin that bright would have. That's somewhere between what the two lights mixed would make
-        // of it and the shade's own hue: a camera clips sunlit skin paler than it is, so skin half in the sun
-        // is nearer the shade's hue than the mix says.
-        float sc = clampf(s, 0, 1.15f), E[3];
-        for (int ch = 0; ch < 3; ch++) E[ch] = logf(Sp[ch] + sc * ax[ch]);
-        float pr = lg[0][i] - lg[1][i], pb = lg[2][i] - lg[1][i];
-        float ar = E[0] - E[1], ab = E[2] - E[1], br = logf(Sp[0] / Sp[1]) - ar, bb = logf(Sp[2] / Sp[1]) - ab;
-        float len = br * br + bb * bb, t = len > 1e-6f ? clampf(((pr - ar) * br + (pb - ab) * bb) / len, 0, 1) : 0;
-        float dr = pr - (ar + t * br), db = pb - (ab + t * bb);
-        float off = sqrtf(dr * dr + db * db);
-        // (Deeper shade than the face's commonest goes on changing hue the way the shade did from the sun: as
-        // far again, at most.)
-        if (s < 0) {
-            float cr = logf(Sp[0] / Sp[1]), cb = logf(Sp[2] / Sp[1]), l2 = cr * cr + cb * cb;
-            float u = l2 > 1e-6f ? clampf(((pr - cr) * cr + (pb - cb) * cb) / l2, 0, 1) : 0;
-            float er = pr - (cr + u * cr), eb = pb - (cb + u * cb), far = sqrtf(er * er + eb * eb);
-            if (far < off) off = far;
+        TRACE("  face: shade %.2f %.2f %.2f, sun %.2f %.2f %.2f, step %.2f %.2f %.2f\n", S[0], S[1], S[2], T[0], T[1], T[2], T[0] - S[0], T[1] - S[1], T[2] - S[2]);
+        if (aa < 1e-4f) goto done;
+        // (A shadow's step: every channel a good deal darker, and none much more than another. Skin that's only
+        // redder, a flushed cheek or a sunburnt nose beside paler skin, is darker in green and blue and hardly in
+        // red: that's the skin, not the light. Judged on the two colors as first found, the commonest of each.
+        // Painted over, it's a shadow on somebody's word, and less will do: the skin outside the paint may be
+        // the darker of the face's sunlit skin, and the shadow a shallow one.)
+        if (round == 0) {
+            float least = T[0] - S[0], most = least;
+            for (int ch = 1; ch < 3; ch++) { float d = T[ch] - S[ch]; if (d < least) least = d; if (d > most) most = d; }
+            if (says ? least < 0.3f || least < 0.45f * most : least < 0.8f || least < 0.55f * most) { TRACE("  face: not a shadow's step\n"); goto done; }
         }
-        sv[i] = s;
-        // (Much darker than the face's shade, it's skin only inside the face: toward its edge that's hair, or the
-        // underside of a hat, or a wall in shade behind. And not round an eye, where it's as likely a dark lens.)
-        // (Above the middle of the face it reaches farther: the box a face is found by runs from the brow down,
-        // and a forehead under a hat's brim is the deepest shade a face has.)
-        float deep = clampf((lev - 0.03f) / 0.05f, 0, 1), inner = clampf((1.05f - e[i] * ((float)(i / w) < ey ? 0.8f : 1)) / 0.2f, 0, 1);
-        if (eyes) {
-            float px = (float)(i % w) + 0.5f, py = (float)(i / w) + 0.5f;
-            for (int k = 0; k < 2; k++) {
-                float dx = px - (float)eyes[k * 2], dy = py - (float)eyes[k * 2 + 1];
-                float along = (dx * eye_ux + dy * eye_uy) / 0.55f, across = (dy * eye_ux - dx * eye_uy) / 0.38f;
-                inner *= clampf((sqrtf(along * along + across * across) / eye_apart - 0.75f) / 0.25f, 0, 1);
+        // Each pixel: how much sun reaches it (0 the shade, 1 the sun), and how surely it's skin.
+        for (long i = 0; i < n; i++) {
+            float p[3], s = 0, lev = 0;
+            for (int ch = 0; ch < 3; ch++) {
+                p[ch] = (lin[ch][i] + 0.002f) / Tl[ch];
+                s += (p[ch] - Sp[ch]) * ax[ch];
+                lev += LUM[ch] * p[ch];
+                lg[ch][i] = logf(p[ch]);
             }
+            s /= aa; lev /= SpL;
+            // Its hue: what skin that bright would have. That's somewhere between what the two lights mixed would
+            // make of it and the shade's own hue: a camera clips sunlit skin paler than it is, so skin half in the
+            // sun is nearer the shade's hue than the mix says.
+            float sc = clampf(s, 0, 1.15f), E[3];
+            for (int ch = 0; ch < 3; ch++) E[ch] = logf(Sp[ch] + sc * ax[ch]);
+            float pr = lg[0][i] - lg[1][i], pb = lg[2][i] - lg[1][i];
+            float ar = E[0] - E[1], ab = E[2] - E[1], br = logf(Sp[0] / Sp[1]) - ar, bb = logf(Sp[2] / Sp[1]) - ab;
+            float len = br * br + bb * bb, t = len > 1e-6f ? clampf(((pr - ar) * br + (pb - ab) * bb) / len, 0, 1) : 0;
+            float dr = pr - (ar + t * br), db = pb - (ab + t * bb);
+            float off = sqrtf(dr * dr + db * db);
+            // (Deeper shade than the face's commonest goes on changing hue the way the shade did from the sun: as
+            // far again, at most.)
+            if (s < 0) {
+                float cr = logf(Sp[0] / Sp[1]), cb = logf(Sp[2] / Sp[1]), l2 = cr * cr + cb * cb;
+                float u = l2 > 1e-6f ? clampf(((pr - cr) * cr + (pb - cb) * cb) / l2, 0, 1) : 0;
+                float er = pr - (cr + u * cr), eb = pb - (cb + u * cb), far = sqrtf(er * er + eb * eb);
+                if (far < off) off = far;
+            }
+            // (Not much darker than the face's commonest shade, for now; and not much brighter than the sun's side:
+            // the first time round, by a good deal more.)
+            float dark = clampf((lev - 0.15f) / 0.2f, 0, 1), deep = clampf((lev - 0.03f) / 0.05f, 0, 1);
+            float bright = round == 0 ? clampf((3.6f - s) / 0.6f, 0, 1) : clampf((1.8f - s) / 0.3f, 0, 1);
+            float in_reach = e[i] < 1.3f ? bright : 0;
+            g[0][i] = clampf(1 - (off - 0.14f) / 0.12f, 0, 1);            // (its hue: skin's)
+            g[1][i] = clampf(1 - (off - 0.3f) / 0.15f, 0, 1);             // (skin's by a looser measure)
+            g[2][i] = (deep - dark) * in_reach;                           // (what its being very dark leaves out)
+            mean[i] = lev;
+            conf[i] = g[0][i] * dark * in_reach;
+            wk[i] = g[1][i] * dark * in_reach;
         }
-        float dark = clampf((lev - 0.15f) / 0.2f, 0, 1);
-        float level = e[i] < 1.5f ? (dark + (deep - dark) * inner) * clampf((1.8f - s) / 0.3f, 0, 1) : 0;
-        conf[i] = clampf(1 - (off - 0.14f) / 0.12f, 0, 1) * level;
-        wk[i] = clampf(1 - (off - 0.3f) / 0.15f, 0, 1) * level;       // (skin by a looser measure)
+        // Where the shade ends and the sun begins, by level. Skin in the sun is of many levels itself (a cheek
+        // turning from it is half as bright as a brow facing it), and all of that is the sun's side: so not a set
+        // part of the way from the shade's level to the sun's, but the gap between the two, the least common level
+        // of skin with commoner ones well to either side of it. A face whose skin has no such gap, every level
+        // about as common as the next, can't be parted by level: then what's painted is the shade and the rest
+        // the sun, and a point alone isn't enough.
+        lumT = LUM[0] * T[0] + LUM[1] * T[1] + LUM[2] * T[2]; lumS = LUM[0] * S[0] + LUM[1] * S[1] + LUM[2] * S[2];
+        span = lumT - lumS; split = -0.5f * span;
+        {
+            enum { LEVELS = 160, AWAY = 6 };
+            const float wide = 0.04f, top = 1.2f;                     // (from a stop and more over the sun's level down)
+            int levels = clampi((int)((span + top + 0.5f) / wide), 2 * AWAY + 2, LEVELS);
+            double hist[LEVELS] = {0}, smooth[LEVELS], before[LEVELS], after[LEVELS];
+            for (long i = 0; i < n; i++) {
+                if (e[i] >= 1.1f || conf[i] <= 0) continue;
+                float at = (top - (lum[i] - lumT)) / wide;
+                if (at >= 0 && at < (float)levels) hist[(int)at] += conf[i];
+            }
+            for (int k = 0; k < levels; k++) {
+                smooth[k] = 0;
+                for (int j = -3; j <= 3; j++) if (k + j >= 0 && k + j < levels) smooth[k] += hist[k + j] * (4 - abs(j));
+            }
+            for (int k = 0; k < levels; k++) before[k] = k > 0 && before[k - 1] > smooth[k] ? before[k - 1] : smooth[k];
+            for (int k = levels - 1; k >= 0; k--) after[k] = k < levels - 1 && after[k + 1] > smooth[k] ? after[k + 1] : smooth[k];
+            int best = -1;
+            double clear = 0;
+            for (int k = AWAY; k < levels - AWAY; k++) {
+                // (Between the two: a quarter of a stop and more from either.)
+                float at = top - ((float)k + 0.5f) * wide;
+                if (at > -0.3f || at < -span + 0.3f) continue;
+                double less = before[k - AWAY] < after[k + AWAY] ? before[k - AWAY] : after[k + AWAY];
+                double by = less / (smooth[k] + 1e-3 * (before[levels - 1] + 1));
+                if (by > clear) { clear = by; best = k; }
+            }
+            // (The gap well under half as common as the less common of the two sides. A softly lit face with a
+            // bright middle and darker sides comes to about half.)
+            parted = best >= 0 && clear >= 2.3;
+            if (parted) split = top - ((float)best + 0.5f) * wide;
+#ifdef IV_SHADOW_LAB
+            if (getenv("IV_SHADOW_HIST")) { for (int k = 0; k < levels; k++) TRACE("%s%.0f", k ? " " : "  hist: ", hist[k]); TRACE("\n"); }
+#endif
+            TRACE("  face: the shade %.2f under the sun; %s %.2f under it (the gap %.2f times less common than the sides)\n", span,
+                  parted ? "they part" : "no gap between them; their middle", -split, clear);
+        }
+        if (round == 0) {
+            // (The sun's only. The shade's side has a long tail of darker things of skin's hue, and its commonest
+            // level is the better mark. Whether or not the sides parted this time: the second time judges, from
+            // a sun's color that depends less on where the point was.)
+            float sun[3];
+            for (long i = 0; i < n; i++) pick[i] = e[i] < 1 && conf[i] > 0.5f && lum[i] - lumT > split + 0.1f;
+            if (medians(ls, pick, n, sun) >= 16) { for (int ch = 0; ch < 3; ch++) T[ch] = sun[ch]; }
+        }
+    }
+    // Is an eye bare, or behind a dark lens? A bare eye has skin round it, lids and the hollow under the brow,
+    // about as bright as the skin a little farther off under the same light (the darker of it, where a shadow's
+    // edge runs near); a dark lens has next to none. A bare eye and what's round it go with the skin about them
+    // further on, whatever their own color; a lens is left as it is.
+    float bare[2] = {0, 0};
+    if (eyes) {
+        for (int k = 0; k < 2; k++) {
+            long in_zone = 0, skin_in = 0, ring = 0, in_band = 0, skin_band = 0;
+            int x0 = clampi((int)(eyes[k * 2] - 1.8 * eye_apart), 0, w - 1), x1 = clampi((int)(eyes[k * 2] + 1.8 * eye_apart), 0, w - 1);
+            int y0 = clampi((int)(eyes[k * 2 + 1] - 1.8 * eye_apart), 0, h - 1), y1 = clampi((int)(eyes[k * 2 + 1] + 1.8 * eye_apart), 0, h - 1);
+            float about = 0;
+            for (int pass = 0; pass < 2; pass++) {
+                if (pass == 1) {
+                    if (ring < 50) break;
+                    about = quantile(den, ring, 0.25);
+                }
+                for (int y = y0; y <= y1; y++) {
+                    for (int x = x0; x <= x1; x++) {
+                        long i = (long)y * w + x;
+                        float q[2];
+                        double beside = 0, above = 0;
+                        for (int j = 0; j < 2; j++) {
+                            double qx = x + 0.5 - eyes[j * 2], qy = y + 0.5 - eyes[j * 2 + 1];
+                            double along = (qx * ux + qy * uy) / 0.55, across = (qx * vx + qy * vy) / 0.38;
+                            q[j] = (float)(sqrt(along * along + across * across) / eye_apart);
+                            if (j == k) { beside = fabs(qx * ux + qy * uy) / eye_apart; above = fabs(qx * vx + qy * vy) / eye_apart; }
+                        }
+                        int skin_here = g[1][i] > 0.5f && mean[i] >= 0.4f * about;
+                        if (pass == 0) {
+                            // (The skin round about: past a lens's reach, not round the other eye, in the face.)
+                            if (q[k] >= 1 && q[k] < 1.7f && q[1 - k] >= 1 && e[i] < 1.4f && g[0][i] > 0.5f && mean[i] > 0.08f) den[ring++] = mean[i];
+                        } else {
+                            if (q[k] < 0.75f) { in_zone++; skin_in += skin_here; }
+                            // (And along the line of the eyes, out to where a lens's sides would be: a bare eye
+                            // has skin at its corners, a lens, however narrow, has none till its rim.)
+                            if (above < 0.05 && beside < 0.4) { in_band++; skin_band += skin_here; }
+                        }
+                    }
+                }
+                if (pass == 1) {
+                    bare[k] = smoothstep(0.3f, 0.5f, in_zone > 0 ? (float)skin_in / (float)in_zone : 0)
+                        * smoothstep(0.15f, 0.3f, in_band > 0 ? (float)skin_band / (float)in_band : 0);
+                    TRACE("  face: round an eye, %.2f skin; along the line through it, %.2f\n", in_zone > 0 ? (double)skin_in / (double)in_zone : 0,
+                          in_band > 0 ? (double)skin_band / (double)in_band : 0);
+                }
+            }
+            TRACE("  face: an eye %s (bare: %.2f)\n", bare[k] > 0.5f ? "bare" : "behind a lens, or not to be told", bare[k]);
+        }
+        // (Round an eye that isn't known for bare, what's darker than half the shade's own level isn't taken for
+        // skin, whatever its hue: under a bluish shade a dark lens in the sun has the hue deep shade would.)
+        for (long i = 0; i < n; i++) {
+            if (zone[i] >= 1) continue;
+            double qx = (double)(i % w) + 0.5 - eyes[0], qy = (double)(i / w) + 0.5 - eyes[1];
+            double rx2 = (double)(i % w) + 0.5 - eyes[2], ry2 = (double)(i / w) + 0.5 - eyes[3];
+            float is_bare = qx * qx + qy * qy < rx2 * rx2 + ry2 * ry2 ? bare[0] : bare[1];
+            float keep = zone[i] + (1 - zone[i]) * (is_bare + (1 - is_bare) * clampf((mean[i] - 0.45f) / 0.2f, 0, 1));
+            conf[i] *= keep; wk[i] *= keep;
+        }
+    }
+    // (Painted, and no shade on the face but under the paint: what's painted and could be skin has to be darker
+    // than the face's sunlit skin as shade is, a third of a stop to three stops. Hair painted over on an evenly
+    // lit face is darker than that, and sunlit skin painted over isn't darker at all. A face with shade outside
+    // the paint as well has a shadow on its own account, and the levels say what's shade: the deep shade under a
+    // hat's brim, painted over, may be darker than three stops. With no gap between the levels, the paint is
+    // the shade.)
+    if (says) {
+        double all_skin = 0, shade_outside = 0;
+        long in_paint = 0, out_of_it = 0;
+        for (long i = 0; i < n; i++) {
+            if (e[i] >= 1) continue;
+            all_skin += conf[i];
+            if (parted && !limit[i]) shade_outside += conf[i] * (lum[i] - lumT < split - 0.1f);
+            if (limit[i] && zone[i] > 0.5f && ls[0][i] - ls[1][i] > 0.05f && (!parted || lum[i] - lumT < split)) tmp[in_paint++] = lum[i];
+        }
+        if (!parted || shade_outside < 0.05 * all_skin) {
+            float dark = in_paint >= 16 ? quantile(tmp, in_paint, 0.5) : 0, lit = lumT;
+            if (!parted) {
+                for (long i = 0; i < n; i++) if (e[i] < 1 && conf[i] > 0.5f && !limit[i]) tmp[out_of_it++] = lum[i];
+                lit = out_of_it >= 16 ? quantile(tmp, out_of_it, 0.65) : 0;
+            }
+            TRACE("  face: the painted skin %.2f under the sun's\n", lit - dark);
+            if (in_paint < 16 || (!parted && out_of_it < 16) || lit - dark < 0.35f || lit - dark > 2.1f) goto done;
+        }
+    }
+    if (!parted && !says) goto done;
+    // How far each pixel is the sun's, and how far the shade's (`in_sun`, `in_shade`; between the two, neither).
+    in_sun = fnew(n); in_shade = fnew(n);
+    if (parted) {
+        for (long i = 0; i < n; i++) {
+            in_sun[i] = smoothstep(split, split + 0.25f, lum[i] - lumT);
+            in_shade[i] = 1 - smoothstep(split - 0.25f, split, lum[i] - lumT);
+        }
+    } else {
+        int soft = (int)lround(rx / 40);
+        for (long i = 0; i < n; i++) in_shade[i] = limit[i] ? 1.0f : 0.0f;
+        blur(in_shade, tmp, w, h, soft < 2 ? 2 : soft);
+        for (long i = 0; i < n; i++) in_sun[i] = 1 - in_shade[i];
+    }
+    // What's much darker than the face's commonest shade and of skin's hue: skin in deeper shade (a forehead under
+    // a hat's brim is the deepest shade a face has), or hair, or a dark lens, or the underside of the hat. It's
+    // skin where the skin about it is in shade, inside the face (above its middle a little farther out: the box a
+    // face is found by runs from the brow down), and not round an eye. Next to skin in the sun it's hair, and a
+    // bare eye's own dark parts are small and go with the skin round them further on.
+    // (Outward from the skin that's surely skin, a fifth of the face's half width at a time: deep shade may be a
+    // broad band, a forehead under a brim, with the ordinary shade only along one side of it.)
+    memcpy(sv, conf, sizeof(float) * (size_t)n);                      // (the skin by its level alone; `sv` is done with)
+    memcpy(support, wk, sizeof(float) * (size_t)n);
+    for (int step = 0; step < 4; step++) {
+        for (long i = 0; i < n; i++) mean[i] = in_shade[i];
+        weighted_blur(mean, conf, w, h, rx / 5, frac, den, tmp);
+        for (long i = 0; i < n; i++) {
+            float inner = clampf((1.05f - e[i] * (down[i] < 0 ? 0.8f : 1)) / 0.2f, 0, 1) * zone[i];
+            float more = g[2][i] * inner * smoothstep(0.45f, 0.75f, frac[i]) * smoothstep(0.1f, 0.3f, den[i]);
+            conf[i] = sv[i] + g[0][i] * more;
+            wk[i] = support[i] + g[1][i] * more;
+        }
     }
     // A thin line that isn't quite skin's hue, with skin either side of it, is skin too (the reddened edge of a
     // shadow on it, a fine line): what a few pixels' closing of the skin takes in, if it's skin by the looser
@@ -1647,85 +1898,126 @@ static int face_plan(float *const lin[3], int w, int h, int seed_x, int seed_y, 
         if (c > conf[i]) conf[i] = c;
     }
     memcpy(den, conf, sizeof(float) * (size_t)n);
-    blur(den, tmp, w, h, 2);
+    blur(den, tmp, w, h, rx / 80 < 2 ? 2 : rx / 80);
     for (long i = 0; i < n; i++) conf[i] *= smoothstep(0.6f, 0.9f, den[i]);
+    memcpy(loose, wk, sizeof(float) * (size_t)n);                    // (skin by the looser measure, kept for the rim further on)
+
+    DUMP("skin", conf, 1); DUMP("shade", in_shade, 1); DUMP("sun", in_sun, 1);
+#define IN_SUN(i) in_sun[i]
+#define IN_SHADE(i) in_shade[i]
 
     // A face with a shadow across it: a fair part of its skin well in shade, and a fair part in the sun. A face
     // evenly lit has neither (what's darker on it and of skin's hue is hair across the forehead, the hollows of
-    // the eyes, a nostril), and is left to the usual way of finding a shadow, which will find none.
-    double skin = 0, shaded = 0, sunlit = 0, rough_shade = 0, rough_sun = 0;
+    // the eyes, a nostril), and is left as it is. Under paint it's the paint that has to hold shade, a quarter of
+    // the skin in it at least: a shadow may be painted a piece at a time, and the last piece is a small one.
+    double skin = 0, shaded = 0, sunlit = 0, painted = 0, painted_shade = 0;
     long inner = 0;
-    float lum_sun = LUM[0] * T[0] + LUM[1] * T[1] + LUM[2] * T[2];
     for (long i = 0; i < n; i++) {
+        if (says && limit[i] && e[i] < 1.3f) { painted += conf[i]; painted_shade += conf[i] * IN_SHADE(i); }
         if (e[i] >= 0.85f) continue;
         inner++;
         skin += conf[i];
-        float in_shade = conf[i] * (1 - smoothstep(0.15f, 0.35f, sv[i])), in_sun = conf[i] * smoothstep(0.35f, 0.55f, sv[i]);
-        // (How rough it is: each pixel against the same a little smoothed.)
-        float fine = fabsf(LUM[0] * lg[0][i] + LUM[1] * lg[1][i] + LUM[2] * lg[2][i] - (lum[i] - lum_sun));
-        shaded += in_shade; sunlit += in_sun;
-        rough_shade += in_shade * fine; rough_sun += in_sun * fine;
+        shaded += conf[i] * IN_SHADE(i); sunlit += conf[i] * IN_SUN(i);
     }
-    rough_shade /= shaded > 1 ? shaded : 1; rough_sun /= sunlit > 1 ? sunlit : 1;
-    TRACE("  face: skin %.2f of the face's middle; of that, %.2f in shade and %.2f in the sun; roughness %.3f in shade, %.3f in the sun\n",
-          skin / (double)(inner > 0 ? inner : 1), shaded / (skin > 1 ? skin : 1), sunlit / (skin > 1 ? skin : 1), rough_shade, rough_sun);
-    if (skin < 0.25 * (double)inner || shaded < 0.12 * skin || sunlit < 0.15 * skin) goto done;
+    TRACE("  face: skin %.2f of the face's middle; of that, %.2f in shade and %.2f in the sun\n",
+          skin / (double)(inner > 0 ? inner : 1), shaded / (skin > 1 ? skin : 1), sunlit / (skin > 1 ? skin : 1));
+#ifdef IV_SHADOW_LAB
+    {
+        // (Where the shade lies in the face: a face's own shading is round its edge, a shadow anywhere.)
+        double se = 0, sn = 0, le = 0, ln = 0, mid = 0, mid_shade = 0;
+        for (long i = 0; i < n; i++) {
+            if (e[i] >= 1) continue;
+            se += conf[i] * IN_SHADE(i) * e[i]; sn += conf[i] * IN_SHADE(i);
+            le += conf[i] * IN_SUN(i) * e[i]; ln += conf[i] * IN_SUN(i);
+            if (e[i] < 0.6f) { mid += conf[i]; mid_shade += conf[i] * IN_SHADE(i); }
+        }
+        TRACE("  face: the shade lies %.2f out from the middle on average, the sun %.2f; of the skin within 0.6, %.2f is in shade\n",
+              se / (sn > 1 ? sn : 1), le / (ln > 1 ? ln : 1), mid_shade / (mid > 1 ? mid : 1));
+    }
+#endif
+    if (says) TRACE("  face: under the paint, %.0f pixels of skin, %.2f of it in shade\n", painted, painted_shade / (painted > 1 ? painted : 1));
+    if (skin < 0.25 * (double)inner || sunlit < 0.15 * skin) goto done;
+    if (says ? painted < 30 || painted_shade < 0.25 * painted : shaded < 0.12 * skin) goto done;
 
     int R = (int)lround(rx / 40);
     if (R < 2) R = 2;
     double rho = rx / 12 < 3 ? 3 : rx / 12;
-    // The skin's level and color, smoothed among skin as much in the sun as itself (four steps of sun, each
-    // smoothed by itself, and each pixel between its two).
-    for (int k = 0; k < 4; k++) {
-        for (long i = 0; i < n; i++) {
-            float t = 1 - fabsf(clampf(sv[i], 0, 1) - (float)k / 3) * 3;
-            wk[i] = conf[i] * (t > 0 ? t : 0);
-        }
-        for (int ch = 0; ch < 3; ch++) {
-            weighted_blur(lg[ch], wk, w, h, rho, mean, den, tmp);
+    // The skin's level and color at large, to be raised; what's finer than that, the face's own modelling and its
+    // texture, rides on it and is kept. Smoothed over a quarter of the face's half width, among skin of about its
+    // own level (within half a stop or so: levels a step of 0.5 apart, each smoothed by itself, and each pixel
+    // weighed between its two), so a shadow's edge stays an edge and the side of a nose is the nose's.
+    {
+        const float step = 0.5f;
+        int levels = (int)ceilf((span + 2.0f) / step) + 1;
+        if (levels > 16) levels = 16;
+        float top = 0.5f;                                             // (the brightest level, over the sun's)
+        float *num[3] = {fnew(n), fnew(n), fnew(n)}, *all = fnew(n);
+        for (int k = 0; k < levels; k++) {
             for (long i = 0; i < n; i++) {
-                float t = 1 - fabsf(clampf(sv[i], 0, 1) - (float)k / 3) * 3;
-                if (t > 0 && den[i] > 1e-4f) base[ch][i] += t * mean[i];
+                float t = 1 - fabsf(clampf((top - (lum[i] - lumT)) / step, 0, (float)(levels - 1)) - (float)k);
+                wk[i] = conf[i] * (t > 0 ? t : 0);
+            }
+            memcpy(den, wk, sizeof(float) * (size_t)n);
+            blur(den, tmp, w, h, rx / 4);
+            for (long i = 0; i < n; i++) {
+                float t = 1 - fabsf(clampf((top - (lum[i] - lumT)) / step, 0, (float)(levels - 1)) - (float)k);
+                if (t > 0) all[i] += t * den[i];
+            }
+            for (int ch = 0; ch < 3; ch++) {
+                for (long i = 0; i < n; i++) mean[i] = lg[ch][i] * wk[i];
+                blur(mean, tmp, w, h, rx / 4);
+                for (long i = 0; i < n; i++) {
+                    float t = 1 - fabsf(clampf((top - (lum[i] - lumT)) / step, 0, (float)(levels - 1)) - (float)k);
+                    if (t > 0) num[ch][i] += t * mean[i];
+                }
             }
         }
         for (long i = 0; i < n; i++) {
-            float t = 1 - fabsf(clampf(sv[i], 0, 1) - (float)k / 3) * 3;
-            if (t > 0 && den[i] > 1e-4f) frac[i] += t;
+            for (int ch = 0; ch < 3; ch++) base[ch][i] = all[i] > 1e-3f ? num[ch][i] / all[i] : lg[ch][i];
         }
+        for (int ch = 0; ch < 3; ch++) free(num[ch]);
+        free(all);
     }
-    for (long i = 0; i < n; i++) {
-        for (int ch = 0; ch < 3; ch++) base[ch][i] = frac[i] > 1e-3f ? base[ch][i] / frac[i] : lg[ch][i];
-    }
-    // The sunlit skin's level and color round about (near, then farther, then the face's).
-    for (long i = 0; i < n; i++) wk[i] = conf[i] * smoothstep(0.35f, 0.55f, sv[i]);
-    double all = 0, lit_mean[3] = {0, 0, 0};
-    for (long i = 0; i < n; i++) { all += wk[i]; for (int ch = 0; ch < 3; ch++) lit_mean[ch] += wk[i] * lg[ch][i]; }
-    if (all < 16) goto done;
+    // The sunlit skin's level and color round about (near, then farther, then the face's). Skin well in the sun,
+    // for this: nearer the sun's own level than the level the two sides part at (what's just on the sun's side of
+    // that is half in shade, the soft edge of a shadow, and would bring the mark down). Under paint with no parting
+    // by level, what isn't painted.
+    for (long i = 0; i < n; i++) wk[i] = conf[i] * (parted ? smoothstep(0.75f * split, 0.45f * split, lum[i] - lumT) : IN_SUN(i));
+    double lit_all = 0, lit_mean[3] = {0, 0, 0};
+    for (long i = 0; i < n; i++) { lit_all += wk[i]; for (int ch = 0; ch < 3; ch++) lit_mean[ch] += wk[i] * lg[ch][i]; }
+    if (lit_all < 16) goto done;
     for (int ch = 0; ch < 3; ch++) {
         weighted_blur(lg[ch], wk, w, h, 6 * R, near[ch], den, tmp);
         weighted_blur(lg[ch], wk, w, h, 16 * R, mean, frac, tmp);
         for (long i = 0; i < n; i++) {
             float ka = clampf(den[i] / 0.12f, 0, 1), kb = clampf(frac[i] / 0.04f, 0, 1);
-            near[ch][i] = near[ch][i] * ka + (1 - ka) * (mean[i] * kb + (1 - kb) * (float)(lit_mean[ch] / all));
+            near[ch][i] = near[ch][i] * ka + (1 - ka) * (mean[i] * kb + (1 - kb) * (float)(lit_mean[ch] / lit_all));
         }
     }
     // How much of the skin nearby is in shade: a small dark mark among sunlit skin isn't a shadow (a wrinkle). And
     // how much nearby is skin at all: the dark between the hairs of a beard isn't one either.
-    // (In shade: well in it. A cheek turning from the sun gets darker by degrees, and that's the face's shape,
-    // to be left as it is; so is skin half in the sun that has no real shade near it.)
-    // (Counted over a fair way round, a fifth of the face's half width: the darkening where a cheek turns out
-    // of sight is a band along the skin's edge, a third of the skin near it at most.)
-    for (long i = 0; i < n; i++) mean[i] = 1 - smoothstep(0.15f, 0.35f, sv[i]);
+    // (Counted over a fair way round, a fifth of the face's half width.)
+    for (long i = 0; i < n; i++) mean[i] = IN_SHADE(i);
     weighted_blur(mean, conf, w, h, 2.4 * rho, frac, den, tmp);
     for (long i = 0; i < n; i++) frac[i] = smoothstep(0.3f, 0.5f, frac[i]) * smoothstep(0.1f, 0.3f, den[i]);
-    // The skin's hue at each level, from the skin that's in the sun (at least a third): it's paler the brighter
-    // it is, so shade raised to a level takes the hue the face's own skin has at that level, not the hue of the
-    // brightest skin near it. (Steps of 0.15 down from a little above the sun's level; a step with no skin takes
-    // its neighbor's.)
+    // (Not under paint: what's painted is a shadow on somebody's word, however small or thin. `support` is free
+    // for the paint, softened, till it's wanted.)
+    if (says) {
+        for (long i = 0; i < n; i++) support[i] = limit[i] ? 1.0f : 0.0f;
+        blur(support, tmp, w, h, R);
+        for (long i = 0; i < n; i++) {
+            float told = support[i] * smoothstep(0.1f, 0.3f, den[i]);
+            if (told > frac[i]) frac[i] = told;
+        }
+    }
+    DUMP("protect", frac, 1);
+    // The skin's hue at each level, from the skin that's in the sun: it's paler the brighter it is, so shade
+    // raised to a level takes the hue the face's own skin has at that level, not the hue of the brightest skin
+    // near it. (Steps of 0.15 down from a little above the sun's level; a step with no skin takes its neighbor's.)
     enum { HUES = 14 };
     double hue_sum[HUES][3] = {{0}}, hue_n[HUES] = {0};
     for (long i = 0; i < n; i++) {
-        float c = conf[i] * smoothstep(0.3f, 0.5f, sv[i]);
+        float c = conf[i] * (parted ? smoothstep(0.75f * split, 0.45f * split, lum[i] - lumT) : IN_SUN(i));
         if (c <= 0) continue;
         float l = LUM[0] * lg[0][i] + LUM[1] * lg[1][i] + LUM[2] * lg[2][i];
         int k = clampi((int)((0.3f - l) / 0.15f), 0, HUES - 1);
@@ -1743,7 +2035,7 @@ static int face_plan(float *const lin[3], int w, int h, int seed_x, int seed_y, 
     }
     // What each pixel of skin is raised by: to the level of the sunlit skin near it (less a little: `tau`), but
     // skin deeper in shade than the face's commonest keeps a part of the extra, and past a point all of it.
-    float Dt = -logf(tau), DS = -logf(SpL), lumT = LUM[0] * T[0] + LUM[1] * T[1] + LUM[2] * T[2];
+    float Dt = -logf(tau), DS = -logf(SpL);
     for (long i = 0; i < n; i++) {
         float cl = 0, bl = 0;
         for (int ch = 0; ch < 3; ch++) { cl += LUM[ch] * near[ch][i]; bl += LUM[ch] * base[ch][i]; }
@@ -1769,19 +2061,79 @@ static int face_plan(float *const lin[3], int w, int h, int seed_x, int seed_y, 
     memcpy(support, conf, sizeof(float) * (size_t)n);
     blur(support, tmp, w, h, 1);
     for (long i = 0; i < n; i++) support[i] = clampf((support[i] - 0.3f) / 0.4f, 0, 1);      // (how far its own)
+    // What has skin all round it, an eye, lips, a brow, a mustache, the rim of a pair of glasses: what a closing
+    // of the skin by a tenth of the face's half width takes in (worked out a quarter the size: it needn't be
+    // fine). A dark lens is too big for that, and so is a beard. Into `sv`, which is done with.
+    {
+        const int q = 4;
+        int w4 = (w + q - 1) / q, h4 = (h + q - 1) / q, r4 = (int)lround(rx * 0.1 / q);
+        if (r4 < 1) r4 = 1;
+        long n4 = (long)w4 * h4;
+        float *small = fnew(n4), *count = fnew(n4);
+        for (int y = 0; y < h; y++) {
+            for (int x = 0; x < w; x++) { long j = (long)(y / q) * w4 + x / q; small[j] += conf[(long)y * w + x]; count[j] += 1; }
+        }
+        for (long j = 0; j < n4; j++) small[j] /= count[j] > 0 ? count[j] : 1;
+        extreme(small, count, w4, h4, r4, 1);
+        extreme(small, count, w4, h4, r4, -1);
+        for (int y = 0; y < h; y++) {
+            float fy = ((float)y + 0.5f) / q - 0.5f;
+            int y0 = clampi((int)floorf(fy), 0, h4 - 1), y1 = clampi(y0 + 1, 0, h4 - 1);
+            float ty = clampf(fy - (float)y0, 0, 1);
+            for (int x = 0; x < w; x++) {
+                float fx = ((float)x + 0.5f) / q - 0.5f;
+                int x0 = clampi((int)floorf(fx), 0, w4 - 1), x1 = clampi(x0 + 1, 0, w4 - 1);
+                float tx = clampf(fx - (float)x0, 0, 1);
+                sv[(long)y * w + x] = (small[(long)y0 * w4 + x0] * (1 - tx) + small[(long)y0 * w4 + x1] * tx) * (1 - ty)
+                    + (small[(long)y1 * w4 + x0] * (1 - tx) + small[(long)y1 * w4 + x1] * tx) * ty;
+            }
+        }
+        free(small); free(count);
+        blur(sv, tmp, w, h, rx / 25 < 2 ? 2 : rx / 25);               // (its corners rounded)
+    }
+    DUMP("within", sv, 1);
     for (int ch = 0; ch < 3; ch++) {
-        weighted_blur(g[ch], conf, w, h, 2 * R, mean, den, tmp);
+        // (The skin's round it: near, or a little farther, or, in the middle of a wide mouth or a large eye,
+        // farther still.)
+        weighted_blur(g[ch], conf, w, h, 16 * R, base[ch], den, tmp);
         weighted_blur(g[ch], conf, w, h, 6 * R, wk, frac, tmp);
         for (long i = 0; i < n; i++) {
-            float k2 = clampf(den[i] / 0.3f, 0, 1);
-            base[ch][i] = mean[i] * k2 + (1 - k2) * wk[i];                                    // (the skin's round it)
+            float k6 = clampf(frac[i] / 0.1f, 0, 1);
+            base[ch][i] = wk[i] * k6 + (1 - k6) * (den[i] > 1e-4f ? base[ch][i] : 0);
         }
-        // (Past the face's ellipse by half as much again above and to the sides, for a forehead and the cheeks'
-        // edges; below, by little: under the chin is the neck, whose shade is the chin's and stays.)
+        weighted_blur(g[ch], conf, w, h, 2 * R, mean, den, tmp);
+        for (long i = 0; i < n; i++) {
+            float k2 = clampf(den[i] / 0.3f, 0, 1);
+            base[ch][i] = mean[i] * k2 + (1 - k2) * base[ch][i];
+        }
+        // (Past the face's ellipse by a third above and to the sides, for a forehead and the cheeks' edges;
+        // below, by little: under the chin is the neck, whose shade is the chin's and stays.)
         if (ch == 2) for (long i = 0; i < n; i++) {
-            float below = ((float)(i / w) + 0.5f - (float)ey) / (float)ry / (e[i] > 1e-3f ? e[i] : 1e-3f);
-            float reach = 1.45f - 0.3f * smoothstep(0.3f, 0.9f, below);
-            frac[i] = clampf((den[i] - 0.2f) / 0.3f, 0, 1) * clampf((reach - e[i]) / 0.25f, 0, 1);
+            float below = down[i] / (e[i] > 1e-3f ? e[i] : 1e-3f);
+            float reach = 1.3f - 0.2f * smoothstep(0.3f, 0.9f, below);
+            // (The eye this is nearer to: bare, or not known to be. Round one that isn't, only what's surely skin is
+            // raised: a lens, however small, stays, and its rim with it. Round a bare one everything is, wherever
+            // it lies: in a face seen from one side the far eye is at the face's edge, with no skin beyond it.)
+            float is_bare = 0, away = zone[i];
+            if (eyes) {
+                double qx = (double)(i % w) + 0.5 - eyes[0], qy = (double)(i / w) + 0.5 - eyes[1];
+                double rx2 = (double)(i % w) + 0.5 - eyes[2], ry2 = (double)(i / w) + 0.5 - eyes[3];
+                is_bare = qx * qx + qy * qy < rx2 * rx2 + ry2 * ry2 ? bare[0] : bare[1];
+            }
+            float open = away + (1 - away) * is_bare;
+            // (Skin's own rim, left out above, comes back with a quarter of what's round it skin; what isn't of
+            // skin's hue, the wall beside a cheek, wants more.)
+            float among = clampf((den[i] - (0.4f - 0.15f * loose[i])) / 0.3f, 0, 1) * open, within = smoothstep(0.5f, 0.8f, sv[i]) * open;
+            if ((1 - away) * is_bare > within) within = (1 - away) * is_bare;
+            if (support[i] > among) among = support[i];
+            // (And the mouth, wherever it is: its far corner too may be at the face's edge.)
+            if (mouth) {
+                double qx = (double)(i % w) + 0.5 - mouth[0], qy = (double)(i / w) + 0.5 - mouth[1];
+                double along = (qx * ux + qy * uy) / 0.62, across = (qx * vx + qy * vy) / 0.3;
+                float lips = 1 - clampf((float)(sqrt(along * along + across * across) / eye_apart - 0.8) / 0.2f, 0, 1);
+                if (lips > within) within = lips;
+            }
+            frac[i] = (among > within ? among : within) * clampf((reach - e[i]) / 0.25f, 0, 1);
         }
     }
     for (long i = 0; i < n; i++) {
@@ -1817,7 +2169,8 @@ static int face_plan(float *const lin[3], int w, int h, int seed_x, int seed_y, 
             // shadow's edge on skin can be many pixels wide and very red, and raised as it is would glow.
             float near_hue = 1 - smoothstep(0.3f, 0.45f, far);
             float all = near_hue > thin_gap[i] ? near_hue : thin_gap[i];
-            float some = far > 0.25f ? 1 - 0.25f / far : 0;
+            // (That's for what's redder than skin. An eye's blue or gray, and its white, keep their own.)
+            float some = far > 0.25f ? (1 - 0.25f / far) * smoothstep(0, 0.1f, dev[0] - dev[1]) : 0;
             float wt = clampf(up / 0.3f, 0, 1) * (all + (1 - all) * some);
             for (int ch = 0; ch < 3; ch++) g[ch][i] -= wt * dev[ch];
         }
@@ -1830,7 +2183,7 @@ static int face_plan(float *const lin[3], int w, int h, int seed_x, int seed_y, 
     }
     plan->w = w; plan->h = h; plan->bright = 0;
     plan->alpha = fnew(n); plan->guard = fnew(n);
-    long lifted = 0;
+    long lifted = 0, could = 0;
     for (int ch = 0; ch < 3; ch++) { plan->off[ch] = fnew(n); plan->slope[ch] = fnew(n); }
     for (long i = 0; i < n; i++) {
         float most = 0, up = 0;
@@ -1840,20 +2193,28 @@ static int face_plan(float *const lin[3], int w, int h, int seed_x, int seed_y, 
             up += LUM[ch] * v;
             if (fabsf(v) > most) most = fabsf(v);
         }
-        // (All of the face's skin is the lifted picture's, changed or not: where a slight lift began would show
-        // as a line otherwise.)
-        plan->alpha[i] = most > 0 ? clampf(support[i] * 3, 0, 1) : 0;
+        mean[i] = most;
         lifted += up > 0.22f;
+        could += says && limit[i] && support[i] > 0.5f;
     }
+    // (The lifted picture's wherever anything near is changed, however little: where a slight lift began would
+    // show as a line otherwise. Skin that nothing near changes keeps the picture's own pixels.)
+    blur(mean, tmp, w, h, R);
+    for (long i = 0; i < n; i++) plan->alpha[i] = clampf(support[i] * 3, 0, 1) * clampf(mean[i] / 0.01f, 0, 1);
+    DUMP("support", support, 1);
+#ifdef IV_SHADOW_LAB
+    for (long i = 0; i < n; i++) mean[i] = LUM[0] * plan->off[0][i] + LUM[1] * plan->off[1][i] + LUM[2] * plan->off[2][i];
+    DUMP("up", mean, 0.5f);
+#endif
     TRACE("  face: %ld pixels of %ld in the face raised by a quarter or more\n", lifted, in_face);
-    // (Something to show for it: a twentieth of the face, at least. Less is a face evenly lit with a strand of
-    // hair across it.)
-    if (lifted * 20 >= in_face) status = 0;
+    // (Something to show for it: a twentieth of the face, at least; or, painted, a fifth of what the paint could
+    // reach. Less is a face evenly lit with a strand of hair across it.)
+    if (says ? lifted * 5 >= could && lifted >= 16 : lifted * 20 >= in_face) status = 0;
     else { plan_free(plan); memset(plan, 0, sizeof(*plan)); }
 done:
     for (int ch = 0; ch < 3; ch++) { free(lg[ch]); free(ls[ch]); free(base[ch]); free(near[ch]); free(g[ch]); }
-    free(tmp); free(e); free(lum); free(pick); free(joined);
-    free(sv); free(conf); free(mean); free(den); free(wk); free(frac); free(support); free(thin_gap);
+    free(tmp); free(e); free(lum); free(down); free(zone); free(pick); free(joined);
+    free(sv); free(conf); free(mean); free(den); free(wk); free(frac); free(support); free(thin_gap); free(in_sun); free(in_shade); free(loose);
     return status;
 }
 
@@ -2021,7 +2382,7 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
 }
 
 int iv_shadow_plan_make_face(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
-                             const double face[8], iv_shadow_plan **made, double bounds[4]) {
+                             const double face[10], iv_shadow_plan **made, double bounds[4]) {
     *made = NULL;
     bounds[0] = bounds[1] = bounds[2] = bounds[3] = 0;
     if (width < 32 || height < 32 || face[2] * width < 8 || face[3] * height < 8) return 2;
@@ -2040,9 +2401,11 @@ int iv_shadow_plan_make_face(const float *rgb, int width, int height, double x, 
     }
     TRACE("a face:\n");
     iv_shadow_plan *p = (iv_shadow_plan *)calloc(1, sizeof(iv_shadow_plan));
-    double eyes[4] = {face[4] * width, face[5] * height, face[6] * width, face[7] * height};
+    double eyes[4] = {face[4] * width, face[5] * height, face[6] * width, face[7] * height}, mouth[2] = {face[8] * width, face[9] * height};
+    int have_eyes = face[4] >= 0 && face[5] >= 0 && face[6] >= 0 && face[7] >= 0;
     int status = face_plan(lin, width, height, clampi((int)(x * width), 0, width - 1), clampi((int)(y * height), 0, height - 1), lim,
-                           face[0] * width, face[1] * height, face[2] * width, face[3] * height, face[4] >= 0 && face[6] >= 0 ? eyes : NULL, &p->plan);
+                           face[0] * width, face[1] * height, face[2] * width, face[3] * height, have_eyes ? eyes : NULL,
+                           have_eyes && face[8] >= 0 && face[9] >= 0 ? mouth : NULL, &p->plan);
     if (status == 0 && !plan_bounds(&p->plan, bounds)) { plan_free(&p->plan); status = 2; }
     if (status == 0) *made = p;
     else free(p);

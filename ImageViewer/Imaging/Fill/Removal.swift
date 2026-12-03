@@ -37,6 +37,8 @@ nonisolated enum RemovalError: LocalizedError {
     /// Remove Shadows: no shadow it can be sure of where it was clicked; too little painted over to tell a shadow
     /// by; or nothing in the sun beside what was painted to go by.
     case noShadow, tooLittlePainted, nothingSunlit
+    /// Remove Shadows on a face: no shadow across it that it can be sure of, after a click on it or under paint.
+    case noFaceShadow, noFaceShadowPainted
 
     var errorDescription: String? {
         switch self {
@@ -47,6 +49,8 @@ nonisolated enum RemovalError: LocalizedError {
         case .noShadow: "No clear shadow was found there. Paint over the shadow instead."
         case .tooLittlePainted: "That's too little to tell the shadow by. Paint over more of it."
         case .nothingSunlit: "That shadow has nothing in the sun beside it to go by. Paint over a shadow that lies on something sunlit, first."
+        case .noFaceShadow: "No clear shadow was found on this face. Paint over the shaded part of it instead."
+        case .noFaceShadowPainted: "No shadow was found on this face under the paint. Paint the shaded skin, leaving some sunlit skin unpainted."
         }
     }
 }
@@ -334,11 +338,16 @@ nonisolated enum ObjectRemover {
         guard W >= 32, H >= 32, let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { throw nothing }
         // A shadow across a face is another matter than one across a pavement: no clear edge, glasses and hair and
         // a beard in it, and the skin all one surface. If the point is on a face (or the paint over one), it's
-        // found the face's way, on a copy of the part of the picture round the face; and only if that comes to
-        // nothing, the usual way.
-        if let found = await face(in: source, at: point, painted: painted),
-           let lifted = try liftFaceShadow(decoded, source: source, face: found.box, eyes: found.eyes, at: point, painted: painted, linear: linear) {
-            return (lifted, nil, true)
+        // found the face's way, on a copy of the part of the picture round the face. If that comes to nothing and
+        // the point (or the paint) is on the face itself, nothing is done: the usual way takes a pair of dark
+        // glasses or a head of hair for the shadow there. But a small piece painted on a face (a nose's shadow, a
+        // strap's) is tried the usual way, which does a small patch of skin well enough; and so is what's just
+        // outside a face.
+        if let found = await face(in: source, at: point, painted: painted) {
+            let tried = try liftFaceShadow(decoded, source: source, face: found.box, eyes: found.eyes, mouth: found.mouth, outline: found.outline, at: found.at, painted: painted, linear: linear)
+            if let lifted = tried.removal { return (lifted, nil, true) }
+            let small = found.paint.map { $0.width * $0.height < 0.25 * found.box.width * found.box.height } ?? false
+            if tried.onFace, !small { throw painted == nil ? RemovalError.noFaceShadow : RemovalError.noFaceShadowPainted }
         }
         // The small copy (the picture itself when it's small).
         let scale = min(1, CGFloat(IV_SHADOW_WORK) / max(full.width, full.height))
@@ -456,56 +465,115 @@ nonisolated enum ObjectRemover {
 
     /// The face the point is on, or the paint is over: its box and its two eyes (if Vision found them), in pixels
     /// from the picture's top left. Nil if there's none there, or it's too small to work on.
-    private static func face(in source: CIImage, at point: CGPoint, painted: CIImage?) async -> (box: CGRect, eyes: [CGPoint]?)? {
+    private static func face(in source: CIImage, at point: CGPoint, painted: CIImage?) async -> (box: CGRect, eyes: [CGPoint]?, mouth: CGPoint?, outline: [CGPoint], at: CGPoint, paint: CGRect?)? {
         let full = source.extent
-        let scale = min(1, 1280 / max(full.width, full.height))
-        let small = scale < 1 ? source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1]) : source
-        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
-              let cg = EditRenderer.shared.context.createCGImage(small, from: small.extent, format: .RGBA8, colorSpace: srgb) else { return nil }
-        // (Vision's boxes: 0...1, y up. Here: 0...1 from the top left.)
-        let faces = await VisionServices.facesWithEyes(cg)
-        let boxes = faces.map(\.box)
         var over: CGRect?
         if let painted {
             guard let b = VisionServices.maskBounds(painted, imageSize: full.size) else { return nil }
-            over = CGRect(x: b.minX / full.width, y: 1 - b.maxY / full.height, width: b.width / full.width, height: b.height / full.height)
+            over = CGRect(x: b.minX, y: full.height - b.maxY, width: b.width, height: b.height)
+        }
+        // (Where it was clicked, or the middle of the paint: pixels from the picture's top left.)
+        let at = over.map { CGPoint(x: $0.midX, y: $0.midY) } ?? CGPoint(x: point.x * full.width, y: point.y * full.height)
+        // The faces in a part of the picture (pixels from its top left), found on a copy of it 1280 pixels at most.
+        func faces(in part: CGRect) async -> [(box: CGRect, eyes: [CGPoint]?, mouth: CGPoint?, outline: [CGPoint])] {
+            let scale = min(1, 1280 / max(part.width, part.height))
+            let cut = source.cropped(to: CGRect(x: full.minX + part.minX, y: full.maxY - part.maxY, width: part.width, height: part.height))
+            let small = scale < 1 ? cut.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1]) : cut
+            guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+                  let cg = EditRenderer.shared.context.createCGImage(small, from: small.extent, format: .RGBA8, colorSpace: srgb) else { return [] }
+            // (Vision's boxes and points come back 0...1 from the top left of what it was given.)
+            func placed(_ p: CGPoint) -> CGPoint { CGPoint(x: part.minX + p.x * part.width, y: part.minY + p.y * part.height) }
+            return await VisionServices.facesWithEyes(cg).map { face in
+                (CGRect(x: part.minX + face.box.minX * part.width, y: part.minY + face.box.minY * part.height, width: face.box.width * part.width, height: face.box.height * part.height),
+                 face.eyes.map { $0.map(placed) }, face.mouth.map(placed), face.outline.map(placed))
+            }
         }
         // The face it's on: a click, anywhere on the face or a little outside its box (the box Vision gives runs
         // from the brow to the chin: a forehead is above it). Paint: mostly on the one face, not a stroke that
         // takes in a face on its way across the picture.
-        let found = boxes.filter { box in
-            let reach = box.insetBy(dx: -0.2 * box.width, dy: -0.3 * box.height)
-            if let over { return reach.contains(CGPoint(x: over.midX, y: over.midY)) && over.width < 2.2 * box.width && over.height < 2.6 * box.height }
-            return reach.contains(point)
-        }.min { hypot($0.midX - (over?.midX ?? point.x), $0.midY - (over?.midY ?? point.y)) < hypot($1.midX - (over?.midX ?? point.x), $1.midY - (over?.midY ?? point.y)) }
+        func taken(_ all: [(box: CGRect, eyes: [CGPoint]?, mouth: CGPoint?, outline: [CGPoint])]) -> (box: CGRect, eyes: [CGPoint]?, mouth: CGPoint?, outline: [CGPoint])? {
+            all.filter { face in
+                guard face.box.insetBy(dx: -0.2 * face.box.width, dy: -0.3 * face.box.height).contains(at) else { return false }
+                if let over { return over.width < 2.2 * face.box.width && over.height < 2.6 * face.box.height }
+                return true
+            }.min { hypot($0.box.midX - at.x, $0.box.midY - at.y) < hypot($1.box.midX - at.x, $1.box.midY - at.y) }
+        }
+        var all = await faces(in: CGRect(origin: .zero, size: full.size))
+        var found = taken(all)
+        // (In a big photo a face a few hundred pixels across is a few dozen in that copy, and may be missed: then
+        // the part round the point is looked at by itself.)
+        let near: CGFloat = 2560
+        if found == nil, max(full.width, full.height) > near {
+            let side = CGSize(width: min(near, full.width), height: min(near, full.height))
+            let part = CGRect(x: min(max(0, (at.x - side.width / 2).rounded()), full.width - side.width), y: min(max(0, (at.y - side.height / 2).rounded()), full.height - side.height),
+                              width: side.width, height: side.height)
+            all = await faces(in: part)
+            found = taken(all)
+        }
         #if DEBUG
         if ProcessInfo.processInfo.environment["AOK_SHADOW_TRACE"] != nil {
-            FileHandle.standardError.write("faces: \(boxes.map { String(format: "%.3f %.3f %.3f %.3f", $0.minX, $0.minY, $0.width, $0.height) }), taken: \(found.map { "\($0)" } ?? "none")\n".data(using: .utf8)!)
+            let listed = all.map { String(format: "%.3f %.3f %.3f %.3f", $0.box.minX / full.width, $0.box.minY / full.height, $0.box.width / full.width, $0.box.height / full.height) }
+            FileHandle.standardError.write("faces: \(listed), taken: \(found.map { "\($0.box)" } ?? "none")\n".data(using: .utf8)!)
         }
         #endif
-        guard let found, let which = boxes.firstIndex(of: found) else { return nil }
-        let box = CGRect(x: found.minX * full.width, y: found.minY * full.height, width: found.width * full.width, height: found.height * full.height)
-        let eyes = faces[which].eyes.map { $0.map { CGPoint(x: $0.x * full.width, y: $0.y * full.height) } }
         // (A face under a hundred pixels across has too little skin to tell shade from hair by.)
-        return min(box.width, box.height) >= 96 ? (box, eyes) : nil
+        guard let found, min(found.box.width, found.box.height) >= 96 else { return nil }
+        return (found.box, found.eyes, found.mouth, found.outline, at, over)
     }
 
-    /// Remove Shadows on a face (`face`: its box, pixels from the picture's top left): the engine's plan for a
-    /// face (`iv_shadow_plan_make_face`), made on a small copy of the part of the picture round the face, and laid
-    /// on that part. Nil when the engine finds no shadow on the face to lift.
-    private static func liftFaceShadow(_ decoded: DecodedImage, source: CIImage, face: CGRect, eyes: [CGPoint]?, at point: CGPoint, painted: CIImage?,
-                                       linear: CGColorSpace) throws -> Removal? {
+    /// Remove Shadows on a face (`face`: its box, with its eyes, mouth and outline as Vision gave them, pixels from
+    /// the picture's top left; `at`: the point clicked or the middle of the paint, the same way): the engine's plan
+    /// for a face (`iv_shadow_plan_make_face`), made on a small copy of the part of the picture round the face,
+    /// and laid on that part. No removal when the engine finds no shadow on the face to lift; `onFace` says
+    /// whether `at` is on the face itself, not just near it.
+    private static func liftFaceShadow(_ decoded: DecodedImage, source: CIImage, face: CGRect, eyes: [CGPoint]?, mouth: CGPoint?, outline: [CGPoint], at: CGPoint,
+                                       painted: CIImage?, linear: CGColorSpace) throws -> (removal: Removal?, onFace: Bool) {
         let renderer = EditRenderer.shared
         let full = source.extent
         let W = Int(full.width), H = Int(full.height)
+        // The face: an ellipse, with its eyes and its mouth, which give the face's own way up: toward the brow is
+        // away from the mouth, however the head or the picture is turned.
+        var up = CGVector(dx: 0, dy: -1)
+        if let eyes, eyes.count == 2, hypot(eyes[1].x - eyes[0].x, eyes[1].y - eyes[0].y) >= 1 {
+            let apart = hypot(eyes[1].x - eyes[0].x, eyes[1].y - eyes[0].y)
+            up = CGVector(dx: (eyes[1].y - eyes[0].y) / apart, dy: -(eyes[1].x - eyes[0].x) / apart)
+            let middle = CGPoint(x: (eyes[0].x + eyes[1].x) / 2, y: (eyes[0].y + eyes[1].y) / 2)
+            let towardMouth = mouth.map { ($0.x - middle.x) * up.dx + ($0.y - middle.y) * up.dy > 0 } ?? (up.dy > 0)
+            if towardMouth { up = CGVector(dx: -up.dx, dy: -up.dy) }
+        }
+        // (Vision's box is about the face's width and runs from about the brow to under the mouth: the ellipse is
+        // the box's width and a little taller, its middle a little toward the brow, and the engine reaches a
+        // little past it. The face's outline, when Vision gives it, sets the ellipse across the face, from cheek
+        // to cheek, and brings it down to the chin: on a face seen from one side the box sits over the features,
+        // and the near cheek and temple are well outside it.)
+        let across = CGVector(dx: -up.dy, dy: up.dx)
+        var middleAcross: CGFloat = 0, halfAcross = 0.5 * face.width
+        let top = -0.62 * face.height
+        var bottom = 0.54 * face.height
+        if outline.count >= 5 {
+            let along = outline.map { ($0.x - face.midX) * across.dx + ($0.y - face.midY) * across.dy }
+            let down = outline.map { -(($0.x - face.midX) * up.dx + ($0.y - face.midY) * up.dy) }
+            if let least = along.min(), let most = along.max(), let chin = down.max() {
+                let half = (most - least) / 2
+                if half > 0.4 * face.width, half < 0.8 * face.width { middleAcross = (least + most) / 2; halfAcross = half }
+                bottom = max(bottom, min(chin + 0.03 * face.height, 0.85 * face.height))
+            }
+        }
+        let middleDown = (top + bottom) / 2, halfDown = (bottom - top) / 2
+        let center = CGPoint(x: face.midX + middleAcross * across.dx - middleDown * up.dx, y: face.midY + middleAcross * across.dy - middleDown * up.dy)
+        // (On the face: in that ellipse, or a little outside it.)
+        let onFace = pow(((at.x - center.x) * across.dx + (at.y - center.y) * across.dy) / halfAcross, 2)
+            + pow(((at.x - center.x) * up.dx + (at.y - center.y) * up.dy) / halfDown, 2) < 1.1 * 1.1
+        // (Without its eyes there's no telling a dark lens from skin in deep shade: not tried.)
+        guard let eyes, eyes.count == 2 else { return (nil, onFace) }
         // The part worked on: the face with as much again round it, for the hairline and the jaw.
-        let side = 2.4 * max(face.width, face.height)
-        let px = max(0, Int((face.midX - side / 2).rounded())), py = max(0, Int((face.midY - side / 2).rounded()))
+        let side = 2.4 * max(face.width, face.height, 2 * halfAcross)
+        let px = max(0, Int((center.x - side / 2).rounded())), py = max(0, Int((center.y - side / 2).rounded()))
         let pw = min(W - px, Int(side.rounded())), ph = min(H - py, Int(side.rounded()))
-        guard pw >= 32, ph >= 32 else { return nil }
+        guard pw >= 32, ph >= 32 else { return (nil, onFace) }
         let scale = min(1, CGFloat(IV_SHADOW_WORK) / CGFloat(max(pw, ph)))
         let w = max(1, Int((CGFloat(pw) * scale).rounded())), h = max(1, Int((CGFloat(ph) * scale).rounded()))
-        guard w >= 32, h >= 32 else { return nil }
+        guard w >= 32, h >= 32 else { return (nil, onFace) }
         let workRect = CGRect(x: 0, y: 0, width: w, height: h)
         // (That part, its corner moved to the origin, then scaled: Core Image's y runs up.)
         func small(_ image: CIImage) -> CIImage {
@@ -529,34 +597,28 @@ nonisolated enum ObjectRemover {
             try? data.write(to: url)
         }
         #endif
-        // The face in that part: an ellipse, 0...1 of the part. (Vision's box is about the face's width, and runs
-        // from the brow to the chin: the ellipse is the box's width and a little taller, and the engine reaches
-        // some way past it.)
-        var ellipse = [Double((face.midX - CGFloat(px)) / CGFloat(pw)), Double((face.midY - 0.04 * face.height - CGFloat(py)) / CGFloat(ph)),
-                       Double(0.5 * face.width / CGFloat(pw)), Double(0.58 * face.height / CGFloat(ph)), -1, -1, -1, -1]
-        if let eyes, eyes.count == 2 {
-            for (k, eye) in eyes.enumerated() {
-                ellipse[4 + 2 * k] = Double((eye.x - CGFloat(px)) / CGFloat(pw))
-                ellipse[5 + 2 * k] = Double((eye.y - CGFloat(py)) / CGFloat(ph))
-            }
-        }
-        let x = Double((point.x * full.width - CGFloat(px)) / CGFloat(pw)), y = Double((point.y * full.height - CGFloat(py)) / CGFloat(ph))
+        // (For the engine: 0...1 of the part.)
+        func placed(_ p: CGPoint) -> [Double] { [Double((p.x - CGFloat(px)) / CGFloat(pw)), Double((p.y - CGFloat(py)) / CGFloat(ph))] }
+        var ellipse = placed(center) + [Double(halfAcross / CGFloat(pw)), Double(halfDown / CGFloat(ph))] + placed(eyes[0]) + placed(eyes[1]) + (mouth.map(placed) ?? [-1, -1])
+        // (An eye outside the part can't be told from one that isn't known: the engine takes below zero for that.)
+        if ellipse[4...7].contains(where: { $0 < 0 }) { return (nil, onFace) }
+        let point = placed(at)
         var plan: OpaquePointer?
         var bounds = [Double](repeating: 0, count: 4)
         let status: Int32
         if let limit {
-            status = limit.withUnsafeBufferPointer { iv_shadow_plan_make_face(rgb, Int32(w), Int32(h), x, y, $0.baseAddress, &ellipse, &plan, &bounds) }
+            status = limit.withUnsafeBufferPointer { iv_shadow_plan_make_face(rgb, Int32(w), Int32(h), point[0], point[1], $0.baseAddress, &ellipse, &plan, &bounds) }
         } else {
-            status = iv_shadow_plan_make_face(rgb, Int32(w), Int32(h), x, y, nil, &ellipse, &plan, &bounds)
+            status = iv_shadow_plan_make_face(rgb, Int32(w), Int32(h), point[0], point[1], nil, &ellipse, &plan, &bounds)
         }
         #if DEBUG
         if ProcessInfo.processInfo.environment["AOK_SHADOW_TRACE"] != nil {
-            FileHandle.standardError.write("face part \(px) \(py) \(pw) \(ph), copy \(w)×\(h), ellipse \(ellipse.map { String(format: "%.3f", $0) }), point \(String(format: "%.3f %.3f", x, y)): status \(status)\n".data(using: .utf8)!)
+            FileHandle.standardError.write("face part \(px) \(py) \(pw) \(ph), copy \(w)×\(h), ellipse \(ellipse.map { String(format: "%.3f", $0) }), point \(String(format: "%.3f %.3f", point[0], point[1])): status \(status)\n".data(using: .utf8)!)
         }
         #endif
-        guard status == 0, let plan else { return nil }
+        guard status == 0, let plan else { return (nil, onFace) }
         defer { iv_shadow_plan_free(plan) }
-        return try layOn(plan, bounds: bounds, madeOn: (px, py, pw, ph), decoded: decoded, source: source, linear: linear)
+        return (try layOn(plan, bounds: bounds, madeOn: (px, py, pw, ph), decoded: decoded, source: source, linear: linear), onFace)
     }
 
     /// The area worked on (Core Image pixels): `marked` with room around it, square where the image allows,

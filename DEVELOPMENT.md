@@ -321,33 +321,95 @@ pictures a person reads at once (Tulip Field); painting does both.
 
 *A shadow across a face* is found another way (`face_plan`, behind `iv_shadow_plan_make_face`), because nothing above
 holds on a face: the shadow's edge is soft in one place and hard in another, glasses, hair and a beard lie in it, and
-the shade isn't bluer (on the photo this was built for, two people in a stone alley, it's redder: lit by the wall).
-But skin is one surface. `liftShadow` asks Vision for the faces and their eyes (`VisionServices.facesWithEyes`); if the
-click is on one (or the paint mostly over one), it plans on a copy of the part of the picture round that face (2.4
-times its box, at most 1024 pixels), and falls back to the usual way if the face plan declines. The engine takes the
-skin's color at the click, then the face's two colors from the face itself, so that a click anywhere on it does the
-same: the sun's is the commonest skin clearly brighter than the click's (or the click's own), the shade's the commonest
-skin between 0.9 and 2.4 under that in log light (2.5 to 11 times darker). Each pixel then has a place between the two (how much sun reaches it), and is
-skin if its hue is what skin that bright would have: between what the two lights mixed would give and the shade's own
-hue, since a camera clips sunlit skin pale and skin half in the sun is redder than the mix says. The lift is of levels:
-the skin's level and color, smoothed among skin as much in the sun as itself (four steps of sun, each blurred alone,
-so a hard shadow line stays a line), is raised to three quarters of the level of the sunlit skin near it, and takes
-the hue the face's own skin has at that level (not the hue of its brightest skin, which is pale). What isn't surely
-skin goes with the skin round it, but never past that level, and what's raised much comes out near skin's hue: the
-band along a shadow's edge on skin is very red (light through the skin), and raised as it is would glow. Left alone:
-the face's own shading (only skin with a good share of real shade near it is lifted, so a cheek turning out of sight
-keeps its darkening), a dark lens (what's very dark round an eye isn't counted as skin), hair and the wall (not skin's
-hue, or too dark near the face's edge), and the neck under the chin. It declines unless an eighth of the skin in the
-face's middle is well in shade and a seventh in the sun, the step is at least 0.8 in every channel with none under
-0.55 of the deepest (a flushed cheek is darker in green and blue and hardly in red: that's skin, not light), and a
-twentieth of the face would be raised by a quarter or more; and `liftShadow` doesn't try faces under 96 pixels across.
-Tried on forty family portraits with no shadow to speak of, it declined 43 faces of 47; the four it took had hair of
-skin's color across the face, which it can't tell from shaded skin (roughness doesn't separate them: shaded skin is
-as grainy as hair is stranded), and changed little. Other limits: lifted skin is flatter than sunlit skin (shade has
-no highlights to bring back), and skin seen through a dark lens stays dark. To try it: `-extendTest -liftShadow` with a
-point on a face (its output says "a face"; `paint=<radius>` paints a disc there instead; `AOK_SHADOW_TRACE=1` prints
-the faces found and the part and ellipse given to the engine), and in the lab `IV_SHADOW_FACE=cx,cy,rx,ry[,x,y,x,y]`
-on the copy `work=` wrote. The self-test's face checks run the engine on a made face; finding the face is Vision's
+the shade may be redder than the sun's side (lit by a wall) as easily as bluer. But skin is one surface in two lights.
+
+- **Finding the face** (`ObjectRemover.face(in:at:painted:)`, `liftFaceShadow`). Vision gives the faces with their eyes,
+  mouth and outline (`VisionServices.facesWithEyes`), on a copy of the picture 1280 pixels at most; in a bigger
+  picture, if no face is at the point, on the 2560-pixel part round the point as well (a small face in a
+  48-megapixel photo is a few dozen pixels in the first copy). The face taken is the one whose box, a little
+  enlarged, holds the click (or the middle of the paint, if the paint isn't much bigger than the face), 96 pixels
+  across or more, with both eyes known (without them a dark lens can't be told from deep shade). The engine is given
+  the face as an ellipse with its eyes and mouth, which fix the face's own across and down: a head is as often tilted
+  as not, and a picture may be on its side. The ellipse is the box's, but across the face it runs from cheek to cheek
+  by Vision's outline of the face (`faceContour`), and down to the chin: on a face seen from one side the box sits
+  over the features and the near cheek and temple are well outside it. The engine plans on a copy of the part round
+  that ellipse (2.4 times the face, 1024 pixels at most). **If the point is on the face (in that ellipse, or a
+  little outside) and the face plan declines, nothing is done** (the errors `noFaceShadow`, `noFaceShadowPainted`):
+  the ordinary planner takes dark glasses or a head of hair for a shadow there. Two exceptions go on to the ordinary
+  way: a point near a face but not on it, and a small painted piece (under a quarter of the face's box), a nose's
+  shadow or a strap's, which is too little for the face plan and which the ordinary planner does well.
+- **The two colors.** From the skin at the click (under paint: the darker half of the painted skin), the sun's color
+  is the commonest skin clearly brighter and of a related hue, or the click's own; the shade's is the commonest skin
+  0.9 to 2.4 under that in log light, or the commonest 0.7 to 0.9 under it if that's far the commoner (a shallow
+  shadow, with only hair for anything deeper). Not round the eyes, where the commonest dark thing may be a pair of
+  lenses. The hue windows are wide both ways: shade is redder than the sun's side on skin lit by a wall, bluer under
+  an open sky. **Paint says** the shade is under it and the sun outside it, unless the whole face is painted (which
+  says no more than a click): the sun's color is looked for outside the paint first, the shade's inside it, down to
+  0.4 under. The step has to be a shadow's (0.8 or more in every channel, none under 0.55 of the deepest: a flushed
+  cheek is darker in green and blue and hardly in red; under paint 0.3 and 0.45 will do). If the click's own color
+  stood for the sun's and a good deal of warm skin is much brighter, it declines (the sun's side wasn't known for
+  skin, and what would pass for the shade is something darker).
+- **Parting sun from shade.** Sunlit skin is of many levels itself, so the two sides part at the least common level
+  of skin between the two colors, and only if that gap is real: under 1/2.3 as common as the less common side (a
+  softly lit face with a bright middle and darker sides comes to about a half). The sun's color is then taken again
+  as the middle color of the sun's side, and the gap judged a second time from that, so the verdict depends less on
+  where the click was. A face with no such gap is declined on a click; painted, the paint is the shade and the rest
+  the sun. A painted face with no shade outside the paint has to pass one more test, that what's painted is darker
+  than the sunlit skin as shade is (0.35 to 2.1 in log light): hair painted over on an evenly lit face is darker
+  than that, and sunlit skin painted over isn't darker at all.
+- **Skin.** A pixel is skin if its hue is what skin that bright would have: between what the two lights mixed would
+  give and the shade's own hue (a camera clips sunlit skin pale, so skin half in the sun is redder than the mix
+  says). Much darker than the commonest shade, it's skin only where the skin near it is in shade (grown outward a
+  fifth of the face's half width at a time, four times: under a hat's brim deep shade is a broad band), inside the
+  face, and not round an eye: next to sunlit skin that's hair, and round an eye it may be a lens. Round an eye that
+  isn't known for bare, what's under half the shade's own level isn't skin whatever its hue.
+- **Eyes.** An eye is bare if the skin round it (an ellipse a lens would fill) is about as bright as the skin a
+  little farther off, and there's skin along the line through it out to where a lens's sides would be: a bare eye
+  has skin at its corners, a lens, however narrow, has none till its rim. Both sample faces' sunglasses come out
+  at 0, the made portraits' eyes mostly at 1; heavy makeup or a fringe over the brow reads as "not known", which
+  only costs the eye its fill.
+- **The lift** is of levels. The skin's level and color at large is smoothed over a quarter of the face's half width
+  among skin of about its own level (a bilateral grid: levels half a stop apart, each blurred alone, numerator and
+  weight summed before dividing), so a shadow's edge stays an edge while the face's modelling and texture ride on it
+  and are kept. That level is raised to three quarters of the level of sunlit skin near it (skin well on the sun's
+  side, not just over the parting), and takes the hue the face's own skin has at that level. Only where a good share
+  of the skin nearby is in shade (a cheek turning out of sight keeps its darkening), or under paint.
+- **What isn't skin** goes with the skin round it, never past the sunlit level: inside a closing of the skin by a
+  tenth of the face's half width (brows, the rims of glasses; a dark lens and a beard are too big), in the mouth
+  (an ellipse round Vision's lips), and round a bare eye. Round an eye not known for bare only skin itself is
+  raised. What's raised much and redder than skin comes out near skin's hue (the band along a shadow's edge on skin
+  is very red, light through the skin, and would glow); an eye's blue and its white keep theirs. The reach is 1.3
+  ellipses, less under the chin.
+- **It declines** unless a quarter of the face's middle is skin, a seventh of that in the sun, an eighth in shade (a
+  quarter of the painted skin, under paint), and a twentieth of the face would be raised by a quarter or more (a
+  fifth of what the paint reaches).
+
+How it was judged, and what it can't do. The photo it was built for (two people in hard sun, both in sunglasses) is
+the user's and isn't in the repository. For faces of other kinds, portraits of nobody were made with New Image
+(`-extendTest -create "close-up portrait of …"`), the app's own working copy of each written out
+(`-liftShadow … work=<file.f32>`, with `AOK_SHADOW_TRACE=1` for the ellipse, eyes and mouth), and known shadows cast
+on those copies in the engine's own light (a cap's brim, one side, the lower face, a bar, dapples; hard and soft
+edges; three depths), lifted in the lab, and measured against the copy before the shadow: how far the shaded skin
+came up, how evenly, whether eyes and lips came with it, and what changed on the sunlit side. That board found what
+the first version did wrong on any face but the two it was built on: bare eyes and lips left dark, the sunlit side
+judged too narrowly and lifted, the face flattened to one level, portraits with no shadow lifted (six of nine).
+On the three evenly lit portraits (sixty shadows) the shaded skin now ends 0.21 from its mark in log light where it
+ended 0.46, eyes, lips and brows 0.33 where they ended 0.73, and all nine portraits without a shadow are declined;
+it takes 38 of the sixty where the first took 54, the soft and dappled ones being the ones left. Honest limits now:
+a face softly lit, with a bright middle and darker sides, has no gap between sun and shade and needs painting, and
+painted it comes out partly lifted; lifted skin is flatter and less vivid than sunlit skin; a line can stay where a
+hard edge ran; the lift ends at the face's edge, so an ear or a neck beyond stays in shade; a shadow painted in
+pieces comes out in steps (a piece already lifted counts as sunlit skin for the next, at three quarters); hair in the
+same shadow against the skin, hair of the very color of the face's shaded skin (in the sun too: nothing in its color
+tells it from skin in shade), and something skin-colored beside the face, can come up with it; a bare eye under
+heavy makeup or a fringe isn't known for bare and can stay dark. Two independent reviews of the code on a made face,
+varying one thing at a time, found most of what the rules above now guard against; their drivers weren't kept. On
+forty family portraits with no shadow to speak of it declines every face. To try it: `-extendTest -liftShadow` with a
+point on a face (its output says "a face"; `paint=<radius>` paints a disc there instead), and in the lab
+`IV_SHADOW_FACE=cx,cy,rx,ry,x,y,x,y,x,y` on the copy `work=` wrote, with `IV_SHADOW_DUMP=<path>` for the planner's
+maps (skin, shade, sun, protect, within, support, up). The self-test's face checks run the engine on a made face
+(dark glasses, narrow ones, or bare eyes; a redder, a bluer and a shallow shadow; paint over the whole face, a piece
+of the shade, the hair, sunlit skin; a face on its side); finding the face is Vision's
 part and isn't covered there.
 
 **Fix Blur** (`Imaging/Sharpen.swift`, `Views/Sheets/FixBlurSheet.swift`). Restormer (Out of Focus or Camera Shake)

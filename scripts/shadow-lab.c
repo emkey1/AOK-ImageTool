@@ -23,9 +23,11 @@
 //                          (0) or only trimmed (1)
 //   IV_SHADOW_DUMP=<path>  what each way found, a cell to a pixel: <path>-0.pgm, <path>-1.pgm
 //   IV_SHADOW_NODRIFT=1    the shade's light taken to be as the edge has it all the way across the shadow
-//   IV_SHADOW_FACE=cx,cy,rx,ry[,x,y,x,y]  the picture is the part round a face, and this the face in it (an
-//                          ellipse: center and radii, 0...1 of the picture; then its two eyes, if known): planned
-//                          as a shadow across a face
+//   IV_SHADOW_FACE=cx,cy,rx,ry[,x,y,x,y[,x,y]]  the picture is the part round a face, and this the face in it
+//                          (an ellipse: center and radii, 0...1 of the picture; then its two eyes and its mouth,
+//                          if known): planned as a shadow across a face. With IV_SHADOW_DUMP=<path> the planner's
+//                          maps are written too: <path>-skin.pgm, -shade, -sun, -protect, -within, -support, -up
+//   IV_SHADOW_HIST=1       with a face: how common each level of its skin is, from over the sun's level down (with TRACE)
 //   IV_SHADOW_EXPOSURE=<x> what's written made that much brighter or darker (0.45, to look at an HDR photo's copy,
 //                          whose sunlit side is brighter than white)
 
@@ -171,8 +173,9 @@ int main(int argc, char **argv) {
     clock_t began = clock();
     int status;
     if (getenv("IV_SHADOW_FACE")) {
-        double face[8] = {0.5, 0.5, 0.25, 0.25, -1, -1, -1, -1};
-        sscanf(getenv("IV_SHADOW_FACE"), "%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf", &face[0], &face[1], &face[2], &face[3], &face[4], &face[5], &face[6], &face[7]);
+        double face[10] = {0.5, 0.5, 0.25, 0.25, -1, -1, -1, -1, -1, -1};
+        sscanf(getenv("IV_SHADOW_FACE"), "%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf", &face[0], &face[1], &face[2], &face[3], &face[4], &face[5],
+               &face[6], &face[7], &face[8], &face[9]);
         status = iv_shadow_plan_make_face(small, sw, sh, atof(argv[3]), atof(argv[4]), limit, face, &plan, bounds);
     } else {
         status = iv_shadow_plan_make(small, sw, sh, atof(argv[3]), atof(argv[4]), limit, transfer, 0, &plan, bounds);

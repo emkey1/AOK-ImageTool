@@ -169,22 +169,28 @@ nonisolated enum VisionServices {
 
     /// The faces in `image`, each with its two eyes if they're found: 0...1 from the picture's top left.
     @concurrent
-    static func facesWithEyes(_ image: CGImage) async -> [(box: CGRect, eyes: [CGPoint]?)] {
+    static func facesWithEyes(_ image: CGImage) async -> [(box: CGRect, eyes: [CGPoint]?, mouth: CGPoint?, outline: [CGPoint])] {
         let unit = CGSize(width: 1, height: 1)
+        func points(_ region: FaceObservation.Landmarks2D.Region) -> [CGPoint] {
+            region.pointsInImageCoordinates(unit, origin: .lowerLeft).map { CGPoint(x: $0.x, y: 1 - $0.y) }
+        }
         func center(_ region: FaceObservation.Landmarks2D.Region) -> CGPoint? {
-            let p = region.pointsInImageCoordinates(unit, origin: .lowerLeft)
+            let p = points(region)
             guard !p.isEmpty else { return nil }
-            let x = p.map(\.x).reduce(0, +) / CGFloat(p.count), y = p.map(\.y).reduce(0, +) / CGFloat(p.count)
-            return CGPoint(x: x, y: 1 - y)
+            return CGPoint(x: p.map(\.x).reduce(0, +) / CGFloat(p.count), y: p.map(\.y).reduce(0, +) / CGFloat(p.count))
         }
         return ((try? await DetectFaceLandmarksRequest().perform(on: image, orientation: nil)) ?? []).map { face in
             let b = face.boundingBox.toImageCoordinates(unit, origin: .lowerLeft)
             let box = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
             var eyes: [CGPoint]?
-            if let marks = face.landmarks, let a = center(marks.leftPupil) ?? center(marks.leftEye), let c = center(marks.rightPupil) ?? center(marks.rightEye) {
-                eyes = [a, c]
+            var mouth: CGPoint?
+            var outline: [CGPoint] = []
+            if let marks = face.landmarks {
+                if let a = center(marks.leftPupil) ?? center(marks.leftEye), let c = center(marks.rightPupil) ?? center(marks.rightEye) { eyes = [a, c] }
+                mouth = center(marks.outerLips)
+                outline = points(marks.faceContour)
             }
-            return (box, eyes)
+            return (box, eyes, mouth, outline)
         }
     }
 
