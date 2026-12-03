@@ -2248,6 +2248,37 @@ enum SelfTest {
             }
         }
 
+        // 3b'. A shadow painted over in two pieces, each with room to spare: the first piece's edge runs through the
+        //      shade where it stops (no step there to go by, and none to move the edge to), and the second lies
+        //      against the first, lifted. Each is lifted as deep as the whole would be, and together they're the whole.
+        func piece(_ keep: (Int) -> Bool) -> CIImage? {
+            ObjectSelection.image((0..<(w * h)).map { i -> UInt8 in
+                let x = Double(i % w), y = Double(i / w)
+                return ((y - 300) - 0.45 * (x - 400)) / (1 + 0.45 * 0.45).squareRoot() > -40 && keep(i % w) ? 255 : 0
+            }, width: w, height: h)
+        }
+        if let leftPiece = piece({ $0 < 420 }), let rightPiece = piece({ $0 >= 380 }) {
+            do {
+                let left = try await ObjectRemover.liftShadow(dark, after: [], at: CGPoint(x: 0.5, y: 0.5), painted: leftPiece)
+                let right = try await ObjectRemover.liftShadow(dark, after: [left.removal], at: CGPoint(x: 0.5, y: 0.5), painted: rightPiece, learned: left.learned)
+                if let first = rendered(dark, [left.removal]), let both = rendered(dark, [left.removal, right.removal]) {
+                    // (Green, well inside each piece: lifted on the left after the first, still in shade on the right.)
+                    func level(_ px: [UInt8], _ xs: Range<Int>) -> Double {
+                        var sum = 0.0, count = 0.0
+                        for y in 520..<580 { for x in xs { sum += Double(px[(y * w + x) * 4 + 1]); count += 1 } }
+                        return sum / count
+                    }
+                    let now = errors(both, want, half)
+                    let lifted = level(first, 100..<300), wanted = level(want, 100..<300), waiting = level(first, 520..<700), shade = level(before, 520..<700)
+                    check(abs(lifted - wanted) < 9 && abs(waiting - shade) < 2 && now.inside < 9 && now.edge < 16 && now.outside < 1.0,
+                          String(format: "a shadow painted over in two pieces: the first lifted as deep as the whole (%.0f, the paving %.0f) with the rest left in shade (%.0f, %.0f), and both together the whole (%@)",
+                                 lifted, wanted, waiting, shade, text(now)))
+                }
+            } catch {
+                check(false, "part of a shadow painted over is lifted: \(error.localizedDescription)")
+            }
+        }
+
         // 3c. Shade that isn't lit alike all over: deeper in the shadow it's darker and bluer than at its edge (less
         //     of the sunlit ground's light reaches it, and more of what does is the sky's). The paving is followed
         //     across the shadow, so far from the edge it still comes out the color it is in the sun.

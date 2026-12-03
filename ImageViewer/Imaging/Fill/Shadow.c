@@ -920,7 +920,10 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
         float *lit_level = fnew(n), *lit_near = fnew(n);
         masked_mean(lY, core_out, w, h, snap + cell, lit_level, lit_near, tmp);
         for (long i = 0; i < n; i++) {
-            int band = !core_in[i] && !core_out[i] && t3[i] > 0.02f && lit_near[i] > 0.02f;
+            // (Only where the two sides differ: part of a shadow painted over has an edge that runs through the
+            // shade, the same either side, and there the edge is where it was painted, not wherever the picture's
+            // own darker and lighter things would put it.)
+            int band = !core_in[i] && !core_out[i] && t3[i] > 0.02f && lit_near[i] > 0.02f && lit_level[i] - t2[i] > 0.25f;
             t4[i] = (band ? lY[i] < (t2[i] + lit_level[i]) / 2 : S0[i]) ? 1.0f : 0.0f;
         }
         free(lit_level); free(lit_near);
@@ -949,19 +952,28 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
     }
     free(far_in); free(far_out);
 
-    // The shadow's depth: the commonest step across the edge.
+    // The shadow's depth: the commonest step across the edge, where it has one. (Part of a shadow painted over has
+    // an edge that runs through the shade for some of its length, with no step there to count: taken with the
+    // rest, it halved the depth, and the lift with it. A tenth of the edge with a step is an edge to go by.)
     float d[3] = {found->d[0], found->d[1], found->d[2]};
     {
-        long count = 0;
-        for (long i = 0; i < n; i++) count += abs(D[i]) < R && den_in[i] > 0.01f && den_out[i] > 0.01f;
+        long count = 0, stepped = 0;
+        for (long i = 0; i < n; i++) {
+            if (!(abs(D[i]) < R && den_in[i] > 0.01f && den_out[i] > 0.01f)) continue;
+            count++;
+            stepped += lr[0][i] + lr[1][i] + lr[2][i] >= 0.9f;
+        }
+        int partly = stepped >= 200 && stepped * 10 >= count;
         if (count > 0) {
-            long step = count / 50000 + 1, k = 0, seen = 0;
-            float *v = (float *)malloc(sizeof(float) * (size_t)(count / step + 2));
+            long of = partly ? stepped : count;
+            long step = of / 50000 + 1, k = 0, seen = 0;
+            float *v = (float *)malloc(sizeof(float) * (size_t)(of / step + 2));
             float g0[3];
             for (int ch = 0; ch < 3; ch++) {
                 k = 0; seen = 0;
                 for (long i = 0; i < n; i++) {
                     if (!(abs(D[i]) < R && den_in[i] > 0.01f && den_out[i] > 0.01f)) continue;
+                    if (partly && lr[0][i] + lr[1][i] + lr[2][i] < 0.9f) continue;
                     if (seen++ % step == 0) v[k++] = lr[ch][i];
                 }
                 g0[ch] = quantile(v, k, 0.5);
@@ -975,6 +987,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 if (sqrt(e0 * e0 + e1 * e1 + e2 * e2) < 0.5) { sum[0] += lr[0][i]; sum[1] += lr[1][i]; sum[2] += lr[2][i]; ok++; }
             }
             for (int ch = 0; ch < 3; ch++) d[ch] = ok > 100 ? (float)(sum[ch] / (double)ok) : g0[ch];
+            TRACE("  edge: %ld pixels, %ld of them with a step\n", count, stepped);
         } else if (!have_transfer) {
             status = 2;
         }

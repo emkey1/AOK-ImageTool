@@ -367,7 +367,9 @@ nonisolated enum ObjectRemover {
                 let was = 0.2126 * before[i * 3] + 0.7152 * before[i * 3 + 1] + 0.0722 * before[i * 3 + 2]
                 if now > 1.6 * was + 0.002 { lifted += 1 }
             }
-            borrow = around > 0 && lifted * 2 >= around
+            // (Six tenths: another piece of the same shadow, painted next to a piece already lifted, has sunlit
+            // ground along the rest of its edge, and learns from that as usual.)
+            borrow = around > 0 && lifted * 10 >= around * 6
         }
         try Task.checkCancellation()
         #if DEBUG

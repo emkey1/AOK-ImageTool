@@ -285,6 +285,13 @@ color against another, and learning from that turned a blue post the paving's co
 (most of what lies just outside the paint was made much brighter by the changes so far) and asks for a borrowed
 lift (`have_transfer` 2): the paint trimmed to the dark thing in it, lifted by the earlier curves, with no soft edge.
 
+*Part of a shadow painted over* has an edge that runs through the shade where the paint stops, the same either side.
+There's no step there, so the depth is taken from the part of the edge that has one (a tenth of it is enough: with
+the whole edge counted, half a shadow painted came out half as deep, or was refused), and the edge is left where it
+was painted there instead of being moved to wherever the picture's own darker and lighter things would put it. The
+next piece, painted against the first, has lifted shade along one side and sunlit ground along the rest, and learns
+from the rest as usual.
+
 *The light inside a shadow isn't the same all over.* Deep in one, less of the sky and of the sunlit ground reaches
 the shade than at its edge, where the curves are learned; on the photo the tool was built for (a square in Lisbon),
 paving lifted by them came out right beside the edge and, halfway across the picture from it, a fifth too green and
