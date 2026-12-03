@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.9.0
 
 - **Remove Shadows on faces.** A shadow across a face (the far side of a face in hard sun, a hat brim's shadow over the eyes, a branch's across a cheek) wasn't found by a click, and painted over came out badly: a face has no clear shadow edge, and glasses, hair and a beard lie in the shade. Now **click the face**, or paint over its shaded part, and the shadow is lifted. A face is worked on its own way. Its skin is one surface, in two lights: the photo itself says which skin is in the sun and which in shade, and the shaded skin is raised to the level and color of the sunlit skin near it (a little under, three quarters, so the face keeps its shape), keeping its own modelling and texture. Bare eyes, lips and brows in the shade come up with the skin round them; dark lenses, hair, a beard and what's behind the face are left. It works whichever way the head is tilted or the picture turned, and on a click in the shade or in the sun.
   - **What it wants:** a face a hundred pixels across or more, with skin in the sun and skin clearly in shade (less than half as bright, and no more than about ten times as dark), the two clearly apart. A face that's evenly lit, or softly lit with its own shading as deep as the shadow, is left alone, and you're told: then **paint over the shaded skin**, leaving some sunlit skin unpainted, and the paint is taken for the shade, if it's darker than the unpainted skin as shade would be. Paint a face's shadow in one go: a second piece next to one already lifted comes out a little darker.
