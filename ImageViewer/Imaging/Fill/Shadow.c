@@ -396,7 +396,7 @@ static void split_by_color(float *const c[3], const uint8_t *black, int gw, int 
                 for (int ch = 0; ch < 3; ch++) {
                     u[ch] = (int)floorf((c[ch][i] + d[ch] - lo) / width);
                     v[ch] = (int)floorf((c[ch][i] - d[ch] - lo) / width);
-                    outside |= (u[ch] >= B) | ((v[ch] < 0) << 1);
+                    outside |= (u[ch] < 0 || u[ch] >= B) | ((v[ch] < 0 || v[ch] >= B) << 1);
                 }
                 up[i] = outside & 1 ? -1 : (u[0] * B + u[1]) * B + u[2];
                 down[i] = outside & 2 ? -1 : (v[0] * B + v[1]) * B + v[2];
@@ -727,7 +727,18 @@ enclosed:
             if (y + 1 < gh && !final[i + gw] && !outside[i + gw]) { outside[i + gw] = 1; queue[tail++] = i + gw; }
             if (y > 0 && !final[i - gw] && !outside[i - gw]) { outside[i - gw] = 1; queue[tail++] = i - gw; }
         }
-        float matte_max = logf(1.3f) - dl + 0.4f;
+        // (Too bright for this picture: against how bright things outside the shadow get, where that's brighter
+        // than white, as in an HDR photo.)
+        float top = 1;
+        {
+            float *levels = (float *)malloc(sizeof(float) * (size_t)n);
+            long k = 0;
+            for (long i = 0; i < n; i++) if (outside[i]) levels[k++] = (logf(raw[0][i] + 1e-4f) + logf(raw[1][i] + 1e-4f) + logf(raw[2][i] + 1e-4f)) / 3;
+            if (k > 20) top = expf(quantile(levels, k, 0.98)) / 0.75f;
+            if (top < 1) top = 1;
+            free(levels);
+        }
+        float matte_max = logf(1.3f * top) - dl + 0.4f;
         for (long i = 0; i < n; i++) {
             if (final[i] || outside[i]) continue;
             float level = (logf(raw[0][i] + 1e-4f) + logf(raw[1][i] + 1e-4f) + logf(raw[2][i] + 1e-4f)) / 3;
@@ -807,6 +818,7 @@ static inline float curve_at(const float *lut, float u) {
 typedef struct {
     int w, h;
     float *off[3], *slope[3], *alpha, *guard;
+    float bright;        // how bright the sunlit side gets (the top of its levels beside the edge)
 } Plan;
 
 static void plan_free(Plan *p) {
@@ -884,11 +896,13 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
 
     // The edge again, where the picture's light steps: between the levels either side of the cells' edge.
     uint8_t *S0 = bnew(n), *core_in = bnew(n), *core_out = bnew(n), *refined = bnew(n);
+    // (The cells stop short of the right and bottom edges where the picture isn't a whole number of them: the
+    // few pixels left over go with the last cell, or a shadow running off the picture would keep a dark rim there.)
     for (int y = 0; y < h; y++) {
-        int gy = y / cell;
+        int gy = y / cell < gh ? y / cell : gh - 1;
         for (int x = 0; x < w; x++) {
-            int gx = x / cell;
-            S0[(long)y * w + x] = gx < gw && gy < gh && found->shadow[(long)gy * gw + gx];
+            int gx = x / cell < gw ? x / cell : gw - 1;
+            S0[(long)y * w + x] = found->shadow[(long)gy * gw + gx];
         }
     }
     float *lY = fnew(n);
@@ -968,6 +982,10 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
     // (No step across the edge to speak of, as around a patch painted in the middle of a shadow: nothing sunlit
     // beside it to learn from. What an earlier shadow taught has to do.)
     int flat = (d[0] + d[1] + d[2]) / 3 < 0.3f;
+    // (Or a thing standing in a shadow that's been lifted round it, painted over: its edge is the thing against
+    // the lifted ground, one color against another, and nothing to learn a shadow from. `have_transfer` 2 says so.)
+    int borrowed = have_transfer == 2 && transfer[3 * LUT_N + 6] > 0.5f;
+    if (borrowed) { flat = 1; status = 0; }
     if (flat && have_transfer && transfer[3 * LUT_N + 6] > 0.5f) {
         for (int ch = 0; ch < 3; ch++) d[ch] = transfer[3 * LUT_N + 3 + ch];
     } else if (flat) {
@@ -1072,6 +1090,10 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
         float in_sun = (quantile(sun_level, k, 0.75) - quantile(sun_level, k, 0.25)) / 1.35f;
         spread = (in_sun + 0.1f) / (in_shade + 0.1f);
     }
+    // How bright the sunlit side gets: what a lifted thing is measured against to tell a lamp or a reflection from
+    // a matte thing in shade. (From an earlier lift's, where this one has nothing sunlit beside it.)
+    float bright = tried > 20 ? expf(quantile(sun_level, tried < MAX_TRIED ? tried : MAX_TRIED, 0.98)) : 0;
+    if (bright <= 0 && have_transfer && transfer[3 * LUT_N + 10] > 0) bright = transfer[3 * LUT_N + 10];
     free(shade_level); free(sun_level);
     transfer[3 * LUT_N + 9] = spread;                                             // (for looking at, too)
     TRACE("  final step %.2f %.2f %.2f%s; pairs tried %ld agreed %ld kept %ld; spread of the sun's side to the shade's %.2f\n", d[0], d[1], d[2],
@@ -1093,6 +1115,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
         }
         free(col); free(cs); free(cl);
         transfer[3 * LUT_N + 6] = 1;
+        transfer[3 * LUT_N + 10] = bright;
     } else if (have_transfer && transfer[3 * LUT_N + 6] > 0.5f) {
         // (Nothing to learn from here: what an earlier shadow in this picture taught.)
         status = 0;
@@ -1249,6 +1272,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
 
     // The plan inside the shadow: the level's curve, what's left over, and the texture at its slope.
     plan->w = w; plan->h = h;
+    plan->bright = bright;
     plan->alpha = fnew(n); plan->guard = fnew(n);
     for (int ch = 0; ch < 3; ch++) {
         plan->off[ch] = fnew(n); plan->slope[ch] = fnew(n);
@@ -1285,7 +1309,8 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
             float rough = rough_out[i] / (rough_in[i] + 1e-4f);
             int color = mag / len > 0.94f && mag > 0.4f * dlen && mag < 1.5f * dlen;
             colored += color;
-            soft[i] = color && rough > 0.12f && rough < 3.0f;
+            // (A borrowed lift has no soft edge of the light's to bring level: what's beside it is another thing.)
+            soft[i] = !borrowed && color && rough > 0.12f && rough < 3.0f;
             any += soft[i];
         }
         free(rough_in); free(rough_out);
@@ -1401,9 +1426,11 @@ static void apply_row(void *context, size_t row) {
             out[ch] = v > 0 ? v : 0;
             lum += LUM[ch] * out[ch];
         }
-        // Too bright to be a matte thing in shade (a reflection, a lamp): left as it is.
+        // Too bright to be a matte thing in shade (a reflection, a lamp): left as it is. Too bright, that is, for
+        // this picture: an HDR photo's sunlit ground is itself brighter than white, and shade is lifted to that.
         float guard = sample(p->guard, w, x0, x1, y0, y1, tx, ty);
-        alpha *= 1 - guard * smoothstep(0.85f, 1.8f, lum);
+        float top = p->bright > 0.75f ? p->bright / 0.75f : 1;
+        alpha *= 1 - guard * smoothstep(0.85f * top, 1.8f * top, lum);
         int c = (int)(alpha * 255 + 0.5f);
         if (c <= 0) { a->cover[i] = 0; continue; }
         a->cover[i] = (uint8_t)(c > 255 ? 255 : c);
@@ -1423,7 +1450,9 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
     for (long i = 0; i < n; i++) {
         for (int ch = 0; ch < 3; ch++) {
             float v = rgb[i * 3 + ch];
-            lin[ch][i] = v > 0 ? v : 0;           // (no light less than none; more than white is fine)
+            // (No light less than none; more than white is fine, an HDR photo's highlights; but not without end,
+            // which a file can hold and no sum survives. A value that isn't a number counts as none.)
+            lin[ch][i] = v > 0 ? (v < 1000 ? v : 1000) : 0;
         }
     }
     uint8_t *lim = NULL;
@@ -1442,10 +1471,14 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
 #ifdef IV_SHADOW_LAB
     if (getenv("IV_SHADOW_WAY")) { first_way = atoi(getenv("IV_SHADOW_WAY")); ways = first_way + 1; }
 #endif
+    // (A thing in a lifted shadow, painted over, is tried trimmed first: the paint round it runs over lifted ground,
+    // and the first that comes to something is it. Its edge isn't the light's own either way.)
+    int borrowed = lim && have_transfer == 2;
     iv_shadow_plan *chosen = NULL;
     float chosen_learned[IV_SHADOW_TRANSFER];
-    for (int way = first_way; way < ways; way++) {
-        if (chosen && (!lim || chosen_learned[3 * LUT_N + 8] >= 0.5f)) break;
+    for (int turn = first_way; turn < ways; turn++) {
+        int way = borrowed && ways - first_way == 2 ? 1 - turn : turn;
+        if (chosen && (!lim || borrowed || chosen_learned[3 * LUT_N + 8] >= 0.5f)) break;
         Found found = {0};
         TRACE("%s:\n", lim ? (way ? "painted, trimmed" : "painted") : way ? "by color" : "by darkness");
         if (!find_shadow(lin, width, height, clampi((int)(x * width), 0, width - 1), clampi((int)(y * height), 0, height - 1), lim, way, &found)) continue;

@@ -2300,6 +2300,37 @@ enum SelfTest {
             }
         }
 
+        // 5b. A thing standing in a shadow that's been lifted round it (a dark post the first paint left out): painted
+        //     over, it's lifted by what that lift learned, not taught by its own edge, which is a post against
+        //     paving and would turn it the paving's color. The paving in the paint round it isn't lifted twice.
+        var withPost = paving
+        for y in 430..<530 { for x in 150..<185 { withPost[(y * w + x) * 3] = 0.10; withPost[(y * w + x) * 3 + 1] = 0.16; withPost[(y * w + x) * 3 + 2] = 0.30 } }
+        let roundPost = (0..<(w * h)).map { i -> UInt8 in
+            let x = i % w, y = i / w
+            return half[i] > 0.5 && !((140..<195).contains(x) && (420..<540).contains(y)) ? 255 : 0
+        }
+        let overPost = (0..<(w * h)).map { i -> UInt8 in (135..<200).contains(i % w) && (415..<545).contains(i / w) ? 255 : 0 }
+        if let postPlain = picture("shadow-post.png", withPost), let postDark = picture("shadow-post-shaded.png", shaded(withPost, half, gain: (12, 13, 6))),
+           let postWant = rendered(postPlain, []), let first = ObjectSelection.image(roundPost, width: w, height: h), let second = ObjectSelection.image(overPost, width: w, height: h),
+           let ground = try? await ObjectRemover.liftShadow(postDark, after: [], at: CGPoint(x: 0.5, y: 0.5), painted: first) {
+            do {
+                let post = try await ObjectRemover.liftShadow(postDark, after: [ground.removal], at: CGPoint(x: 0.5, y: 0.5), painted: second, learned: ground.learned)
+                if let got = rendered(postDark, [ground.removal, post.removal]) {
+                    var off = (0.0, 0.0, 0.0), count = 0.0, round = 0.0, roundCount = 0.0
+                    for y in 440..<520 { for x in 156..<180 { let i = (y * w + x) * 4; off.0 += Double(got[i]) - Double(postWant[i]); off.1 += Double(got[i + 1]) - Double(postWant[i + 1]); off.2 += Double(got[i + 2]) - Double(postWant[i + 2]); count += 1 } }
+                    for y in 440..<520 { for x in 200..<230 { let i = (y * w + x) * 4; round += abs(Double(got[i + 1]) - Double(postWant[i + 1])); roundCount += 1 } }
+                    let r = off.0 / count, g = off.1 / count, b = off.2 / count
+                    // (Taught by its own edge it came out 36 too red and 44 short of blue: the paving's color.)
+                    check(abs(r) < 22 && abs(g) < 22 && abs(b) < 22 && b - r > -30 && round / roundCount < 12,
+                          String(format: "a post left dark in a lifted shadow, painted over, comes out its own color (red %+.0f, green %+.0f, blue %+.0f levels off; the paving beside it %.1f)", r, g, b, round / roundCount))
+                }
+            } catch {
+                check(false, "a thing standing in a lifted shadow is lifted when painted over: \(error.localizedDescription)")
+            }
+        } else {
+            check(false, "lift a shadow round a post")
+        }
+
         // 6. Done saves "<name> (Shadows Removed)", stacked on the original, which stays as it was.
         let fm = FileManager.default
         let folder = out.appendingPathComponent("remove-shadows")
@@ -3466,6 +3497,7 @@ enum SelfTest {
             check(ImageStacks.sourceStem(fromName: "Beach (Colorized)") == "Beach"
                   && ImageStacks.sourceStem(fromName: "Beach (2×) 3") == "Beach"
                   && ImageStacks.sourceStem(fromName: "Beach (Black & White)") == "Beach"
+                  && ImageStacks.sourceStem(fromName: "Beach (Shadows Removed) 2") == "Beach"
                   && ImageStacks.sourceStem(fromName: "Unknown (1)") == nil, "copy names are recognized, and only those")
             let fm = FileManager.default
             let folder = out.appendingPathComponent("stacks")

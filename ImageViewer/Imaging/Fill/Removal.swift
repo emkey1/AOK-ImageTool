@@ -329,7 +329,9 @@ nonisolated enum ObjectRemover {
         let source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
         let full = source.extent
         let W = Int(full.width), H = Int(full.height)
-        guard W >= 32, H >= 32, let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { throw RemovalError.noShadow }
+        // (What to say when it comes to nothing: after a click, to paint instead; after painting, that it was too little.)
+        let nothing: RemovalError = painted == nil ? .noShadow : .tooLittlePainted
+        guard W >= 32, H >= 32, let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { throw nothing }
         // The small copy (the picture itself when it's small).
         let scale = min(1, CGFloat(IV_SHADOW_WORK) / max(full.width, full.height))
         let w = max(1, Int((full.width * scale).rounded())), h = max(1, Int((full.height * scale).rounded()))
@@ -337,13 +339,37 @@ nonisolated enum ObjectRemover {
             scale >= 1 ? image : image.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
         }
         let workRect = CGRect(x: 0, y: 0, width: w, height: h)
-        var rgba = [Float](repeating: 0, count: w * h * 4)
-        rgba.withUnsafeMutableBytes {
-            renderer.context.render(small(source).clampedToExtent().cropped(to: workRect), toBitmap: $0.baseAddress!, rowBytes: w * 16, bounds: workRect, format: .RGBAf, colorSpace: linear)
+        // (Its edges repeated before it's scaled, as the renderer does, so the copy's outermost pixels don't fade.)
+        func copy(of image: CIImage) -> [Float] {
+            var rgba = [Float](repeating: 0, count: w * h * 4)
+            rgba.withUnsafeMutableBytes {
+                renderer.context.render(small(image.clampedToExtent()).cropped(to: workRect), toBitmap: $0.baseAddress!, rowBytes: w * 16, bounds: workRect, format: .RGBAf, colorSpace: linear)
+            }
+            var rgb = [Float](repeating: 0, count: w * h * 3)
+            for i in 0..<(w * h) { rgb[i * 3] = rgba[i * 4]; rgb[i * 3 + 1] = rgba[i * 4 + 1]; rgb[i * 3 + 2] = rgba[i * 4 + 2] }
+            return rgb
         }
-        var rgb = [Float](repeating: 0, count: w * h * 3)
-        for i in 0..<(w * h) { rgb[i * 3] = rgba[i * 4]; rgb[i * 3 + 1] = rgba[i * 4 + 1]; rgb[i * 3 + 2] = rgba[i * 4 + 2] }
+        let rgb = copy(of: source)
         let limit = painted.map { renderer.context.renderGray(small($0).cropped(to: workRect), bounds: workRect) }
+        // A thing standing in a shadow that's already been lifted round it, painted over (a person, a post the
+        // first lift left dark): its edge is the thing against the lifted ground, which teaches nothing of the
+        // shadow and would turn it the ground's color. It's lifted by what the earlier lift learned instead. That's
+        // the case when most of what lies just outside the paint was made much brighter by the changes so far.
+        var borrow = false
+        if let painted, let limit, learned?.count == Int(IV_SHADOW_TRANSFER), !earlier.isEmpty {
+            let before = copy(of: renderer.makeImage(decoded, edits: EditState(), maxDimension: nil, stage: .source))
+            let reach = max(4, Double(max(w, h)) / 85)
+            let grown = renderer.context.renderGray(small(painted).applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: reach]).cropped(to: workRect), bounds: workRect)
+            var around = 0, lifted = 0
+            for i in 0..<(w * h) where grown[i] > 127 && limit[i] <= 127 {
+                around += 1
+                let now = 0.2126 * rgb[i * 3] + 0.7152 * rgb[i * 3 + 1] + 0.0722 * rgb[i * 3 + 2]
+                let was = 0.2126 * before[i * 3] + 0.7152 * before[i * 3 + 1] + 0.0722 * before[i * 3 + 2]
+                if now > 1.6 * was + 0.002 { lifted += 1 }
+            }
+            borrow = around > 0 && lifted * 2 >= around
+        }
+        try Task.checkCancellation()
         #if DEBUG
         // (For the lab: the small copy as the engine gets it, to try the engine on outside the app.)
         if let url = shadowWorkDump {
@@ -355,7 +381,7 @@ nonisolated enum ObjectRemover {
         }
         #endif
         var transfer = learned ?? []
-        let had: Int32 = transfer.count == Int(IV_SHADOW_TRANSFER) ? 1 : 0
+        let had: Int32 = transfer.count == Int(IV_SHADOW_TRANSFER) ? (borrow ? 2 : 1) : 0
         if had == 0 { transfer = [Float](repeating: 0, count: Int(IV_SHADOW_TRANSFER)) }
         var plan: OpaquePointer?
         var bounds = [Double](repeating: 0, count: 4)
@@ -377,13 +403,14 @@ nonisolated enum ObjectRemover {
         // other patches are: 8 bits in the picture's own color space.
         let bx = max(0, Int((bounds[0] * Double(W)).rounded(.down))), by = max(0, Int((bounds[1] * Double(H)).rounded(.down)))
         let bw = min(W - bx, Int((bounds[2] * Double(W)).rounded(.up)) + 1), bh = min(H - by, Int((bounds[3] * Double(H)).rounded(.up)) + 1)
-        guard bw > 0, bh > 0 else { throw RemovalError.noShadow }
+        guard bw > 0, bh > 0 else { throw nothing }
         let space = CGColorSpaceCreateCopyWithStandardRange(renderer.outputColorSpace(for: decoded))
         var pixels = [UInt8](repeating: 0, count: bw * bh * 4), cover = [UInt8](repeating: 0, count: bw * bh)
         let rows = max(64, 4_000_000 / bw)
         var band = [Float](repeating: 0, count: bw * min(rows, bh) * 4)
         var y = 0
         while y < bh {
+            try Task.checkCancellation()
             let n = min(rows, bh - y)
             // (Core Image's rows run upward: this band's are these.)
             let rect = CGRect(x: full.minX + CGFloat(bx), y: full.maxY - CGFloat(by + y + n), width: CGFloat(bw), height: CGFloat(n))
@@ -401,7 +428,8 @@ nonisolated enum ObjectRemover {
             }
             y += n
         }
-        guard cover.contains(where: { $0 > 0 }) else { throw RemovalError.noShadow }
+        guard cover.contains(where: { $0 > 0 }) else { throw nothing }
+        try Task.checkCancellation()
         guard let picture = patch(pixels, cover: cover, width: bw, height: bh, space: space) else { throw RemovalError.failed }
         let path = try RemovalStore.save(picture)
         let rect = CGRect(x: CGFloat(bx) / full.width, y: CGFloat(by) / full.height, width: CGFloat(bw) / full.width, height: CGFloat(bh) / full.height)

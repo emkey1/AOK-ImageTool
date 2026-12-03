@@ -66,6 +66,7 @@ scripts/
   convert-removal-model.sh       Builds the object removal model (Big LaMa) from its weights
   convert-sharpen-models.sh      Builds Fix Blur's models (Restormer's two, GFPGAN) from their official weights
   make-test-images.swift         Makes the synthetic files in TestImages/
+  shadow-lab.c                   Remove Shadows' engine on its own, with tracing (see its top)
   archive.sh                     Archives and sends the app to be notarized
   make-dmg.sh, dmg-layout.swift  The installer (after AOK-Foray's)
 TestImages/      Generated demo photos and format samples, for the self-test
@@ -253,8 +254,9 @@ picture's own PQ space, banded).
 picture's split in two and joined to the click is a first guess; the commonest step in log RGB between cells either
 side of the guess's edge is the shadow's depth (counting only steps a shadow could make, every channel darker and
 blue least, since shade is lit by the sky; a rock against the sky is no shadow's edge); the shadow is what's within
-half that depth of the click's level and joined to it, less the dark things its own edge shows to be lit, with what
-it encloses unless that's too bright to be a matte thing in shade (a lamp). That's exact on paving or a wall and fails
+half that depth of the click's level and joined to it, less (in a deep shadow, of more than seven times) the dark
+things its own edge shows to be lit, with what it encloses unless that's too bright to be a matte thing in shade (a
+lamp; too bright for this picture, that is: an HDR photo's sunlit ground is brighter than white). That's exact on paving or a wall and fails
 on a busy picture, where a white flower in shade is brighter than a dark one in sun. So, failing that, by color
 (`split_by_color`): from the same kind of guess, each cell goes to the side whose colors it's more like, its
 neighbors having a say, a few rounds over; and a cell in shade has its twin in the sun, the same color brighter by the
@@ -276,13 +278,19 @@ channel, a curve of what each level of shade becomes in sun (never falling, neve
 one figure for how much flatter the sunlit side's texture is, and what the curves leave over near each sample (a
 wall's shade is shallower than the ground's). The soft edge is brought to the sunlit side's level distance by distance
 from the edge, so no line is left where it ran. A patch painted in the middle of a shadow has no edge to learn from,
-and uses what an earlier lift in the picture learned (`transfer`, kept by the editor while the tool is open).
+and uses what an earlier lift in the picture learned (`transfer`, which the editor keeps with its steps while the
+tool is open, so a lift taken back takes what it taught with it). So does a thing standing in a shadow that's
+already been lifted round it (a person, a post), painted over: its edge is the thing against the lifted ground, one
+color against another, and learning from that turned a blue post the paving's color. `liftShadow` sees that case
+(most of what lies just outside the paint was made much brighter by the changes so far) and asks for a borrowed
+lift (`have_transfer` 2): the paint trimmed to the dark thing in it, lifted by the earlier curves, with no soft edge.
 
 *The light inside a shadow isn't the same all over.* Deep in one, less of the sky and of the sunlit ground reaches
 the shade than at its edge, where the curves are learned; on the photo the tool was built for (a square in Lisbon),
 paving lifted by them came out right beside the edge and, halfway across the picture from it, a fifth too green and
 two fifths too blue against the sunlit paving. So where one surface makes up at least half of the sunlit side of the samples (its
-commonest color: paving, grass, sand, a wall), that surface is followed across the shadow: wherever it shows, lifted,
+commonest color: paving, grass, sand, a wall; and there are 200 samples or more), that surface is followed across
+the shadow: wherever it shows, lifted,
 it should be the color it is in the sun, and what it's off by there, averaged wide (a tenth of the picture, twice),
 is taken off everything near, since it's the light that drifted and it lit the things standing there too. It fades
 in over twice the soft edge's width from the edge, and is capped at a factor of two. A busy edge has no one surface
@@ -290,10 +298,11 @@ to follow and is left as it was. On shadows made with one depth all over it chan
 
 *Trying it.* `-extendTest -castShadow <image> <out> [depth]` lays a shadow across a photo, and `-extendTest -liftShadow
 <image> <out.png> <x> <y> [hdr] [work=<file>]` clicks one and says how sure the engine was. `scripts/shadow-lab.c` is the
-engine on its own (its top says how to build it), on a BMP or on the small copy `work=` wrote, which is what the app
-really gives it: on a picture near a threshold, a BMP scaled by `sips` and the app's own copy can go different ways.
+engine on its own (its top says how to build it), on a BMP or on the small copy `work=` wrote (give that file a name
+ending in `.f32`: the lab goes by it), which is what the app really gives it: on a picture near a threshold, a BMP scaled by `sips` and the app's own copy can go different ways.
 `IV_SHADOW_TRACE=1` says what it found on the way, `IV_SHADOW_WAY=0|1` tries one way only, `IV_SHADOW_DUMP=<path>`
-writes what each way found, and `IV_SHADOW_EXPOSURE=0.45` darkens what the lab writes, to look at an HDR photo's copy. Two things learned setting the thresholds: judge it on shadows cast in the engine's own
+writes what each way found, `IV_SHADOW_NODRIFT=1` leaves the shade's light as the edge has it, and
+`IV_SHADOW_EXPOSURE=0.45` darkens what the lab writes, to look at an HDR photo's copy. Two things learned setting the thresholds: judge it on shadows cast in the engine's own
 light (a shadow multiplied in in sRGB's linear light isn't one step per channel in P3 for saturated colors, and pairs
 across it then disagree, which a real shadow's don't); and count false alarms as well as finds (144 clicks on the demo
 photos, which have no cast shadow, lift something in 9, most of them real shade in Waterfall). Known limits: a click
@@ -428,7 +437,7 @@ The self-test uses its own temporary storage and restores any preferences it cha
 
 The Guide's and the README's screenshots come from `-debugScene viewer|grid|adjust|adjust-object|presets|pictureonly|intelligence|info|stack-open|crop|crop-grid|select|select-alone|select-touchup|select-adjust|remove|change|clone|shadow|shadow-lift|shadow-paint|fixblur|blackwhite|newimage|combine|stitch` (`shadow` opens Remove Shadows with the brush over `-debugPoint x,y` (0 to 1 from the top left), `shadow-lift` clicks there and `shadow-paint` circles the lower left: on a demo photo given a shadow with `-extendTest -castShadow`, as the Guide's picture is, Harbor Village; `select` opens Select Object and clicks a spot chosen for Red Fox, where the fox is (`showSceneForGuide` in `ObjectSelectEditor`), `select-alone` shows it on its own, and `select-touchup`, the Guide's picture, has part of it painted out and being painted back in; `select-adjust` opens Adjust Objects on selecting an object, and `combine` Combine Pictures with Mountain Lake behind; `crop` opens the Crop tool on the picture tilted a little, and `crop-grid` shows the finer grid a dragged slider brings up; `adjust-object` selects the picture's subject and adjusts it on its own; `presets` saves two presets in the run's temporary storage and puts the first on the picture; `pictureonly` is F's full screen as far as a window in the background can show it, with the toolbar, sidebar, inspector and filmstrip put away and the picture on black, but the window left a window). The tool scenes set the tool part way through on particular demo photos (`showSceneForGuide` in `RemoveObjectsEditor`: the boat in Sailboat outlined, the apple in Fruit Bowl selected with "green" typed, a Clone & Heal stroke over Desert Canyon's shrubs); `newimage` opens New Image from Description and paints its previews; `stack-open` wants a folder with a stack in it. They're captured with `screencapture -l` of the window (with its sheet, for the sheets), with `-debugAppearance light|dark` and `-debugWindowSize 1280x800`. Runs with any of these switches use temporary storage and never save preferences. The screenshots were taken with a copy of the app under its own bundle ID, so its recents and window positions stay apart from yours. The demo photos in them were generated by the app's own model.
 
-In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|shadow|wb|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted exactly and painted generously; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer and GFPGAN archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
+In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|shadow|wb|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer and GFPGAN archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
 
 **Full screen (F)** hides the toolbar with the window's own `NSToolbar.isVisible`, not SwiftUI's `.toolbar(.hidden, for: .windowToolbar)`: on macOS 27 the SwiftUI modifier empties the toolbar but keeps its height, which would leave a blank band across the top of the screen. The self-test covers the model's side; the window's side (really going full screen, a window that was already full screen, F during a slideshow, the pointer at the top of the screen) is checked by hand in the macOS 15 VM, where plain keys like F pass through VNC.
 

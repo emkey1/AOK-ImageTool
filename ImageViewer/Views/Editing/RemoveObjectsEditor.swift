@@ -21,6 +21,8 @@ private struct RemovalMark: @unchecked Sendable {
 private struct ShadowStep {
     let point: CGPoint
     let painted: Bool
+    /// What this lift, with those before it, has learned of the picture's shadows (set once it's made).
+    var learned: [Float]? = nil
 }
 
 private struct CloneStep {
@@ -119,8 +121,9 @@ struct RemoveObjectsEditor: View {
 
     // Remove Shadows
     /// What the lifts so far learned of this picture's shadows (what shade becomes in sun), for a shadow with
-    /// nothing sunlit beside it.
-    @State private var shadowLearned: [Float]?
+    /// nothing sunlit beside it, or a thing standing in one that's been lifted. It goes with the steps: a lift
+    /// taken back takes what it taught with it.
+    private var shadowLearned: [Float]? { marks.last(where: { $0.shadow?.learned != nil })?.shadow?.learned }
 
     init(mode: Mode = .remove) {
         self.mode = mode
@@ -762,12 +765,11 @@ struct RemoveObjectsEditor: View {
                     return flag.isSet
                 }
                 var removal: Removal
+                var mark = mark
                 if let shadow = mark.shadow {
                     let lifted = try await ObjectRemover.liftShadow(d, after: earlier, at: shadow.point, painted: shadow.painted ? mark.mask : nil, learned: shadowLearned)
-                    shadowLearned = lifted.learned
+                    mark.shadow?.learned = lifted.learned
                     removal = lifted.removal
-                    // (A new lift shows fully.)
-                    strength = 1
                 } else {
                 removal = try await withTaskCancellationHandler {
                     if let clone = mark.clone {
@@ -788,6 +790,8 @@ struct RemoveObjectsEditor: View {
                 }
                 }
                 guard !Task.isCancelled else { return }
+                // (A new lift shows fully.)
+                if mark.shadow != nil { strength = 1 }
                 if mark.change != nil {
                     // A new change shows fully; one made over keeps the strength chosen.
                     if !replacingLast { strength = 1 }

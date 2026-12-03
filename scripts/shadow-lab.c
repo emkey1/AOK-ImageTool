@@ -93,7 +93,7 @@ static double exposure = 1;      // (IV_SHADOW_EXPOSURE: what's written is this 
 
 static unsigned char encode(float l) {
     double x = l * exposure;
-    x = x < 0 ? 0 : (x > 1 ? 1 : x);
+    x = x > 0 ? (x > 1 ? 1 : x) : 0;      // (and what isn't a number is black)
     x = x <= 0.0031308 ? x * 12.92 : 1.055 * pow(x, 1 / 2.4) - 0.055;
     return (unsigned char)(x * 255 + 0.5);
 }

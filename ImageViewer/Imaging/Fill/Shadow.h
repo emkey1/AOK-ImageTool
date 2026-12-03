@@ -15,8 +15,8 @@ typedef struct iv_shadow_plan iv_shadow_plan;
 /// Remove Shadows, first half: the shadow at a point found, and what lifting it takes worked out, on a small copy
 /// of the picture.
 ///
-/// The shadow is found from the point, one of two ways: what's as dark as it there and joined to it, less the dark
-/// things its own edge shows to be sunlit (exact, where a shadow lies on paving or a wall); or, in a picture too
+/// The shadow is found from the point, one of two ways: what's as dark as it there and joined to it, less (in a
+/// deep shadow) the dark things its own edge shows to be sunlit (exact, where a shadow lies on paving or a wall); or, in a picture too
 /// busy for that (a field of flowers: a white one in shade is brighter than a dark one in sun), what's in shade
 /// there by the colors of the shade and of the sun, each thing in shade having its twin in the sun. Or the shadow
 /// is what `limit` marks (what was painted over). Either way its edge is found again by where the light steps.
@@ -31,7 +31,10 @@ typedef struct iv_shadow_plan iv_shadow_plan;
 /// - x, y:   the point clicked, 0...1 from the top left. (Not used with `limit`.)
 /// - limit:  width * height bytes, or NULL: what was painted over (more than half), which is then the shadow.
 /// - transfer: IV_SHADOW_TRANSFER floats. With `have_transfer` nonzero, what an earlier plan for this picture
-///           learned, used if this shadow's edge has no pairs to learn from. Filled with what this one learned.
+///           learned, used if this shadow's edge has no pairs to learn from. With `have_transfer` 2 it's used
+///           whatever the edge shows: for a thing standing in a shadow that's already been lifted round it,
+///           whose edge is the thing against the lifted ground. Filled with what this one learned (as it was, if
+///           this one learned nothing), and with how sure the engine was, for looking at, even when it declines.
 /// - plan:   out: the plan, to lay on with `iv_shadow_plan_apply` and free with `iv_shadow_plan_free`.
 /// - bounds: out: x, y, width, height (0...1 of the picture, from the top left) of what the plan changes.
 ///
@@ -40,8 +43,10 @@ typedef struct iv_shadow_plan iv_shadow_plan;
 /// word.
 ///
 /// Returns 0 with a plan; 1 when there's no shadow at the point (nothing darker than its surroundings and joined
-/// to it), or nothing was painted; 2 when what was found there doesn't show itself to be a shadow, or what was
-/// painted has nothing sunlit beside it to go by.
+/// to it, or no step a shadow could make across its edge), when nothing was painted, when the picture is under 32
+/// pixels a side, or when the plan would change nothing; 2 when what was found there doesn't show itself to be a
+/// shadow, or what was painted has nothing sunlit beside it to go by. (From a point, 1 and 2 come to the same
+/// thing for whoever clicked: paint over it instead.)
 int iv_shadow_plan_make(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
                         float *transfer, int have_transfer, iv_shadow_plan **plan, double bounds[4]);
 
