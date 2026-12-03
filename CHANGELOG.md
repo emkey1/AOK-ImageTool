@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-- **A crash a moment after opening some 48-megapixel HDR photos.** With the Info or Adjust panel showing, the app could quit by itself seconds after showing a 48-megapixel HDR photo from a recent iPhone that's stored the right way up (a landscape shot, or any photo exported from Photos as a JPEG). The panels' histogram draws the photo small, and macOS (27.2.1) reads past the end of such a photo's decoded data when it's drawn that way; anything else that draws the photo small could do the same (describing it, searching, Colorize). The app now copies those photos' pixels out of macOS's buffer when it opens them, which is safe. It wasn't new in 1.8.0: earlier versions could crash the same way. Smaller photos, and iPhone originals taken upright (which the app turns as it opens them), weren't affected.
+- **A crash a moment after opening some 48-megapixel HDR photos.** With the Info panel showing, the app could quit by itself seconds after showing a 48-megapixel HDR photo from a recent iPhone that's stored the right way up (most landscape shots, and any photo exported from Photos as a JPEG). The panel's histogram draws the photo small, and macOS (27.2.1) reads past the end of such a photo's decoded data when it's drawn that way; copying or printing such a photo with no edits on it could do the same. The app now copies those photos' pixels out of macOS's buffer when it opens them, which is safe. It wasn't new in 1.8.0: earlier versions could crash the same way. Smaller iPhone photos, and originals taken upright (which the app turns as it opens them), weren't affected.
 
 ## 1.8.0
 

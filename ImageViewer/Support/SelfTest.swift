@@ -2060,7 +2060,8 @@ enum SelfTest {
     /// decoded as the viewer decodes it and drawn by CoreGraphics over and over, as the Info panel's histogram
     /// draws it: on macOS 27.2.1 CoreGraphics reads past the end of ImageIO's buffer for such a picture, about
     /// every other run of twenty draws, and that took the app down. The decoder hands on a copy with pixels of
-    /// its own, which is safe. A run without that copy doesn't fail this check: it ends there.
+    /// its own, which is safe. Without the copy the run ends in that fault as often as not, and the check fails
+    /// in any case: the copy is counted.
     /// (`AOK_SELFTEST_ONLY=hdr` runs just this.)
     private static func hdrBufferChecks(out: URL) async {
         let w = 6048, h = 8064
@@ -2079,7 +2080,9 @@ enum SelfTest {
         } catch {
             return print("  • a 48-megapixel HDR picture couldn't be made here (\(error.localizedDescription)): not checked")
         }
+        let copiedBefore = ImageDecoder.copiesMadeSoFar
         guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true) else { return check(false, "decode the HDR picture") }
+        let copied = ImageDecoder.copiesMadeSoFar - copiedBefore
         guard d.cgImage.bitsPerComponent > 8 else {
             return print("  • the HDR picture decodes to \(d.cgImage.bitsPerComponent) bits here: nothing to check")
         }
@@ -2096,10 +2099,14 @@ enum SelfTest {
         }
         // (The picture runs from dark at one corner to bright at the opposite one: its top right, as it's drawn.)
         let dark = first.map { Int($0[(240 * 192 + 12) * 4]) } ?? -1, light = first.map { Int($0[(12 * 192 + 180) * 4]) } ?? -1
-        check(d.isHDR && same && light > dark + 60,
-              String(format: "a 48-megapixel HDR photo (%d bits, headroom %.1f) is drawn by CoreGraphics 20 times over, the same each time (%d at its dark corner, %d at its bright one; %.1f s)",
+        // (Copied out of ImageIO's buffer: counted, since the fault shows itself only about every other run. And
+        // still an HDR picture: the copy has the headroom the decoded one had.)
+        check(copied == 1 && d.isHDR && ImageDecoder.isHDR(d.cgImage) && same && light > dark + 60,
+              String(format: "a 48-megapixel HDR photo (%d bits, headroom %.1f) is copied out of ImageIO's buffer when it's decoded, and drawn by CoreGraphics 20 times over, the same each time (%d at its dark corner, %d at its bright one; %.1f s)",
                      d.cgImage.bitsPerComponent, d.cgImage.contentHeadroom, dark, light, Date().timeIntervalSince(t0)))
-        if !(d.isHDR && same) { print("    (HDR: \(d.isHDR), the same each time: \(same))") }
+        if !(copied == 1 && d.isHDR && ImageDecoder.isHDR(d.cgImage) && same) {
+            print("    (copied: \(copied), HDR as decoded: \(d.isHDR), HDR as handed on: \(ImageDecoder.isHDR(d.cgImage)), the same each time: \(same))")
+        }
     }
 
     /// Remove Shadows: a shadow over a textured picture (made here, so what's under it is known) is found from a

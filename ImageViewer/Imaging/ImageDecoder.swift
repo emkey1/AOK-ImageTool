@@ -1,6 +1,7 @@
 import AppKit
 import CoreImage
 import ImageIO
+import os
 import UniformTypeIdentifiers
 
 /// A fully decoded, display-oriented image plus the source metadata we need for the inspector and saving.
@@ -148,12 +149,14 @@ nonisolated enum ImageDecoder {
         }
 
         let isHDR = allowHDR && Self.isHDR(image)
-        // (A picture that's turned is drawn again by Core Image just below, into pixels of its own; one that's
-        // kept as it was decoded must not stay on ImageIO's buffer if it's a deep one: see `detached`.)
-        if orientation == .up, image.bitsPerComponent > 8 { image = detached(image) }
+        let asDecoded = image
         image = oriented(image, orientation, deep: isHDR || image.bitsPerComponent > 8)
         let fullWidth = image.width
         image = clampedForDisplay(image)
+        // (A picture that was turned, or made smaller, has been drawn again by Core Image into pixels of its own.
+        // One that's still as ImageIO decoded it, whether it needed neither or the drawing failed, must not stay
+        // on ImageIO's buffer if it's a deep one: see `detached`.)
+        if image === asDecoded, image.bitsPerComponent > 8 { image = detached(image) }
 
         return DecodedImage(
             url: url, cgImage: image, isHDR: isHDR, isAnimated: isAnimated,
@@ -191,16 +194,29 @@ nonisolated enum ImageDecoder {
     /// data provider's bytes read the same picture without fault, and the copy, drawn by CoreGraphics, is safe:
     /// its provider is plain data, with an end CoreGraphics checks. So no deep picture leaves the decoder still
     /// on ImageIO's buffer. (The copy is the buffer's size, 195 MB for 48 megapixels, and ImageIO's own goes
-    /// when the decoded image does.)
+    /// when the decoded image does. Besides the histogram, Copy Image and Print hand an unedited picture on as
+    /// it was decoded.)
     static func detached(_ image: CGImage) -> CGImage {
-        guard let data = image.dataProvider?.data, CFDataGetLength(data) >= image.bytesPerRow * image.height, let space = image.colorSpace,
+        // (Every row but the last whole, the last as long as its pixels: what a picture needs of its data.)
+        let needed = image.bytesPerRow * (image.height - 1) + (image.width * image.bitsPerPixel + 7) / 8
+        guard let data = image.dataProvider?.data, CFDataGetLength(data) >= needed, let space = image.colorSpace,
               let provider = CGDataProvider(data: data),
               let copy = CGImage(width: image.width, height: image.height, bitsPerComponent: image.bitsPerComponent, bitsPerPixel: image.bitsPerPixel,
                                  bytesPerRow: image.bytesPerRow, space: space, bitmapInfo: image.bitmapInfo, provider: provider, decode: image.decode,
                                  shouldInterpolate: image.shouldInterpolate, intent: image.renderingIntent)
         else { return image }
+        #if DEBUG
+        copiesMade.withLock { $0 += 1 }
+        #endif
         return image.contentHeadroom > 0 ? (CGImageCreateCopyWithContentHeadroom(image.contentHeadroom, copy) ?? copy) : copy
     }
+
+    #if DEBUG
+    /// How many pictures `detached` has copied, for the self-test: whether a picture was copied can't be told from
+    /// the picture, and the fault the copy prevents shows itself only about every other run.
+    private static let copiesMade = OSAllocatedUnfairLock(initialState: 0)
+    static var copiesMadeSoFar: Int { copiesMade.withLock { $0 } }
+    #endif
 
     /// Applies an EXIF orientation by rendering through Core Image (GPU). No-op for `.up`.
     static func oriented(_ image: CGImage, _ orientation: CGImagePropertyOrientation, deep: Bool) -> CGImage {
