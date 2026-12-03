@@ -148,6 +148,9 @@ nonisolated enum ImageDecoder {
         }
 
         let isHDR = allowHDR && Self.isHDR(image)
+        // (A picture that's turned is drawn again by Core Image just below, into pixels of its own; one that's
+        // kept as it was decoded must not stay on ImageIO's buffer if it's a deep one: see `detached`.)
+        if orientation == .up, image.bitsPerComponent > 8 { image = detached(image) }
         image = oriented(image, orientation, deep: isHDR || image.bitsPerComponent > 8)
         let fullWidth = image.width
         image = clampedForDisplay(image)
@@ -174,6 +177,29 @@ nonisolated enum ImageDecoder {
         if image.contentHeadroom > 1.01 { return true }
         guard let cs = image.colorSpace else { return false }
         return CGColorSpaceUsesITUR_2100TF(cs)
+    }
+
+    /// The picture with its pixels copied out of ImageIO's buffer into data of its own, in the same format, color
+    /// space and headroom.
+    ///
+    /// CoreGraphics reads past the end of ImageIO's buffer when it draws some pictures decoded as HDR: a phone's
+    /// 48-megapixel photo with a gain map, which decodes to 10 bits a channel (macOS 27.2.1; seen from
+    /// `CGContext.draw` at every interpolation quality, on one thread, about every other run of twenty draws:
+    /// `imageProvider_getBytesAtPosition` under `upscale_provider_get_bytes_at_position`). At 48 megapixels the
+    /// buffer is a whole number of pages with a guard page after it, so the read faults and the app is gone: it
+    /// took 1.8.0 down from the Info panel's histogram, 23 seconds after launch. Core Image and a copy of the
+    /// data provider's bytes read the same picture without fault, and the copy, drawn by CoreGraphics, is safe:
+    /// its provider is plain data, with an end CoreGraphics checks. So no deep picture leaves the decoder still
+    /// on ImageIO's buffer. (The copy is the buffer's size, 195 MB for 48 megapixels, and ImageIO's own goes
+    /// when the decoded image does.)
+    static func detached(_ image: CGImage) -> CGImage {
+        guard let data = image.dataProvider?.data, CFDataGetLength(data) >= image.bytesPerRow * image.height, let space = image.colorSpace,
+              let provider = CGDataProvider(data: data),
+              let copy = CGImage(width: image.width, height: image.height, bitsPerComponent: image.bitsPerComponent, bitsPerPixel: image.bitsPerPixel,
+                                 bytesPerRow: image.bytesPerRow, space: space, bitmapInfo: image.bitmapInfo, provider: provider, decode: image.decode,
+                                 shouldInterpolate: image.shouldInterpolate, intent: image.renderingIntent)
+        else { return image }
+        return image.contentHeadroom > 0 ? (CGImageCreateCopyWithContentHeadroom(image.contentHeadroom, copy) ?? copy) : copy
     }
 
     /// Applies an EXIF orientation by rendering through Core Image (GPU). No-op for `.up`.

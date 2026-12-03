@@ -2056,6 +2056,52 @@ enum SelfTest {
         }
     }
 
+    /// A phone's 48-megapixel HDR photo (a standard picture with a gain map, which decodes to 10 bits a channel),
+    /// decoded as the viewer decodes it and drawn by CoreGraphics over and over, as the Info panel's histogram
+    /// draws it: on macOS 27.2.1 CoreGraphics reads past the end of ImageIO's buffer for such a picture, about
+    /// every other run of twenty draws, and that took the app down. The decoder hands on a copy with pixels of
+    /// its own, which is safe. A run without that copy doesn't fail this check: it ends there.
+    /// (`AOK_SELFTEST_ONLY=hdr` runs just this.)
+    private static func hdrBufferChecks(out: URL) async {
+        let w = 6048, h = 8064
+        let rect = CGRect(x: 0, y: 0, width: w, height: h)
+        guard let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB), let p3 = CGColorSpace(name: CGColorSpace.displayP3),
+              let bright = CIColor(red: 3.0, green: 2.4, blue: 1.2, colorSpace: linear),
+              let hdr = CIFilter(name: "CILinearGradient", parameters: [
+                  "inputPoint0": CIVector(x: 0, y: 0), "inputColor0": CIColor(red: 0.05, green: 0.08, blue: 0.2),
+                  "inputPoint1": CIVector(x: CGFloat(w), y: CGFloat(h)), "inputColor1": bright,
+              ])?.outputImage?.cropped(to: rect)
+        else { return check(false, "make an HDR picture") }
+        let sdr = hdr.applyingFilter("CIToneMapHeadroom", parameters: ["inputTargetHeadroom": 1.0])
+        let url = out.appendingPathComponent("hdr-48mp.jpg")
+        do {
+            try ImageDecoder.ciContext.writeJPEGRepresentation(of: sdr, to: url, colorSpace: p3, options: [.hdrImage: hdr])
+        } catch {
+            return print("  • a 48-megapixel HDR picture couldn't be made here (\(error.localizedDescription)): not checked")
+        }
+        guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true) else { return check(false, "decode the HDR picture") }
+        guard d.cgImage.bitsPerComponent > 8 else {
+            return print("  • the HDR picture decodes to \(d.cgImage.bitsPerComponent) bits here: nothing to check")
+        }
+        let t0 = Date()
+        var first: [UInt8]?, same = true
+        for _ in 0..<20 {
+            let sw = 192, sh = 256
+            var px = [UInt8](repeating: 0, count: sw * sh * 4)
+            guard let ctx = CGContext(data: &px, width: sw, height: sh, bitsPerComponent: 8, bytesPerRow: sw * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return check(false, "a bitmap to draw into") }
+            ctx.interpolationQuality = .low
+            ctx.draw(d.cgImage, in: CGRect(x: 0, y: 0, width: sw, height: sh))
+            if let first { same = same && first == px } else { first = px }
+        }
+        // (The picture runs from dark at one corner to bright at the opposite one: its top right, as it's drawn.)
+        let dark = first.map { Int($0[(240 * 192 + 12) * 4]) } ?? -1, light = first.map { Int($0[(12 * 192 + 180) * 4]) } ?? -1
+        check(d.isHDR && same && light > dark + 60,
+              String(format: "a 48-megapixel HDR photo (%d bits, headroom %.1f) is drawn by CoreGraphics 20 times over, the same each time (%d at its dark corner, %d at its bright one; %.1f s)",
+                     d.cgImage.bitsPerComponent, d.cgImage.contentHeadroom, dark, light, Date().timeIntervalSince(t0)))
+        if !(d.isHDR && same) { print("    (HDR: \(d.isHDR), the same each time: \(same))") }
+    }
+
     /// Remove Shadows: a shadow over a textured picture (made here, so what's under it is known) is found from a
     /// click and lifted to what's under it, with no line where its edge was and nothing changed outside it; a
     /// shallow one over a busier picture is lifted when painted over, roughly; a click where there's no shadow, or
@@ -3271,6 +3317,13 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "hdr" {
+            print("\n[HDR pictures]")
+            await hdrBufferChecks(out: out)
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "shadow" {
             print("\n[Remove Shadows]")
             await shadowChecks(out: out)
@@ -4463,6 +4516,8 @@ enum SelfTest {
         await selectionChecks(decodedByName: decodedByName, out: out)
         print("\n[Remove Shadows]")
         await shadowChecks(out: out)
+        print("\n[HDR pictures]")
+        await hdrBufferChecks(out: out)
         print("\n[New Image]")
         await newImageChecks(out: out)
         print("\n[Ratings, captions, Copy Edits]")
