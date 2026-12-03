@@ -57,8 +57,11 @@ struct InfoPanel: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 if let item = model.currentItem {
-                    HistogramView(image: model.display?.isPlaceholder == false ? model.display?.image : nil,
-                                  key: model.display?.contentKey ?? 0)
+                    // (Only while the panel shows: an inspector's views are built, and their tasks run, when it's hidden
+                    // too. Worked out then, a histogram cost every picture a draw nobody saw, and on macOS 15 it stayed
+                    // blank when the panel was opened afterwards.)
+                    HistogramView(image: model.showInspector && model.display?.isPlaceholder == false ? model.display?.image : nil,
+                                  key: model.showInspector ? model.display?.contentKey ?? 0 : 0)
 
                     if !PhotosRoundTrip.isFromPhotos(item.url) {
                         HStack {

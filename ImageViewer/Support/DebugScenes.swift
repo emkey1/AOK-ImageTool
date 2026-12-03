@@ -168,6 +168,22 @@ enum DebugScenes {
         case "info":
             model.inspectorTab = .info
             model.showInspector = true
+        case "info-late":      // (the panel opened once the picture is showing, as with the I key)
+            model.inspectorTab = .info
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                model.showInspector = true
+            }
+        case "info-again":     // (and closed and opened again)
+            model.inspectorTab = .info
+            Task {
+                try? await Task.sleep(for: .seconds(3))
+                model.showInspector = true
+                try? await Task.sleep(for: .seconds(2))
+                model.showInspector = false
+                try? await Task.sleep(for: .seconds(2))
+                model.showInspector = true
+            }
         case "stack-open":
             Task {
                 // The folder is still being scanned when the first image appears.

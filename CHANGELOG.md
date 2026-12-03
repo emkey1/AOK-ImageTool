@@ -1,8 +1,12 @@
 # Changelog
 
+## Unreleased
+
+- **The Info panel's histogram came up empty on macOS 15** when the panel was opened after the picture (press I on a picture already showing: a black box, until the next picture). The histogram was worked out while the panel was closed, and macOS 15 didn't draw it when the panel opened. It's now worked out only while the panel shows, which also spares every picture you browse with the panel closed a draw nobody saw (about half a second of a processor core for a 48-megapixel HDR photo).
+
 ## 1.8.1
 
-- **A crash a moment after opening some 48-megapixel HDR photos.** With the Info panel showing, the app could quit by itself seconds after showing a 48-megapixel HDR photo from a recent iPhone that's stored the right way up (most landscape shots, and any photo exported from Photos as a JPEG). The panel's histogram draws the photo small, and macOS (27.2.1) reads past the end of such a photo's decoded data when it's drawn that way; copying or printing such a photo with no edits on it could do the same. The app now copies those photos' pixels out of macOS's buffer when it opens them, which is safe. It wasn't new in 1.8.0: earlier versions could crash the same way. Smaller iPhone photos, and originals taken upright (which the app turns as it opens them), weren't affected.
+- **A crash a moment after opening some 48-megapixel HDR photos.** The app could quit by itself seconds after showing a 48-megapixel HDR photo from a recent iPhone that's stored the right way up (most landscape shots, and any photo exported from Photos as a JPEG), whether or not the Info panel was showing. That panel's histogram, which was worked out for every picture even with the panel closed, draws the photo small, and macOS (27.2.1) reads past the end of such a photo's decoded data when it's drawn that way; copying or printing such a photo with no edits on it could do the same. The app now copies those photos' pixels out of macOS's buffer when it opens them, which is safe. It wasn't new in 1.8.0: earlier versions could crash the same way. Smaller iPhone photos, and originals taken upright (which the app turns as it opens them), weren't affected.
 
 ## 1.8.0
 
