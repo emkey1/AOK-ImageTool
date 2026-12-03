@@ -2460,6 +2460,116 @@ enum SelfTest {
         } else {
             check(false, "open a picture for Remove Shadows")
         }
+        faceShadowChecks()
+    }
+
+    /// A shadow across a face, as the engine plans one (`iv_shadow_plan_make_face`; finding the face is Vision's
+    /// part, and isn't tried here): a made face, skin of one color with some grain, a hard shadow across a third
+    /// of it, dark glasses, hair above. The shade comes up near the sunlit skin's level and hue; the sunlit side,
+    /// the lenses, the hair and the wall behind stay as they were. The same face evenly lit, and one whose cheek
+    /// is only redder, are declined.
+    private static func faceShadowChecks() {
+        let w = 480, h = 480
+        func hash(_ a: Int, _ b: Int) -> Float {
+            var x = UInt64(truncatingIfNeeded: a &* 73856093 ^ b &* 19349663) &* 0x9E3779B97F4A7C15
+            x ^= x >> 29; x &*= 0xBF58476D1CE4E5B9; x ^= x >> 32
+            return Float(x % 10_000) / 10_000
+        }
+        let cx = 240.0, cy = 250.0, rx = 110.0, ry = 140.0
+        let eyes = [(195.0, 215.0), (285.0, 215.0)]
+        // (What each pixel is: 0 the wall, 1 skin, 2 a lens, 3 hair. And whether the shadow lies on it.)
+        func kind(_ x: Int, _ y: Int) -> Int {
+            let dx = (Double(x) - cx) / rx, dy = (Double(y) - cy) / ry
+            for eye in eyes where pow((Double(x) - eye.0) / 34, 2) + pow((Double(y) - eye.1) / 22, 2) < 1 { return 2 }
+            if dx * dx + dy * dy < 1 { return y < 140 ? 3 : 1 }
+            return pow((Double(x) - cx) / 135, 2) + pow((Double(y) - 215) / 150, 2) < 1 && y < 200 ? 3 : 0
+        }
+        func shaded(_ x: Int, _ y: Int) -> Bool { Double(x) + 0.35 * Double(y - 250) > 275 }
+        // `shadow`: how dark the shade is, per channel (1 = none). `flush`: instead, that part of the skin only redder.
+        func face(shadow: [Float], flush: Bool = false) -> [Float] {
+            var px = [Float](repeating: 0, count: w * h * 3)
+            for y in 0..<h {
+                for x in 0..<w {
+                    var c: [Float]
+                    switch kind(x, y) {
+                    case 1:
+                        // (Skin, a little darker toward the face's edge, as a face is.)
+                        let dx = (Double(x) - cx) / rx, dy = (Double(y) - cy) / ry
+                        let turn = Float(1 - 0.35 * pow(dx * dx + dy * dy, 2))
+                        c = [0.62 * turn, 0.36 * turn, 0.27 * turn]
+                    case 2: c = [0.02, 0.016, 0.02]
+                    case 3: c = [0.05, 0.03, 0.02]
+                    default: c = [0.30, 0.27, 0.22]
+                    }
+                    let grain = 1 + 0.08 * (hash(x, y) - 0.5)
+                    let dark = shaded(x, y)
+                    for ch in 0..<3 {
+                        var v = c[ch] * grain
+                        if dark, kind(x, y) != 0 { v *= flush ? [1, 0.55, 0.5][ch] : shadow[ch] }
+                        px[(y * w + x) * 3 + ch] = v
+                    }
+                }
+            }
+            return px
+        }
+        var ellipse: [Double] = [cx / Double(w), cy / Double(h), rx / Double(w), ry / Double(h),
+                                 eyes[0].0 / Double(w), eyes[0].1 / Double(h), eyes[1].0 / Double(w), eyes[1].1 / Double(h)]
+        // The mean of the picture's green over the pixels of one kind, in the shade or out of it.
+        func level(_ rgba: [Float], kind k: Int, shade: Bool) -> Float {
+            var sum: Float = 0, count: Float = 0
+            for y in stride(from: 150, to: 380, by: 2) {
+                for x in stride(from: 110, to: 370, by: 2) where kind(x, y) == k && shaded(x, y) == shade && kind(x - 6, y) == k && kind(x + 6, y) == k && shaded(x - 8, y) == shade && shaded(x + 8, y) == shade {
+                    sum += rgba[(y * w + x) * 4 + 1]; count += 1
+                }
+            }
+            return count > 0 ? sum / count : 0
+        }
+        func lift(_ rgb: [Float], at point: (Double, Double)) -> [Float]? {
+            var plan: OpaquePointer?
+            var bounds = [Double](repeating: 0, count: 4)
+            guard iv_shadow_plan_make_face(rgb, Int32(w), Int32(h), point.0, point.1, nil, &ellipse, &plan, &bounds) == 0, let plan else { return nil }
+            defer { iv_shadow_plan_free(plan) }
+            var rgba = [Float](repeating: 1, count: w * h * 4)
+            for i in 0..<(w * h) { for ch in 0..<3 { rgba[i * 4 + ch] = rgb[i * 3 + ch] } }
+            let before = rgba
+            var cover = [UInt8](repeating: 0, count: w * h)
+            iv_shadow_plan_apply(plan, &rgba, Int32(w), Int32(h), 0, 0, Int32(w), Int32(h), &cover)
+            // (What the plan doesn't cover is the picture as it was.)
+            for i in 0..<(w * h) {
+                let c = Float(cover[i]) / 255
+                for ch in 0..<3 { rgba[i * 4 + ch] = before[i * 4 + ch] * (1 - c) + rgba[i * 4 + ch] * c }
+            }
+            return rgba
+        }
+        let dark = face(shadow: [0.30, 0.20, 0.18])
+        var was = [Float](repeating: 1, count: w * h * 4)
+        for i in 0..<(w * h) { for ch in 0..<3 { was[i * 4 + ch] = dark[i * 3 + ch] } }
+        let sun = level(was, kind: 1, shade: false), shade = level(was, kind: 1, shade: true)
+        if let got = lift(dark, at: (0.68, 0.6)) {
+            let lifted = level(got, kind: 1, shade: true), sunNow = level(got, kind: 1, shade: false)
+            check(shade < 0.3 * sun && lifted > 0.55 * sun && lifted < 1.05 * sun && abs(sunNow - sun) < 0.04 * sun,
+                  String(format: "a shadow across a face is lifted: the shaded skin from %.2f of the sunlit skin's level to %.2f, the sunlit skin as it was (%.3f, was %.3f)", shade / sun, lifted / sun, sunNow, sun))
+            let lens = level(got, kind: 2, shade: true) / max(level(was, kind: 2, shade: true), 1e-6)
+            let hair = level(got, kind: 3, shade: true) / max(level(was, kind: 3, shade: true), 1e-6)
+            var wall: Float = 0, at = 0
+            for i in 0..<(w * h) where kind(i % w, i / w) == 0 && abs(got[i * 4 + 1] - was[i * 4 + 1]) > wall { wall = abs(got[i * 4 + 1] - was[i * 4 + 1]); at = i }
+            // (Hair right beside shaded skin goes up with it, by less; the wall is a tenth of a stop at most from
+            // what it was, and that only at the face's very edge.)
+            check(lens < 1.3 && hair < 0.8 * lifted / shade && wall < 0.03,
+                  String(format: "and what isn't skin: a dark lens in the shade stays (%.2f times as bright), the hair beside the shaded skin goes up less than the skin (%.2f times, the skin %.2f), the wall behind stays (changed by %.4f at most, at %d %d)", lens, hair, lifted / shade, wall, at % w, at / w))
+            // The same from a click on the sunlit side.
+            if let other = lift(dark, at: (0.4, 0.62)) {
+                var most: Float = 0
+                for i in 0..<(w * h * 4) { most = max(most, abs(other[i] - got[i])) }
+                check(most < 0.03, String(format: "a click on the face's sunlit side does the same as one in its shade (differs by %.3f at most)", most))
+            } else {
+                check(false, "a click on the sunlit side of a shadowed face")
+            }
+        } else {
+            check(false, "plan a lift for a shadow across a face")
+        }
+        check(lift(face(shadow: [1, 1, 1]), at: (0.5, 0.6)) == nil && lift(face(shadow: [1, 1, 1], flush: true), at: (0.68, 0.6)) == nil,
+              "a face evenly lit is declined as a face's shadow, and so is one whose cheek is only redder")
     }
 
     /// Select Object's selection: what's painted is added or taken away exactly, a circled area is taken whole,

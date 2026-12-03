@@ -41,6 +41,8 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
 - **Remove shadows:** click a building's or a tree's shadow lying across a photo and it's lifted: what's in it is
   redrawn as it would look in the sun, worked out from the photo's own shade and sunlight. Paint over a shadow a
   click doesn't find. No model needed.
+  A shadow across a face (the far side of a face in hard sun, a hat brim's over a forehead) is lifted too: click
+  the face.
 - **New images from a description:** “a lighthouse on a rocky coast at sunset”, painted on your Mac in the shape you
   choose; pick from four previews and it's finished at full size (or make it an illustration with Image Playground).
 - **White balance:** click something that should be white or gray and the color cast is gone; or Auto, or correct

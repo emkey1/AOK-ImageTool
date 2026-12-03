@@ -196,10 +196,11 @@ enum ExtendLab {
             print("\(cg.width)×\(cg.height), in shade \(depth) times darker")
             exit(0)
         }
-        // `-extendTest -liftShadow <image> <out.png> <x> <y> [hdr] [work=<file>]`: Remove Shadows clicks the photo
-        // there (normalized, top-left origin) and the result is written, with how sure it was of the shadow (the
-        // pairs across its edge that agreed, and how much of its edge was the light's own). `hdr` opens an HDR photo
-        // as the app does; `work=` writes the small copy the engine planned on.
+        // `-extendTest -liftShadow <image> <out.png> <x> <y> [hdr] [work=<file>] [paint=<r>]`: Remove Shadows clicks
+        // the photo there (normalized, top-left origin) and the result is written, with how sure it was of the
+        // shadow (the pairs across its edge that agreed, and how much of its edge was the light's own). `hdr` opens
+        // an HDR photo as the app does; `work=` writes the small copy the engine planned on; `paint=` paints a disc
+        // there instead of clicking (its radius, as a part of the picture's width).
         if let i = args.firstIndex(of: "-liftShadow"), i + 4 < args.count {
             let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])
             let hdr = args.dropFirst(i + 5).contains("hdr")
@@ -209,17 +210,33 @@ enum ExtendLab {
             }
             let t0 = Date()
             do {
-                let lifted = try await ObjectRemover.liftShadow(d, after: [], at: CGPoint(x: x, y: y))
+                var painted: CIImage?
+                if let paint = args.dropFirst(i + 5).first(where: { $0.hasPrefix("paint=") }), let r = Double(paint.dropFirst(6)) {
+                    let w = Int(d.pixelSize.width), h = Int(d.pixelSize.height)
+                    var bytes = [UInt8](repeating: 0, count: w * h)
+                    let cx = x * Double(w), cy = y * Double(h), rr = r * Double(w)
+                    for py in max(0, Int(cy - rr))..<min(h, Int(cy + rr) + 1) {
+                        for px in max(0, Int(cx - rr))..<min(w, Int(cx + rr) + 1) where (Double(px) - cx) * (Double(px) - cx) + (Double(py) - cy) * (Double(py) - cy) <= rr * rr {
+                            bytes[py * w + px] = 255
+                        }
+                    }
+                    painted = ObjectSelection.image(bytes, width: w, height: h)
+                }
+                let lifted = try await ObjectRemover.liftShadow(d, after: [], at: CGPoint(x: x, y: y), painted: painted)
                 var e = EditState()
                 e.removals = [lifted.removal]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                 let r = lifted.removal.rect
                 let k = Int(IV_SHADOW_TRANSFER)
-                print(String(format: "%d×%d (%@, HDR %@) in %.1f s; the patch covers %.2f %.2f %.2f %.2f; pairs agreeing %.2f, edge the light's own %.2f; depth x%.1f x%.1f x%.1f",
-                             made.width, made.height, (d.cgImage.colorSpace?.name as String?) ?? "?", d.isHDR ? "yes" : "no", Date().timeIntervalSince(t0),
-                             r.minX, r.minY, r.width, r.height, lifted.learned[k - 5], lifted.learned[k - 4],
-                             exp(lifted.learned[k - 9]), exp(lifted.learned[k - 8]), exp(lifted.learned[k - 7])))
+                let about = String(format: "%d×%d (%@, HDR %@) in %.1f s; the patch covers %.2f %.2f %.2f %.2f", made.width, made.height,
+                                   (d.cgImage.colorSpace?.name as String?) ?? "?", d.isHDR ? "yes" : "no", Date().timeIntervalSince(t0), r.minX, r.minY, r.width, r.height)
+                if let learned = lifted.learned {
+                    print(about + String(format: "; pairs agreeing %.2f, edge the light's own %.2f; depth x%.1f x%.1f x%.1f",
+                                         learned[k - 5], learned[k - 4], exp(learned[k - 9]), exp(learned[k - 8]), exp(learned[k - 7])))
+                } else {
+                    print(about + (lifted.face ? "; a face" : ""))
+                }
             } catch {
                 print("declined:", error.localizedDescription)
             }

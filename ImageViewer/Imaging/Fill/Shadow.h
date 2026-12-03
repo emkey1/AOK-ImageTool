@@ -50,6 +50,21 @@ typedef struct iv_shadow_plan iv_shadow_plan;
 int iv_shadow_plan_make(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
                         float *transfer, int have_transfer, iv_shadow_plan **plan, double bounds[4]);
 
+/// The same for a shadow across a face, which is found another way: skin is one surface, so every pixel of it
+/// lies between the shade's color (the skin at the point, or under the paint) and the sun's (the commonest
+/// brighter skin in the face), by how much sun reaches it, and no edge is needed to learn from. Shaded skin is
+/// raised to the level and hue of the sunlit skin near it (a little under: three quarters); what lies among the
+/// skin (eyes, lips, the rims of glasses) goes with it, and what isn't skin (hair, lenses, the background) is
+/// left. `rgb` is a small copy of the part of the picture round the face, and `face` the face in it: an ellipse
+/// (its center x, y and its radii across and down), then its two eyes (x, y, x, y; all below zero if they aren't
+/// known), 0...1 of the copy. What's very dark round an eye is taken for a lens, not for skin in deep shade. The
+/// point may be in the shade or in the sun.
+///
+/// Returns 0 with a plan (`bounds` as above, of the copy); 2 when the face shows no shade and sun to tell apart,
+/// or nothing would change.
+int iv_shadow_plan_make_face(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
+                             const double face[8], iv_shadow_plan **plan, double bounds[4]);
+
 /// Second half: the plan laid on the picture at full size, or on a part of it.
 ///
 /// - rgba:   width * height * 4 floats, linear light: the part of the picture whose top left is at (x, y) in a

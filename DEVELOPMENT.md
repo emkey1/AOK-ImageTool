@@ -319,6 +319,37 @@ photos, which have no cast shadow, lift something in 9, most of them real shade 
 takes dark things standing in the sun next to a shadow (Autumn Path's trunks) for part of it, and declines some busy
 pictures a person reads at once (Tulip Field); painting does both.
 
+*A shadow across a face* is found another way (`face_plan`, behind `iv_shadow_plan_make_face`), because nothing above
+holds on a face: the shadow's edge is soft in one place and hard in another, glasses, hair and a beard lie in it, and
+the shade isn't bluer (on the photo this was built for, two people in a stone alley, it's redder: lit by the wall).
+But skin is one surface. `liftShadow` asks Vision for the faces and their eyes (`VisionServices.facesWithEyes`); if the
+click is on one (or the paint mostly over one), it plans on a copy of the part of the picture round that face (2.4
+times its box, at most 1024 pixels), and falls back to the usual way if the face plan declines. The engine takes the
+skin's color at the click, then the face's two colors from the face itself, so that a click anywhere on it does the
+same: the sun's is the commonest skin clearly brighter than the click's (or the click's own), the shade's the commonest
+skin between 0.9 and 2.4 under that in log light (2.5 to 11 times darker). Each pixel then has a place between the two (how much sun reaches it), and is
+skin if its hue is what skin that bright would have: between what the two lights mixed would give and the shade's own
+hue, since a camera clips sunlit skin pale and skin half in the sun is redder than the mix says. The lift is of levels:
+the skin's level and color, smoothed among skin as much in the sun as itself (four steps of sun, each blurred alone,
+so a hard shadow line stays a line), is raised to three quarters of the level of the sunlit skin near it, and takes
+the hue the face's own skin has at that level (not the hue of its brightest skin, which is pale). What isn't surely
+skin goes with the skin round it, but never past that level, and what's raised much comes out near skin's hue: the
+band along a shadow's edge on skin is very red (light through the skin), and raised as it is would glow. Left alone:
+the face's own shading (only skin with a good share of real shade near it is lifted, so a cheek turning out of sight
+keeps its darkening), a dark lens (what's very dark round an eye isn't counted as skin), hair and the wall (not skin's
+hue, or too dark near the face's edge), and the neck under the chin. It declines unless an eighth of the skin in the
+face's middle is well in shade and a seventh in the sun, the step is at least 0.8 in every channel with none under
+0.55 of the deepest (a flushed cheek is darker in green and blue and hardly in red: that's skin, not light), and a
+twentieth of the face would be raised by a quarter or more; and `liftShadow` doesn't try faces under 96 pixels across.
+Tried on forty family portraits with no shadow to speak of, it declined 43 faces of 47; the four it took had hair of
+skin's color across the face, which it can't tell from shaded skin (roughness doesn't separate them: shaded skin is
+as grainy as hair is stranded), and changed little. Other limits: lifted skin is flatter than sunlit skin (shade has
+no highlights to bring back), and skin seen through a dark lens stays dark. To try it: `-extendTest -liftShadow` with a
+point on a face (its output says "a face"; `paint=<radius>` paints a disc there instead; `AOK_SHADOW_TRACE=1` prints
+the faces found and the part and ellipse given to the engine), and in the lab `IV_SHADOW_FACE=cx,cy,rx,ry[,x,y,x,y]`
+on the copy `work=` wrote. The self-test's face checks run the engine on a made face; finding the face is Vision's
+part and isn't covered there.
+
 **Fix Blur** (`Imaging/Sharpen.swift`, `Views/Sheets/FixBlurSheet.swift`). Restormer (Out of Focus or Camera Shake)
 runs over the whole picture in 384 × 384 tiles that overlap by 48 px and fade into each other; a tile that comes back
 far from its input keeps the original. For faces, Vision's landmarks (eyes, nose, mouth corners) are fitted to GFPGAN's

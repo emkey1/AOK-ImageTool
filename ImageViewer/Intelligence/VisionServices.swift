@@ -167,6 +167,27 @@ nonisolated enum VisionServices {
             .map { $0.boundingBox.toImageCoordinates(CGSize(width: 1, height: 1), origin: .lowerLeft) }
     }
 
+    /// The faces in `image`, each with its two eyes if they're found: 0...1 from the picture's top left.
+    @concurrent
+    static func facesWithEyes(_ image: CGImage) async -> [(box: CGRect, eyes: [CGPoint]?)] {
+        let unit = CGSize(width: 1, height: 1)
+        func center(_ region: FaceObservation.Landmarks2D.Region) -> CGPoint? {
+            let p = region.pointsInImageCoordinates(unit, origin: .lowerLeft)
+            guard !p.isEmpty else { return nil }
+            let x = p.map(\.x).reduce(0, +) / CGFloat(p.count), y = p.map(\.y).reduce(0, +) / CGFloat(p.count)
+            return CGPoint(x: x, y: 1 - y)
+        }
+        return ((try? await DetectFaceLandmarksRequest().perform(on: image, orientation: nil)) ?? []).map { face in
+            let b = face.boundingBox.toImageCoordinates(unit, origin: .lowerLeft)
+            let box = CGRect(x: b.minX, y: 1 - b.maxY, width: b.width, height: b.height)
+            var eyes: [CGPoint]?
+            if let marks = face.landmarks, let a = center(marks.leftPupil) ?? center(marks.leftEye), let c = center(marks.rightPupil) ?? center(marks.rightEye) {
+                eyes = [a, c]
+            }
+            return (box, eyes)
+        }
+    }
+
     @concurrent
     static func hasFaces(_ image: CGImage) async -> Bool {
         !((try? await DetectFaceRectanglesRequest().perform(on: image, orientation: nil)) ?? []).isEmpty

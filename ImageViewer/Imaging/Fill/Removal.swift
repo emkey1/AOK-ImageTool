@@ -322,7 +322,7 @@ nonisolated enum ObjectRemover {
     /// lifted to that): a small copy to plan on, then the part of the picture the plan changes, a band at a time.
     @concurrent
     static func liftShadow(_ decoded: DecodedImage, after earlier: [Removal], at point: CGPoint, painted: CIImage? = nil,
-                           learned: [Float]? = nil) async throws -> (removal: Removal, learned: [Float]) {
+                           learned: [Float]? = nil) async throws -> (removal: Removal, learned: [Float]?, face: Bool) {
         let renderer = EditRenderer.shared
         var e = EditState()
         e.removals = earlier.isEmpty ? nil : earlier
@@ -332,6 +332,14 @@ nonisolated enum ObjectRemover {
         // (What to say when it comes to nothing: after a click, to paint instead; after painting, that it was too little.)
         let nothing: RemovalError = painted == nil ? .noShadow : .tooLittlePainted
         guard W >= 32, H >= 32, let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { throw nothing }
+        // A shadow across a face is another matter than one across a pavement: no clear edge, glasses and hair and
+        // a beard in it, and the skin all one surface. If the point is on a face (or the paint over one), it's
+        // found the face's way, on a copy of the part of the picture round the face; and only if that comes to
+        // nothing, the usual way.
+        if let found = await face(in: source, at: point, painted: painted),
+           let lifted = try liftFaceShadow(decoded, source: source, face: found.box, eyes: found.eyes, at: point, painted: painted, linear: linear) {
+            return (lifted, nil, true)
+        }
         // The small copy (the picture itself when it's small).
         let scale = min(1, CGFloat(IV_SHADOW_WORK) / max(full.width, full.height))
         let w = max(1, Int((full.width * scale).rounded())), h = max(1, Int((full.height * scale).rounded()))
@@ -400,12 +408,21 @@ nonisolated enum ObjectRemover {
             throw painted == nil ? RemovalError.noShadow : status == 1 ? RemovalError.tooLittlePainted : RemovalError.nothingSunlit
         }
         defer { iv_shadow_plan_free(plan) }
+        guard let removal = try layOn(plan, bounds: bounds, madeOn: (0, 0, W, H), decoded: decoded, source: source, linear: linear) else { throw nothing }
+        return (removal, transfer, false)
+    }
 
-        // The part of the picture it changes (pixels from the top left), lifted a band at a time, and kept as the
-        // other patches are: 8 bits in the picture's own color space.
-        let bx = max(0, Int((bounds[0] * Double(W)).rounded(.down))), by = max(0, Int((bounds[1] * Double(H)).rounded(.down)))
-        let bw = min(W - bx, Int((bounds[2] * Double(W)).rounded(.up)) + 1), bh = min(H - by, Int((bounds[3] * Double(H)).rounded(.up)) + 1)
-        guard bw > 0, bh > 0 else { throw nothing }
+    /// A shadow plan laid on the picture: the part it changes lifted a band at a time, and kept as the other
+    /// patches are, 8 bits in the picture's own color space. `madeOn`: the part of the picture (pixels from its
+    /// top left) the plan was made on a copy of; `bounds`: what it changes, 0...1 of that part. Nil if nothing does.
+    private static func layOn(_ plan: OpaquePointer, bounds: [Double], madeOn part: (x: Int, y: Int, width: Int, height: Int),
+                              decoded: DecodedImage, source: CIImage, linear: CGColorSpace) throws -> Removal? {
+        let renderer = EditRenderer.shared
+        let full = source.extent
+        let bx = part.x + max(0, Int((bounds[0] * Double(part.width)).rounded(.down))), by = part.y + max(0, Int((bounds[1] * Double(part.height)).rounded(.down)))
+        let bw = min(part.x + part.width - bx, Int((bounds[2] * Double(part.width)).rounded(.up)) + 1)
+        let bh = min(part.y + part.height - by, Int((bounds[3] * Double(part.height)).rounded(.up)) + 1)
+        guard bw > 0, bh > 0 else { return nil }
         let space = CGColorSpaceCreateCopyWithStandardRange(renderer.outputColorSpace(for: decoded))
         var pixels = [UInt8](repeating: 0, count: bw * bh * 4), cover = [UInt8](repeating: 0, count: bw * bh)
         let rows = max(64, 4_000_000 / bw)
@@ -420,7 +437,7 @@ nonisolated enum ObjectRemover {
                 renderer.context.render(source, toBitmap: $0.baseAddress!, rowBytes: bw * 16, bounds: rect, format: .RGBAf, colorSpace: linear)
             }
             cover.withUnsafeMutableBufferPointer { cov in
-                iv_shadow_plan_apply(plan, &band, Int32(bw), Int32(n), Int32(bx), Int32(by + y), Int32(W), Int32(H), cov.baseAddress! + y * bw)
+                iv_shadow_plan_apply(plan, &band, Int32(bw), Int32(n), Int32(bx - part.x), Int32(by - part.y + y), Int32(part.width), Int32(part.height), cov.baseAddress! + y * bw)
             }
             let lifted = band.withUnsafeBytes {
                 CIImage(bitmapData: Data(bytes: $0.baseAddress!, count: bw * n * 16), bytesPerRow: bw * 16, size: CGSize(width: bw, height: n), format: .RGBAf, colorSpace: linear)
@@ -430,12 +447,116 @@ nonisolated enum ObjectRemover {
             }
             y += n
         }
-        guard cover.contains(where: { $0 > 0 }) else { throw nothing }
+        guard cover.contains(where: { $0 > 0 }) else { return nil }
         try Task.checkCancellation()
         guard let picture = patch(pixels, cover: cover, width: bw, height: bh, space: space) else { throw RemovalError.failed }
         let path = try RemovalStore.save(picture)
-        let rect = CGRect(x: CGFloat(bx) / full.width, y: CGFloat(by) / full.height, width: CGFloat(bw) / full.width, height: CGFloat(bh) / full.height)
-        return (Removal(path: path, rect: rect), transfer)
+        return Removal(path: path, rect: CGRect(x: CGFloat(bx) / full.width, y: CGFloat(by) / full.height, width: CGFloat(bw) / full.width, height: CGFloat(bh) / full.height))
+    }
+
+    /// The face the point is on, or the paint is over: its box and its two eyes (if Vision found them), in pixels
+    /// from the picture's top left. Nil if there's none there, or it's too small to work on.
+    private static func face(in source: CIImage, at point: CGPoint, painted: CIImage?) async -> (box: CGRect, eyes: [CGPoint]?)? {
+        let full = source.extent
+        let scale = min(1, 1280 / max(full.width, full.height))
+        let small = scale < 1 ? source.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1]) : source
+        guard let srgb = CGColorSpace(name: CGColorSpace.sRGB),
+              let cg = EditRenderer.shared.context.createCGImage(small, from: small.extent, format: .RGBA8, colorSpace: srgb) else { return nil }
+        // (Vision's boxes: 0...1, y up. Here: 0...1 from the top left.)
+        let faces = await VisionServices.facesWithEyes(cg)
+        let boxes = faces.map(\.box)
+        var over: CGRect?
+        if let painted {
+            guard let b = VisionServices.maskBounds(painted, imageSize: full.size) else { return nil }
+            over = CGRect(x: b.minX / full.width, y: 1 - b.maxY / full.height, width: b.width / full.width, height: b.height / full.height)
+        }
+        // The face it's on: a click, anywhere on the face or a little outside its box (the box Vision gives runs
+        // from the brow to the chin: a forehead is above it). Paint: mostly on the one face, not a stroke that
+        // takes in a face on its way across the picture.
+        let found = boxes.filter { box in
+            let reach = box.insetBy(dx: -0.2 * box.width, dy: -0.3 * box.height)
+            if let over { return reach.contains(CGPoint(x: over.midX, y: over.midY)) && over.width < 2.2 * box.width && over.height < 2.6 * box.height }
+            return reach.contains(point)
+        }.min { hypot($0.midX - (over?.midX ?? point.x), $0.midY - (over?.midY ?? point.y)) < hypot($1.midX - (over?.midX ?? point.x), $1.midY - (over?.midY ?? point.y)) }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["AOK_SHADOW_TRACE"] != nil {
+            FileHandle.standardError.write("faces: \(boxes.map { String(format: "%.3f %.3f %.3f %.3f", $0.minX, $0.minY, $0.width, $0.height) }), taken: \(found.map { "\($0)" } ?? "none")\n".data(using: .utf8)!)
+        }
+        #endif
+        guard let found, let which = boxes.firstIndex(of: found) else { return nil }
+        let box = CGRect(x: found.minX * full.width, y: found.minY * full.height, width: found.width * full.width, height: found.height * full.height)
+        let eyes = faces[which].eyes.map { $0.map { CGPoint(x: $0.x * full.width, y: $0.y * full.height) } }
+        // (A face under a hundred pixels across has too little skin to tell shade from hair by.)
+        return min(box.width, box.height) >= 96 ? (box, eyes) : nil
+    }
+
+    /// Remove Shadows on a face (`face`: its box, pixels from the picture's top left): the engine's plan for a
+    /// face (`iv_shadow_plan_make_face`), made on a small copy of the part of the picture round the face, and laid
+    /// on that part. Nil when the engine finds no shadow on the face to lift.
+    private static func liftFaceShadow(_ decoded: DecodedImage, source: CIImage, face: CGRect, eyes: [CGPoint]?, at point: CGPoint, painted: CIImage?,
+                                       linear: CGColorSpace) throws -> Removal? {
+        let renderer = EditRenderer.shared
+        let full = source.extent
+        let W = Int(full.width), H = Int(full.height)
+        // The part worked on: the face with as much again round it, for the hairline and the jaw.
+        let side = 2.4 * max(face.width, face.height)
+        let px = max(0, Int((face.midX - side / 2).rounded())), py = max(0, Int((face.midY - side / 2).rounded()))
+        let pw = min(W - px, Int(side.rounded())), ph = min(H - py, Int(side.rounded()))
+        guard pw >= 32, ph >= 32 else { return nil }
+        let scale = min(1, CGFloat(IV_SHADOW_WORK) / CGFloat(max(pw, ph)))
+        let w = max(1, Int((CGFloat(pw) * scale).rounded())), h = max(1, Int((CGFloat(ph) * scale).rounded()))
+        guard w >= 32, h >= 32 else { return nil }
+        let workRect = CGRect(x: 0, y: 0, width: w, height: h)
+        // (That part, its corner moved to the origin, then scaled: Core Image's y runs up.)
+        func small(_ image: CIImage) -> CIImage {
+            let moved = image.transformed(by: CGAffineTransform(translationX: -(full.minX + CGFloat(px)), y: -(full.maxY - CGFloat(py + ph))))
+            return scale >= 1 ? moved : moved.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1])
+        }
+        var rgba = [Float](repeating: 0, count: w * h * 4)
+        rgba.withUnsafeMutableBytes {
+            renderer.context.render(small(source.clampedToExtent()).cropped(to: workRect), toBitmap: $0.baseAddress!, rowBytes: w * 16, bounds: workRect, format: .RGBAf, colorSpace: linear)
+        }
+        var rgb = [Float](repeating: 0, count: w * h * 3)
+        for i in 0..<(w * h) { rgb[i * 3] = rgba[i * 4]; rgb[i * 3 + 1] = rgba[i * 4 + 1]; rgb[i * 3 + 2] = rgba[i * 4 + 2] }
+        let limit = painted.map { renderer.context.renderGray(small($0).cropped(to: workRect), bounds: workRect) }
+        try Task.checkCancellation()
+        #if DEBUG
+        if let url = shadowWorkDump {
+            var data = Data()
+            withUnsafeBytes(of: Int32(w)) { data.append(contentsOf: $0) }
+            withUnsafeBytes(of: Int32(h)) { data.append(contentsOf: $0) }
+            rgb.withUnsafeBytes { data.append(contentsOf: $0) }
+            try? data.write(to: url)
+        }
+        #endif
+        // The face in that part: an ellipse, 0...1 of the part. (Vision's box is about the face's width, and runs
+        // from the brow to the chin: the ellipse is the box's width and a little taller, and the engine reaches
+        // some way past it.)
+        var ellipse = [Double((face.midX - CGFloat(px)) / CGFloat(pw)), Double((face.midY - 0.04 * face.height - CGFloat(py)) / CGFloat(ph)),
+                       Double(0.5 * face.width / CGFloat(pw)), Double(0.58 * face.height / CGFloat(ph)), -1, -1, -1, -1]
+        if let eyes, eyes.count == 2 {
+            for (k, eye) in eyes.enumerated() {
+                ellipse[4 + 2 * k] = Double((eye.x - CGFloat(px)) / CGFloat(pw))
+                ellipse[5 + 2 * k] = Double((eye.y - CGFloat(py)) / CGFloat(ph))
+            }
+        }
+        let x = Double((point.x * full.width - CGFloat(px)) / CGFloat(pw)), y = Double((point.y * full.height - CGFloat(py)) / CGFloat(ph))
+        var plan: OpaquePointer?
+        var bounds = [Double](repeating: 0, count: 4)
+        let status: Int32
+        if let limit {
+            status = limit.withUnsafeBufferPointer { iv_shadow_plan_make_face(rgb, Int32(w), Int32(h), x, y, $0.baseAddress, &ellipse, &plan, &bounds) }
+        } else {
+            status = iv_shadow_plan_make_face(rgb, Int32(w), Int32(h), x, y, nil, &ellipse, &plan, &bounds)
+        }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["AOK_SHADOW_TRACE"] != nil {
+            FileHandle.standardError.write("face part \(px) \(py) \(pw) \(ph), copy \(w)×\(h), ellipse \(ellipse.map { String(format: "%.3f", $0) }), point \(String(format: "%.3f %.3f", x, y)): status \(status)\n".data(using: .utf8)!)
+        }
+        #endif
+        guard status == 0, let plan else { return nil }
+        defer { iv_shadow_plan_free(plan) }
+        return try layOn(plan, bounds: bounds, madeOn: (px, py, pw, ph), decoded: decoded, source: source, linear: linear)
     }
 
     /// The area worked on (Core Image pixels): `marked` with room around it, square where the image allows,
