@@ -340,13 +340,13 @@ struct AdjustPanel: View {
                 .help("Auto enhance")
 
                 Button {
-                    model.viewMode = .viewer
-                    model.activeTool = .crop
+                    model.toggleCrop(closing: false)
                 } label: {
                     Label("Crop", systemImage: "crop.rotate").frame(maxWidth: .infinity)
                 }
                 .glassButtonStyle()
-                .help("Crop & straighten (C)")
+                .help(model.decoded != nil && !model.canToggleCrop ? "Crop & straighten: click Done or Cancel in the open tool first" : "Crop & straighten (C)")
+                .disabled(!model.canToggleCrop)
 
                 Button {
                     model.beginCloneHeal()

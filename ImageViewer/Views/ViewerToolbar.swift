@@ -65,14 +65,14 @@ struct ViewerToolbar: ToolbarContent {
             .help("Rotate left (⌘R). Option-click to rotate right (⌥⌘R).")
             .disabled(!model.canEdit)
 
+            // (Not over another tool: it would be put away with what was done in it. See `canToggleCrop`.)
             Button {
-                model.viewMode = .viewer
-                model.activeTool = model.activeTool == .crop ? nil : .crop
+                model.toggleCrop()
             } label: {
                 Label("Crop", systemImage: "crop")
             }
-            .help("Crop & straighten (C)")
-            .disabled(model.decoded == nil)
+            .help(model.decoded != nil && !model.canToggleCrop ? "Crop & straighten: click Done or Cancel in the open tool first" : "Crop & straighten (C)")
+            .disabled(!model.canToggleCrop)
 
             Menu {
                 Picker("Show", selection: Binding(get: { model.flagFilter }, set: { model.flagFilter = $0 })) {

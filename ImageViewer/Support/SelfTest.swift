@@ -483,6 +483,91 @@ enum SelfTest {
             check(false, "Clone & Heal: \(error.localizedDescription)")
         }
 
+        // December 2026: "Clone & Heal seems to use the non fixed shadow portion of an image chosen as the sample
+        // position", then "recropping resets heals". What was copied was the picture as Remove Shadows had left
+        // it (the first check here holds that); what looked like the shadow back was Heal taking the dark of a
+        // jacket under part of the stroke's rim for the light of the shirt it was painting (the third); what was
+        // copied came from between the pixels, at half its grain (the second); and the toolbar's Crop opened over
+        // the open tool and put thirteen strokes away (the fourth).
+        do {
+            func dab(_ r: CGRect) -> CIImage {
+                CIImage(color: .white).cropped(to: r).applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 3])
+                    .composited(over: CIImage(color: .black).cropped(to: frame)).cropped(to: frame)
+            }
+            func distance(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 - $1) }.max() ?? 0 }
+            guard let plain = EditRenderer.shared.renderSync(picture, edits: EditState(), maxDimension: nil)?.image else { throw RemovalError.failed }
+            let orange = stats(plain, CGRect(x: 85, y: 135, width: 30, height: 30))
+            // Orange painted onto the blue, then copied from there to lower down: it's the orange that's copied.
+            let first = try await ObjectRemover.clone(picture, after: [], mask: mask, offset: CGVector(dx: -200, dy: 0), heal: false)
+            let second = try await ObjectRemover.clone(picture, after: [first], mask: dab(CGRect(x: 270, y: 20, width: 60, height: 60)), offset: CGVector(dx: 0, dy: 100), heal: false)
+            var e = EditState()
+            e.removals = [first, second]
+            guard let both = EditRenderer.shared.renderSync(picture, edits: e, maxDimension: nil)?.image else { throw RemovalError.failed }
+            let again = stats(both, CGRect(x: 285, y: 35, width: 30, height: 30))
+            check(distance(again.mean, orange.mean) < 6,
+                  String(format: "what an earlier stroke painted is what the next one copies (%.0f from the orange put there)", distance(again.mean, orange.mean)))
+            // From half a pixel off in both directions: as much grain as from a whole number of pixels.
+            guard let between = try await render(ObjectRemover.clone(picture, after: [], mask: mask, offset: CGVector(dx: -200.5, dy: 0.5), heal: false)) else {
+                throw RemovalError.failed
+            }
+            let grain = stats(between, inside).spread
+            check(grain > 0.9 * orange.spread, String(format: "what's copied keeps its grain, from wherever it's copied (%.1f; the orange has %.1f)", grain, orange.spread))
+            // A dab on the orange whose right edge lies on the blue beside it, healed with orange from the left:
+            // the orange it paints stays the orange's color.
+            guard let beside = try await render(ObjectRemover.clone(picture, after: [], mask: dab(CGRect(x: 150, y: 120, width: 60, height: 60)), offset: CGVector(dx: -100, dy: 0), heal: true)) else {
+                throw RemovalError.failed
+            }
+            let kept = stats(beside, CGRect(x: 160, y: 135, width: 30, height: 30))
+            check(distance(kept.mean, orange.mean) < 8,
+                  String(format: "Heal takes its color from what the stroke is on, not from another thing under part of its rim (%.0f from the orange)", distance(kept.mean, orange.mean)))
+            // The same with a soft-edged brush that's whole only on the orange (to x = 186) and fades out over the
+            // blue: the blue under that faint edge is left as it was, where taking no color from it and painting
+            // all the same would turn it orange.
+            let soft = CIImage(color: .white).cropped(to: CGRect(x: 130, y: 110, width: 56, height: 80))
+                .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 8])
+                .composited(over: CIImage(color: .black).cropped(to: frame)).cropped(to: frame)
+            guard let faint = try await render(ObjectRemover.clone(picture, after: [], mask: soft, offset: CGVector(dx: -100, dy: 0), heal: true)) else {
+                throw RemovalError.failed
+            }
+            let blueEdge = CGRect(x: 203, y: 135, width: 6, height: 30)
+            let onBlue = distance(stats(faint, blueEdge).mean, stats(plain, blueEdge).mean), onOrange = distance(stats(faint, CGRect(x: 150, y: 135, width: 30, height: 30)).mean, orange.mean)
+            check(onBlue < 1 && onOrange < 8,
+                  String(format: "and its soft edge doesn't paint over that other thing (the blue there moved by %.1f of 255; the orange it paints is %.0f from the orange)", onBlue, onOrange))
+        } catch {
+            check(false, "Clone & Heal after other strokes, between pixels and beside another thing: \(error.localizedDescription)")
+        }
+        do {
+            let fm = FileManager.default
+            let folder = out.appendingPathComponent("clone-tool")
+            try? fm.removeItem(at: folder)
+            try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("Cloth.png").standardizedFileURL
+            try ImageWriter.writeAsIs(made, to: file, format: .png, quality: 1)
+            let model = ViewerModel()
+            model.openFolder(folder, selecting: file)
+            model.select(file)
+            for _ in 0..<100 where model.decoded?.url != file { try? await Task.sleep(for: .milliseconds(50)) }
+            model.beginCloneHeal()
+            func menuOffersCrop() -> Bool { model.contextMenu().items.first { $0.title == "Crop…" }?.isEnabled ?? false }
+            let open = model.activeTool == .cloneHeal, offered = model.canToggleCrop || menuOffersCrop()
+            model.toggleCrop()
+            model.toggleCrop(closing: false)
+            check(open && !offered && model.activeTool == .cloneHeal,
+                  "Crop doesn't open over Clone & Heal, from the toolbar, Adjust or the picture's menu (its strokes would be put away unkept)")
+            // Extend opens in Crop, so it waits too (Intelligence ▸ Extend… went straight through).
+            let extendOffered = model.canBeginExtend
+            model.beginExtend(.match)
+            check(model.canExtend && !extendOffered && model.activeTool == .cloneHeal, "nor does Extend, which opens in Crop")
+            model.activeTool = nil
+            let offeredNow = model.canToggleCrop && menuOffersCrop() && model.canBeginExtend
+            model.toggleCrop()
+            let cropping = model.activeTool == .crop
+            model.toggleCrop()
+            check(offeredNow && cropping && model.activeTool == nil && model.canToggleCrop, "with no other tool open it opens Crop, and closes it")
+        } catch {
+            check(false, "a picture to open Clone & Heal on: \(error.localizedDescription)")
+        }
+
         // An HDR photo (PQ): wood, lighter to the right. Painted with itself (copied from no distance away), nothing
         // should change. A patch faded out in 8 bits came back with a thin line around it, far brighter than the
         // wood: where it had all but faded out its color had one level left, and in PQ that's the brightest there is.
@@ -532,6 +617,30 @@ enum SelfTest {
             check(over < 0.05, String(format: "nor around what Remove Objects fills (at most %.3f brighter than the photo's brightest)", over))
         } catch {
             check(false, "Clone & Heal on an HDR photo: \(error.localizedDescription)")
+        }
+        // December 2026, on an HDR photo (the picture it was reported on is one): lit cloth beside a dark thing, 90
+        // of 255 apart to the eye and under 30 in the photo's own numbers (PQ), where nothing between them
+        // counted as an edge and the dark was carried across the cloth all the same. Heal tells what's another
+        // thing from the same pixels in sRGB.
+        do {
+            let cloth = CIImage(color: CIColor(red: 0.45, green: 0.38, blue: 0.25, alpha: 1, colorSpace: linear)!).cropped(to: frame)
+            let dark = CIImage(color: CIColor(red: 0.10, green: 0.09, blue: 0.08, alpha: 1, colorSpace: linear)!).cropped(to: CGRect(x: 200, y: 0, width: 200, height: h))
+            guard let two = ImageDecoder.ciContext.createCGImage(dark.composited(over: cloth), from: frame, format: .RGBAh, colorSpace: pq) else { throw RemovalError.failed }
+            let lit = DecodedImage(url: out.appendingPathComponent("clone-hdr-beside.png"), cgImage: two, isHDR: true, isAnimated: false,
+                                   pageCount: 1, pageIndex: 0, typeIdentifier: nil, properties: [:], sourceOrientation: .up, isVector: false)
+            let dab = CIImage(color: .white).cropped(to: CGRect(x: 150, y: 120, width: 60, height: 60)).applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 3])
+                .composited(over: CIImage(color: .black).cropped(to: frame)).cropped(to: frame)
+            var e = EditState()
+            e.removals = [try await ObjectRemover.clone(lit, after: [], mask: dab, offset: CGVector(dx: -100, dy: 0), heal: true)]
+            guard let plain = EditRenderer.shared.renderSync(lit, edits: EditState(), maxDimension: nil)?.image,
+                  let healed = EditRenderer.shared.renderSync(lit, edits: e, maxDimension: nil)?.image else { throw RemovalError.failed }
+            let spot = CGRect(x: 160, y: 135, width: 30, height: 30)
+            let apart = zip(stats(plain, spot).mean, stats(plain, CGRect(x: 260, y: 135, width: 30, height: 30)).mean).map { abs($0 - $1) }.max() ?? 0
+            let off = zip(stats(healed, spot).mean, stats(plain, spot).mean).map { abs($0 - $1) }.max() ?? 255
+            check(apart > 60 && off < 8,
+                  String(format: "on an HDR photo too, Heal takes its light from the cloth and not from the dark thing at its rim (the cloth it paints is %.0f of 255 from the cloth; the two are %.0f apart)", off, apart))
+        } catch {
+            check(false, "Clone & Heal beside another thing on an HDR photo: \(error.localizedDescription)")
         }
     }
 

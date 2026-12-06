@@ -156,6 +156,18 @@ extension ViewerModel {
         return decoded != nil && activeTool == nil && !savingURLs.contains(url)
     }
 
+    /// Whether the toolbar's Crop button can open Crop, or close it: not while another tool is open. Crop opened
+    /// over a tool puts it away with everything done in it and not yet kept (Clone & Heal's strokes, in December
+    /// 2026: "recropping resets heals"), so that tool's Done or Cancel comes first, as for the menu and the C key.
+    var canToggleCrop: Bool { decoded != nil && (activeTool == nil || activeTool == .crop) }
+
+    /// The toolbar's Crop button, and the canvas menu's Crop…: opens Crop; from Crop, the toolbar's closes it.
+    func toggleCrop(closing: Bool = true) {
+        guard canToggleCrop, closing || activeTool == nil else { return }
+        viewMode = .viewer
+        activeTool = activeTool == .crop ? nil : .crop
+    }
+
     // MARK: - Saving
 
     /// Writes the edits back into the original file (same format), keeping metadata.

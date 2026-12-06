@@ -438,7 +438,11 @@ extension ViewerModel {
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("Rotate Left", image: "rotate.left") { [weak self] in self?.rotate(clockwise: false) })
         menu.addItem(ClosureMenuItem("Rotate Right", image: "rotate.right") { [weak self] in self?.rotate(clockwise: true) })
-        menu.addItem(ClosureMenuItem("Crop…", image: "crop") { [weak self] in self?.activeTool = .crop })
+        // (Grayed while another tool is open: see `canToggleCrop`.)
+        let crop = ClosureMenuItem("Crop…", image: "crop") { [weak self] in self?.toggleCrop(closing: false) }
+        crop.isEnabled = canToggleCrop
+        menu.autoenablesItems = false
+        menu.addItem(crop)
         menu.addItem(.separator())
         menu.addItem(ClosureMenuItem("Pick", image: "flag") { [weak self] in self?.setFlag(.pick) })
         menu.addItem(ClosureMenuItem("Reject", image: "xmark.circle") { [weak self] in self?.setFlag(.reject) })

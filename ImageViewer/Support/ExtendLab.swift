@@ -243,7 +243,8 @@ enum ExtendLab {
             exit(0)
         }
         // `-extendTest -clone <image> <out.png> <from x> <from y> <to x> <to y> <radius> [copy] [hdr]`: Clone & Heal
-        // paints a round dab (normalized, top-left origin; radius in fractions of the width) with what's at "from".
+        // paints a square dab with a soft edge (normalized, top-left origin; half its side in fractions of the width)
+        // with what's at "from".
         // `hdr` opens an HDR photo as the app does (the patch is then made in its PQ color space).
         if let i = args.firstIndex(of: "-clone"), i + 7 < args.count {
             let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])

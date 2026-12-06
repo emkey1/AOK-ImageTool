@@ -647,9 +647,12 @@ nonisolated enum ObjectRemover {
 
     /// Clone & Heal: what `mask` covers (soft-edged) painted with what's `offset` from it (image pixels, Core
     /// Image's y up), as a patch over `decoded` as the `earlier` changes left it. `heal` keeps only its detail, in
-    /// the color and light around where it goes (`iv_heal`); otherwise it's copied as it is.
+    /// the color and light around where it goes (`iv_heal`); otherwise it's copied as it is. It's copied from a
+    /// whole number of pixels away (`offset` rounded): from between the pixels, each one copied is a mix of four,
+    /// which takes half the grain off what's copied for its grain.
     @concurrent
     static func clone(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage, offset: CGVector, heal: Bool) async throws -> Removal {
+        let offset = CGVector(dx: offset.dx.rounded(), dy: offset.dy.rounded())
         let renderer = EditRenderer.shared
         var e = EditState()
         e.removals = earlier.isEmpty ? nil : earlier
@@ -669,7 +672,23 @@ nonisolated enum ObjectRemover {
         let moved = source.clampedToExtent().transformed(by: CGAffineTransform(translationX: -offset.dx, y: -offset.dy))
         renderer.context.render(moved, toBitmap: &there, rowBytes: w * 4, bounds: rect, format: .RGBA8, colorSpace: space)
         let cover = renderer.context.renderGray(mask, bounds: rect)
-        let painted = heal && iv_heal(&here, there, cover, Int32(w), Int32(h)) != 0 ? here : there
+        var painted = there
+        if heal {
+            // What the stroke is on, and what's another thing at its rim, Heal tells by eye: from the same
+            // pixels in sRGB, when the picture's own space is another (an HDR photo's PQ holds a jacket and a
+            // shirt a third as far apart as they look, and nothing in it was an edge).
+            let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+            var seenHere: [UInt8] = [], seenThere: [UInt8] = []
+            if !CFEqual(space, sRGB) {
+                seenHere = [UInt8](repeating: 0, count: w * h * 4)
+                seenThere = seenHere
+                renderer.context.render(source, toBitmap: &seenHere, rowBytes: w * 4, bounds: rect, format: .RGBA8, colorSpace: sRGB)
+                renderer.context.render(moved, toBitmap: &seenThere, rowBytes: w * 4, bounds: rect, format: .RGBA8, colorSpace: sRGB)
+            }
+            let done = seenHere.isEmpty ? iv_heal(&here, there, cover, Int32(w), Int32(h))
+                                        : iv_heal_as_seen(&here, there, cover, Int32(w), Int32(h), seenHere, seenThere)
+            if done != 0 { painted = here }
+        }
         guard let made = patch(painted, cover: cover, width: w, height: h, space: space) else { throw RemovalError.failed }
         let path = try RemovalStore.save(made)
         return Removal(path: path, rect: CGRect(x: rect.minX / full.width, y: 1 - rect.maxY / full.height,

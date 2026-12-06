@@ -340,7 +340,7 @@ struct ViewerCommands: Commands {
             // Extend opens with the fill used last (Generate, once its model is installed).
             Button("Extend…") { viewer?.beginExtend() }
                 .keyboardShortcut("k", modifiers: [.command, .shift])
-                .disabled(!(viewer?.canExtend ?? false))
+                .disabled(!(viewer?.canBeginExtend ?? false))
             Button("Try Another Extend Fill") { viewer?.tryAnotherExtendFill() }
                 .disabled(!(viewer?.currentEdits.cropExtendsBeyondImage ?? false))
             Divider()

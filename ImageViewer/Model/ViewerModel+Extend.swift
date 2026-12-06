@@ -36,10 +36,15 @@ extension ViewerModel {
         offerDownload(.generativeFill) { [weak self] in self?.beginExtend(.generate) }
     }
 
+    /// Whether Extend can be opened: it opens in Crop, so not while another tool is open (see `canToggleCrop`).
+    /// Intelligence ▸ Extend… went by `canExtend` alone until December 2026, and so opened Crop over Clone &
+    /// Heal, whose strokes not yet kept were gone.
+    var canBeginExtend: Bool { canExtend && canToggleCrop }
+
     /// Opens the Crop tool in Extend mode, with this fill (by default the one last chosen). A picture that's
     /// been cropped is saved cropped first (see `extendCropped`).
     func beginExtend(_ method: ExtendMethod? = nil) {
-        guard canExtend else { return }
+        guard canBeginExtend else { return }
         let e = currentEdits
         if let url = currentURL, let d = decoded, e.crop != nil, !e.cropExtendsBeyondImage, !PhotosRoundTrip.isFromPhotos(url) {
             return extendCropped(url: url, decoded: d, edits: e, method: method)

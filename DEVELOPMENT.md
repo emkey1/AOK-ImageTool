@@ -510,7 +510,55 @@ takes the moved pixels as they are; Heal (`iv_heal` in `Heal.c`) solves Laplace'
 between destination and source across the stroke, with the difference just outside it as the boundary (Gauss-Seidel
 with over-relaxation, coarse to fine over a pyramid), and adds it to the source, so the copied detail meets its
 surroundings without an edge. `-extendTest -clone <image> <out.png> <from x> <from y> <to x> <to y> <radius> [copy] [hdr]`
-paints a dab headlessly. `-extendTest -change <image> <out.png> <x> <y> "<instruction>"` runs it headlessly
+paints a dab headlessly. The offset is rounded to whole pixels: copied from between them, grain came out at half
+its strength.
+
+*What Heal takes its color from* (December 2026). The report was "Clone & Heal seems to use the non fixed shadow
+portion of an image chosen as the sample position": a lit shirt painted over a bright patch came out dark, as if
+Remove Shadows' work had been undone. What's copied is the picture as it then is, earlier lifts and strokes
+included (the self-test holds that). The dark was the jacket's: part of the stroke's rim lay on it, and the
+membrane carried the jacket's difference across the shirt. `leaveOutStrangers` (Heal.c, its comment has the
+rules) now looks at what's known near the mask in cells of four pixels: *home* is the kind of place most of them
+are; what differs from home and is reached from it with no edge on the way is home in other light and is kept; what
+lies beyond an edge (36 of 255 or more within a dozen pixels, more in heavy grain), under at least 2 and at most 45
+in 100 of the cells near the mask, is another thing and is made unknown, with the cells its edge lies across.
+Where that thing goes on under the mask, the patch is thinned: nothing at half the brush's strength or less, all
+of it where the brush is whole (`spared`), so a soft edge doesn't paint over it. If no home is found, or less than
+a quarter of the cells near the mask would be left, nothing is left out.
+- **Edges are judged in sRGB** (`iv_heal_as_seen`; `ObjectRemover.clone` renders the same pixels a second time when
+  the picture's space isn't sRGB). The picture it was reported on is an HDR photo, and in its own numbers (PQ) the
+  jacket and the shirt are 30 of 255 apart where they're 90 on screen: three versions of the rule passed the lab
+  and the self-test and did nothing in the app before that was seen. The healing itself is done in the picture's
+  own numbers, as before.
+- **The lab** is `scripts/heal-lab.swift` (its top says how to build it against the routine of any commit): made
+  pictures with known answers, on any seed; dabs at random over a folder of photos, each that comes out differently
+  written as before | as it was | now; one dab on one picture; and `raw`, which runs what the app itself handed
+  the routine (a build with `-DIV_HEAL_TRACE` writes it to the file `IV_HEAL_DUMP` names, prints what was left out,
+  and with `IV_HEAL_MAP=1` a map of the cells). The map and the dump are what found each of the misses: a made
+  rim was always easier than the real one.
+- **Measured.** The made cases hold on 40 seeds, and the routine of 1.10.0 fails the ones that should change.
+  "Exactly as before" there means to the byte: plain cloth, a ramp of 40 of 255, a soft shadow 40 to 140 pixels
+  wide, a stroke wholly in shade, a thing under half the rim, 60 dabs on heavy grain. Over 600 dabs at random on
+  the 20 test photos (copied from the likeliest of 24 places nearby), 394 come out differently from 1.10.0; of 18
+  of those looked at, six were plainly better (a dark cliff beside bright sea, white beside a blue shape, cream
+  beside dark lettering: no blob or halo of the other's color) and the rest the same to the eye.
+- **Limits.** An edge needs about 36 of 255 over a dozen pixels as measured through the cells, which a made step of
+  48 only just fails to reach (34 to 35): fainter things at the rim still lend their color. A thing under 45 in 100
+  or more of the cells near the mask heals as before (at half and half there's no telling which side the stroke is
+  for). A shadow with a hard edge, under a minority of the rim, is taken for a thing and its dark isn't carried
+  in. Where the edge has a gap (a soft way round it within 24 pixels of the mask), what's beyond it is kept. Where
+  the brush is at more than half strength it paints over the other thing. Pixels brighter than sRGB's white
+  (an HDR photo's highlights) all read as white, so nothing among them is an edge.
+
+*Crop and an open tool.* "Recropping resets heals" was the toolbar's Crop button: it opened Crop over Clone & Heal
+(or any tool) and put the tool away with its strokes unkept. `ViewerModel.canToggleCrop` and `toggleCrop` are now
+what the toolbar, Adjust's Crop and the picture's menu go through: Crop doesn't open while another tool is.
+Intelligence ▸ Extend… was a second way in (it opens in Crop, and went by `canExtend`, which can't ask for no tool
+since Crop's own Extend button uses it): it and `beginExtend` now go by `canBeginExtend`. The menu's Crop and the C
+key went by `canEdit` already. The toolbar's Previous and Next, the Viewer/Grid switch and a click on another
+picture still close an open tool the same way (not changed).
+
+`-extendTest -change <image> <out.png> <x> <y> "<instruction>"` runs it headlessly
 (`MASK_OUT` saves the selection), and `-extendTest -interpret "<instruction>"…` shows how instructions are read.
 
 **Remove Shadows** is the editor's `.shadow` mode, `ObjectRemover.liftShadow` and the C engine in `Shadow.c`. Each lift
