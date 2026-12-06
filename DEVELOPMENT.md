@@ -67,6 +67,7 @@ scripts/
   convert-sharpen-models.sh      Builds Fix Blur's models (Restormer's two, GFPGAN) from their official weights
   make-test-images.swift         Makes the synthetic files in TestImages/
   shadow-lab.c                   Remove Shadows' engine on its own, with tracing (see its top)
+  color-mix-lab.swift            The Adjust panel's color kernel on its own: checks, charts, a photo before and after
   archive.sh                     Archives and sends the app to be notarized
   make-dmg.sh, dmg-layout.swift  The installer (after AOK-Foray's)
 TestImages/      Generated demo photos and format samples, for the self-test
@@ -231,6 +232,215 @@ the further off it was (a cast is likelier than skin at the very edge of natural
 when the best makes less than 3% gray. Starting from the photo's average color (gray world) was tried and dropped:
 it took the color out of sunsets and autumn scenes. `-extendTest -whiteBalance <image>…` prints what Auto does to
 each image as it is and with a warm or cool cast put in (`WB_OUT` saves before/after pictures).
+
+**The eight colors** (`Imaging/ColorMix.swift`, `ColorMix.metal`; `EditState.colorMix`) change the picture's reds,
+oranges, yellows, greens, aquas, blues, purples and magentas each on their own: saturation, brightness and hue, -1…1.
+The work is a Core Image color kernel written in Metal, run right after light and color (`EditRenderer.applyAdjustments`),
+on the whole picture: every pixel is worked out exactly (a lookup table bands in skies), in the working space, so HDR
+and wide-gamut colors pass through. It's the app's one Metal file: the target's `MTL_COMPILER_FLAGS` and
+`MTLLINKER_FLAGS` are `-fcikernel`, it builds into the app's `default.metallib`, and `ColorMix.kernel` loads it (a
+missing kernel leaves pictures unchanged, and fails the self-test).
+
+- *Which color a pixel is* is its hue in OKLab, where hue and chroma match what's seen whatever the brightness. The
+  eight centers (25°, 62°, 103°, 140°, 192°, 253°, 300°, 335°; `ColorMix.Band.center`, and `centers` in the kernel:
+  change them together) are where things of that name fall, not evenly spaced. Measured on sample colors: lips 22°;
+  skin from 29° (rosy) through 45° (a color chart's light and dark skin) to 72° (tan), so skin is red and orange both
+  and no one color is "the skin" (the first notes here said 58° to 75°, from golden sample tones: wrong); foliage 135°
+  to 141°; the sea 226°; a clear sky 257° to 262°. A hue between two centers is partly each, by a smoothstep of how
+  far along it is, so the eight add up to one everywhere, each has a level top, and a change fades into the next
+  color with no edge. A color with no chroma to speak of is returned as it came.
+- *The color the picture can hold* is what the kernel works on, and its first step makes it so. The stages before
+  it don't clamp: Contrast and Saturation (CIColorControls, in linear light) leave dark and strong colors with a
+  component below zero (six in ten of an even sample of 8-bit colors, over Contrast +25 to +100 and Saturation
+  +100), and many of those numbers are no color at all (a cone response under zero). So a component below zero in the picture's own gamut is set to zero, as the screen and the
+  saved file do with it; and a number that still is no color (ProPhoto's blue corner) is brought toward the gray
+  of its greatest LMS until its least is a fiftieth of that, the nearest color there is. A picture kept in an
+  extended range (HDR) has real colors beyond its own primaries, so for it the floor is Rec. 2020's, which holds
+  only colors there are. Every pixel the kernel hands back has been through this, whether its hue is one being
+  changed or not: otherwise the first pixel of a changed hue would differ from its untouched neighbor by more
+  than the change. Nothing of it shows in the picture, but what comes after the kernel (objects' adjustments,
+  detail, the looks) is given zero where it was given less than zero before any color's slider was moved. The
+  eyedropper reads the picture the same way (`ColorMix.taken`).
+- *Saturation* scales chroma at the same lightness and hue (×0 to ×2.5). Mixing toward gray in linear RGB instead,
+  which is what the first version did to stay in the gamut, moved orange's hue by 22° and the lightness by up to 0.09.
+  *Hue* turns the color by up to three tenths of the way to its neighbor (`ColorMix.hueReach`). At a third, two
+  neighbors pulled all the way toward each other bring every hue halfway between them to one hue; past it they cross
+  and fold a gradient over. *Brightness* is a plain multiply going down (a stop at the end). Going up it's a higher
+  lightness at the same hue and saturation, easing toward white's lightness (or an HDR picture's headroom,
+  `ColorMix.headroom(of:)`) without reaching it. A color already as strong as it can be (a sky at full blue, a pure
+  yellow) has no such room: it gets lighter by getting paler, which is the only lighter there is (the first version
+  did nothing to it at all). Of what the lighter color would be over the roof by, a share is given up as chroma and
+  the rest as lightness. The share grows from none with how far over it would be: given all of it at once, a yellow
+  one 8-bit step under full strength stayed as it was and the one at full strength went visibly pale, for a
+  hundredth more light. And it's capped by how near white the color is (eight times the room between the gray
+  that light and white), where a little light costs a lot of chroma: a full yellow, a thirtieth from white, ends
+  at (254, 255, 97), a sixth less saturated, where a sky at full blue gives up a third. The chroma is given up
+  along the straight line in linear light toward the gray of that lightness, where the strongest component falls
+  evenly and meets the roof at one place that has a formula; then the hue, which that line bends (blue toward
+  purple), is put back, and what that adds to the strongest component is scaled off the whole color. Brightness
+  fades out over the nearly gray, whose hue is noise.
+- *Staying in the gamut.* The kernel is given the rows of the matrix from the working space to the picture's own
+  color space in linear light (`ColorMix.rows(into:)`), so "inside" means inside the picture's gamut: sRGB, Display
+  P3, Adobe RGB, Rec. 2020 or ProPhoto. A boost goes along the line of constant hue and lightness, as far as
+  there's room on it (`beyond`): the color gets all it was asked for where there's room for twice that, and less
+  the less there is, closing in on the edge without reaching it, so a boosted area keeps its shading. A color that
+  was outside to begin with may stay as far out. A hue turned to where there's less room is made paler by the two
+  hues' room (`within`), one over the other.
+- *No tears* (`within` and `beyond` in the kernel). The first version looked for the place on that line where the
+  gamut ends (a component reaching zero), by halving. An independent review found that this tore strong blues: at
+  Blue Saturation +100, (30, 90, 255) became (0, 54, 255) and its neighbor (31, 90, 255) became (1, 19, 255). The
+  cause is the gamut's shape, not the search: followed outward at one hue and lightness, colors near pure blue run
+  along the gamut's side instead of through it. The red hovers at zero, a hair under and a hair over, for a tenth
+  of the way (in sRGB at 264.1° to 264.2°; Rec. 2020 has the same at 245°, Display P3 doesn't), so "the first place
+  outside" is in one spot for one blue and at the pure blue corner for the next, and no tolerance cures that, it
+  only moves the hue where it happens. Limits found along straight lines in linear light, where the gamut has flat
+  sides and a line leaves it once, were tried and dropped for the boost: a color exactly on the edge has no way to
+  go while its neighbor a hair inside does, which is a tear again, and a margin to cure that left the result well
+  outside, to be dragged back at the cost of a degree and more of hue. What works is not to look for a place at
+  all: every step of the way out counts for as much as it's inside, and the edge is soft (a color goes from inside
+  to outside over a twentieth of a gray's level, `soft`), so a hair's difference in the color is a hair's
+  difference in its room. The room is averaged with that of the hues 0.8° to either side, which spreads the tenth
+  that the room really changes by at pure blue over degrees. A boost therefore stops a little short of the
+  gamut's edge as a rule: the weakest component of a color boosted all the way typically ends at a few hundredths
+  of a gray's level, not zero. (Not always: a color that started on the edge stays on it.)
+- *What a second review found*, in that kernel, with the lab's checks of the day all passing:
+  - *More Saturation could be less.* The room was measured in twelve even steps over just the stretch the slider
+    asked for, so a longer stretch sampled the edge at other places: (24, 56, 255) came out less saturated at +100
+    than at +64, and of two deep blues the more saturated came out the less. Now the room is measured the same way
+    whatever is asked (`beyond`: out to four times the color's chroma, in thirty-two steps that start fine and
+    widen), and the boost is `1 + (k − 1)(r − r²/4)` with `r` the room over what's asked, capped at two: its slope in
+    the slider is `r²/4`, never negative. Twenty-four steps left a color a hair less saturated than a paler one of
+    its hue at Rec. 2020's blue corner; thirty-two don't.
+  - *Brightness up tore light yellows*, and in a ProPhoto picture full yellows. It found the chroma that brings a
+    lightened color under the roof by halving along one hue and lightness. Near yellow the strongest component
+    stays level most of the way to gray along that line (red and green are both near the top), so where it comes
+    under the roof swung between one pale yellow and the next, 0.03 to 0.05 apart for one 8-bit step; in ProPhoto
+    it rises and falls, with two answers, and neighbors ended 0.15 apart. That's the blue corner's lesson again, at
+    the gamut's top: **don't solve for chroma along a line of one hue and lightness where it can run along a face
+    of the gamut.** Cross the face squarely (a plain scale of the color, or the straight line in linear light to
+    the gray of its lightness, each of which meets a face once, at a place with a formula) and put the hue back
+    after. Brightness is now that, with no search in it.
+  - *ProPhoto holds numbers that are no color.* Its blue corner, 2.8% of its 8-bit values (0.3% of the cube in
+    linear light), has a cone response under zero. OKLab's cube root is infinitely steep there, so hue swings on a
+    hair and distances mean nothing, and no check on such "colors" can pass or should. That rework left them
+    exactly as they were and eased the change in over the next fiftieth (the least of the three LMS over the
+    greatest, 0 to 0.02), which the third review showed to be an edge of its own; they're now brought to the
+    nearest color first (above). Nothing is pushed out there either (`margin` counts the LMS with the gamut's
+    components). The other four spaces are clear of it: Rec. 2020's blue, the nearest, is at a thirtieth, sRGB's
+    at a twelfth.
+  - *Checks that couldn't fail.* A limit on "the steepest step" among hues a hundredth of a degree apart could only
+    read zero or seventy-seven and up; the pair meant to show a yellow one step under full strength going with its
+    neighbor was moved with Green's slider; the HDR check allowed a ceiling the app doesn't use. A check is worth
+    having once it has failed on the kernel that had the defect: the lab and the self-test are run against the
+    kernel before a change (for the self-test, a copy of the app with its `default.metallib` swapped).
+- *What a third review found*, with the lab and the self-test both passing again:
+  - *The kernel had only ever been given colors from inside the gamut*, and the app gives it others. With Contrast
+    at +25 or more, or Saturation up, the stage before it leaves components below zero (above). The kernel left a
+    number that was no color untouched, so a dark red stayed red under every Saturation at -100 while the picture
+    round it went gray (the review counted 15% of a test photo's colored pixels at Contrast +25); it returned what had no luminance
+    untouched as well, so of two values a ten-thousandth apart one came out (89, 0, 89) and the other (40, 0, 40);
+    and the fade it used around "no color" was a visible edge in a ProPhoto picture, untouched to gray in six
+    8-bit steps. All three were the kernel taking numbers for colors. It now takes the color the picture can hold
+    first. The lesson is about where a check stands: **test a stage behind the stages that feed it**, with what
+    they really hand over, not only with tidy input of its own kind. The lab has a section for it (colors as
+    Contrast and Saturation leave them: all gray under every Saturation at -100, the same result as for the color
+    the picture can hold, nothing below zero, neighbors together), and the self-test renders a picture through
+    Contrast and Saturation with the colors' sliders set, and asks the eyedropper there.
+  - *Checks that were blind.* The lab skipped every color with an LMS under a twentieth of its greatest while the
+    kernel treated from a fiftieth up, so the band between was never looked at: that's where ProPhoto's edge was,
+    and Rec. 2020's blue corner, of which these notes said the hues stay in order (they're up to 6° out). A
+    check's rule for what to skip has to be the code's own. In the self-test, one of the sweeps by hundredths of a
+    degree was of blues stronger than sRGB has at that lightness and compared nothing; each sweep now has to have
+    pairs in it.
+  - *Order across colors and sliders isn't kept, and can't all be.* Each slider alone is monotone for one color.
+    But of two colors of one hue and lightness the richer can end the paler under Brightness, and with Brightness
+    and Hue set a little more Saturation can leave a color a little less saturated. Both come from the gamut's
+    top: a color already as strong as it can be has only paler to go when it's made lighter, while one with room
+    is made lighter as it is. A different split of Brightness's excess between lightness and chroma (by the
+    logarithm of how far over) was tried and moved the figures by a tenth; they're measured and held to (below).
+    The changelog's "more of a slider is never less of what it does" now says "on its own".
+- *What's left, measured* (the lab prints these; they're the gamut's own shape, at the ends of the sliders):
+  - Two colors one 8-bit step apart can come out several times as far apart as they went in. With one control at
+    its end: 9 times in sRGB (0.016 in OKLab, a step that just shows: Blue's Hue all the way toward aqua, at pure
+    blue), 8 in Display P3 (light yellows under Brightness), 6 in Adobe RGB and Rec. 2020, 12 in ProPhoto (at
+    cyan-blues no screen shows). With one color's three controls at their ends, 14 in sRGB and 19 in ProPhoto; with
+    everything at once up to 19 (0.03 in sRGB; 0.06 in ProPhoto, whose 8-bit steps are wide to begin with). Hues a
+    hundredth of a degree apart end at most 0.002 apart (0.004 in ProPhoto, with everything set at once).
+  - ProPhoto's numbers that were no color sit, once taken as the nearest color, on the very edge of the colors
+    there are, where everything is at its steepest: with one control at a time they behave like the rest (8 times),
+    but with one color's three controls at their ends, or everything set at once, two 8-bit neighbors there can
+    end 30 to 40 times as far apart, 0.06 in OKLab at the most seen, which would show as a step. A camera doesn't
+    see such numbers; a profile can produce them for a blue light.
+  - Across colors: under Brightness alone, of two colors of one hue and lightness the richer ends the paler by at
+    most 0.014 of chroma over lightness in sRGB, 0.018 in Display P3, 0.015 in Adobe RGB (both end at the gamut's
+    top a hair apart: not something seen). With Brightness and Hue set, more Saturation leaves a color less
+    saturated by at most 0.012, 0.015 and 0.012 there. In Rec. 2020 the two figures are 0.035 and 0.022, in
+    ProPhoto 0.13 and 0.2 to 0.4, at cyans no screen shows next to the numbers that are no color (that last one
+    moves with the random sample and is printed, not held to); for the colors Display P3 holds, a picture in
+    either space reads 0.009 and 0.02. With Saturation and Brightness both raised the order of richness isn't
+    kept at all (0.15 in sRGB): the color with room gets richer first.
+  - Light yellows under Brightness: a color just under the roof has room to get lighter as it is, one at the roof
+    only by paling, and the kernel eases from one to the other over a few 8-bit steps of green, each of which
+    moves the blue by twenty: under Green's Brightness +100, which reaches these yellow-greens by a third,
+    (228, 253, 0), (228, 254, 0) and (228, 255, 0) end at (231, 255, 53), (231, 255, 75) and (231, 255, 90), the
+    first two 0.011 apart.
+  - The Hue sliders at a gamut's corner: a turned color brought back inside along a line toward gray (`held`, in
+    linear light, which itself bends a blue's hue) loses a little more of its turn than its neighbor. With Blue
+    turned toward purple and Purple toward blue, which leaves a tenth of the difference between two hues there,
+    the blues from (0, 0, 255) to (23, 8, 255) come out up to 1.7° out of order in sRGB (1.3° in Display P3, 0.5°
+    in Adobe RGB, 1.6° in ProPhoto): under a hundredth in OKLab, over twenty 8-bit steps. In Rec. 2020, whose blue
+    corner is a single wavelength (the gamut's edge and the edge of the colors there are, at once), it's 6°, with
+    Aqua's and Blue's Hue both at +100.
+  - A color at a corner of the gamut pales when it's turned: at its own lightness the gamut holds nothing as
+    strong at the next hue. Pure blue turned toward aqua loses three tenths of its chroma by a fifth of the
+    slider, and (0, 66, 205) is what it becomes; toward purple, an eighth by the slider's end.
+  - More Brightness is never darker to within 0.0003 of lightness, and of two colors of one hue and lightness the
+    more saturated stays so under a boost to within 0.002 of chroma over lightness.
+- *Staying under white, and getting deeper.* The other way out of the gamut is past white: at the same lightness a
+  more saturated color is stronger in its strongest component, and a light one (a sky at full blue) has no room.
+  The lab's checks first looked only below zero and missed this: such a sky went to 1.8 times white, which clips to
+  a flat patch. Now a color is never left stronger in its strongest component than it was: the whole color is
+  scaled down by what the boost (or the turn) would have added there. That keeps its hue and its saturation and
+  makes it deeper, by the same measure whatever its brightness, so a sky keeps all its shading. Holding the
+  lightness until white is reached and giving way only then was tried on paper and dropped: the brightest tenth of
+  a boosted sky came out nearly flat. It is not a little, and the Guide says so: at Blue Saturation +100 a sky at
+  full blue, (137, 180, 255), becomes (53, 125, 255), a stop less light (0.77 to 0.62 in lightness; at +50,
+  (85, 146, 255)); a pale pink loses 0.8 of a stop, a dark navy (20, 30, 60) 1.3 (1.45 with every color's
+  Saturation up, as it's partly a purple), a green or a strong red a tenth or less. Over random colorful colors
+  with every Saturation at +100 the middle one loses 0.08 of a stop, one in ten 0.8 or more, the worst 1.5. A dark color has room to be richer at the same lightness and is deepened all the
+  same: one rule for every brightness was chosen over a boost that behaves differently up a sky. That choice is
+  the one most open to a different answer.
+- *The eyedropper* (`ColorMix.band(in:edits:at:)`) averages a small patch of the picture as the kernel takes it
+  (after light and color, and brought to the colors the picture can hold: read raw, a dark magenta under Contrast
+  +10 was no color and the eyedropper said so; without the color changes themselves, objects' adjustments, the
+  filter and the detail) and names the color by the same arithmetic (`band(of:)`), with the second color when its share is a quarter or more.
+  It calls a patch gray under 0.03 of chroma over lightness, where Brightness hardly reaches; Saturation and Hue
+  do still act on such a pixel, on what little color it has.
+  It shares White Balance's click handling (`ViewerModel.beginPictureClicks`); one of the two is out at a time.
+- `colorMix` is optional so edits saved before it open; it's read leniently, and counts as an adjustment (Copy Edits,
+  presets, Reset Adjustments) without being named in any of them. Objects adjusted on their own don't have it.
+
+*Trying it.* `AOK_SELFTEST_ONLY=colors` runs the app's checks: the kernel is there; a color changed leaves those two
+or more away, and gray, byte for byte as they were; each slider does what it says; every hue stays in order over
+fourteen settings; colors next to each other stay so (the first review's blues, hues by hundredths of a degree
+around pure blue and around a light yellow, eight hundred pairs of light yellows one 8-bit step apart under five
+settings, a ProPhoto picture's full yellows); more of a slider on its own is never less, and along lines of one
+hue and lightness the richer color stays the richer under a boost; Brightness up on colors at full strength; a
+ProPhoto number that is no color taken as the nearest there is; a picture rendered through Contrast and Saturation
+with the colors' sliders set (all gray under every Saturation at -100, two dark neighbors still neighbors, the
+eyedropper finding the color that shows); black and see-through pixels; see-through, Display P3 (in float, in P3's own primaries: an 8-bit render clips
+whatever it's given) and HDR pictures, under the ceiling the app renders with; saving, presets, Copy Edits; and the
+eyedropper, across and up and down. `scripts/color-mix-lab.swift` is the kernel on its own (its top says how to
+build it): the same properties over a few hundred thousand colors in sRGB, Display P3, Adobe RGB, Rec. 2020 and
+ProPhoto (every hue by hundredths of a degree, nearly sixty thousand pairs of 8-bit neighbors in each, the sliders
+step by step and together, the gamut's own edge all the way round, and colors as Contrast and Saturation leave
+them), charts of every hue before and after, a photo before and after with given settings, and `colors` to see what
+given colors become (`in=prophoto` and the like for another space). Work on the kernel there first, and check a
+change against the kernel before it: the checks for tears were written to fail on the one that tore, and a sweep
+by half degrees had passed it. The kernel costs three times what the first one did on a 3 MP preview and six times
+on a whole 12 or 49 MP picture, with all three sliders in use: 12, 47 and 200 ms on an M-series GPU, against 4, 8
+and 29 (Saturation alone 7, 27 and 112; Hue 6, 22 and 91; Brightness 2, 6 and 21). Metal has no `degrees()` or `radians()`, and a constant at file
+scope must be `static constant`, not `static const`.
 
 **Clone & Heal** is the editor's `.clone` mode. A stroke (soft-edged) and the offset to where it copies from (set by the
 first stroke after an ⌥-click, then kept, as Photoshop's Aligned does) are mapped onto the decoded pixels
@@ -544,9 +754,9 @@ build/Build/Products/Debug/AOK-ImageTool.app/Contents/MacOS/AOK-ImageTool -selfT
 
 The self-test uses its own temporary storage and restores any preferences it changes, so it's safe to run while you're using the app. It checks the generative fill's scheduler and noise every time, and runs a real generation when the model is installed. `-debugExtend` (Debug builds) opens the first image straight into the Crop tool extending to 16:9 (add `-debugGenerate` for Generate), for checking that UI.
 
-The Guide's and the README's screenshots come from `-debugScene viewer|grid|adjust|adjust-object|presets|pictureonly|intelligence|info|stack-open|crop|crop-grid|select|select-alone|select-touchup|select-adjust|remove|change|clone|shadow|shadow-lift|shadow-paint|fixblur|blackwhite|newimage|combine|stitch` (`shadow` opens Remove Shadows with the brush over `-debugPoint x,y` (0 to 1 from the top left), `shadow-lift` clicks there and `shadow-paint` circles the lower left: on a demo photo given a shadow with `-extendTest -castShadow`, as the Guide's picture is, Harbor Village; `select` opens Select Object and clicks a spot chosen for Red Fox, where the fox is (`showSceneForGuide` in `ObjectSelectEditor`), `select-alone` shows it on its own, and `select-touchup`, the Guide's picture, has part of it painted out and being painted back in; `select-adjust` opens Adjust Objects on selecting an object, and `combine` Combine Pictures with Mountain Lake behind; `crop` opens the Crop tool on the picture tilted a little, and `crop-grid` shows the finer grid a dragged slider brings up; `adjust-object` selects the picture's subject and adjusts it on its own; `presets` saves two presets in the run's temporary storage and puts the first on the picture; `pictureonly` is F's full screen as far as a window in the background can show it, with the toolbar, sidebar, inspector and filmstrip put away and the picture on black, but the window left a window). The tool scenes set the tool part way through on particular demo photos (`showSceneForGuide` in `RemoveObjectsEditor`: the boat in Sailboat outlined, the apple in Fruit Bowl selected with "green" typed, a Clone & Heal stroke over Desert Canyon's shrubs); `newimage` opens New Image from Description and paints its previews; `stack-open` wants a folder with a stack in it. They're captured with `screencapture -l` of the window (with its sheet, for the sheets), with `-debugAppearance light|dark` and `-debugWindowSize 1280x800`. Runs with any of these switches use temporary storage and never save preferences. The screenshots were taken with a copy of the app under its own bundle ID, so its recents and window positions stay apart from yours. The demo photos in them were generated by the app's own model.
+The Guide's and the README's screenshots come from `-debugScene viewer|grid|adjust|adjust-object|colors|presets|pictureonly|intelligence|info|stack-open|crop|crop-grid|select|select-alone|select-touchup|select-adjust|remove|change|clone|shadow|shadow-lift|shadow-paint|fixblur|blackwhite|newimage|combine|stitch` (`shadow` opens Remove Shadows with the brush over `-debugPoint x,y` (0 to 1 from the top left), `shadow-lift` clicks there and `shadow-paint` circles the lower left: on a demo photo given a shadow with `-extendTest -castShadow`, as the Guide's picture is, Harbor Village; `select` opens Select Object and clicks a spot chosen for Red Fox, where the fox is (`showSceneForGuide` in `ObjectSelectEditor`), `select-alone` shows it on its own, and `select-touchup`, the Guide's picture, has part of it painted out and being painted back in; `select-adjust` opens Adjust Objects on selecting an object, and `combine` Combine Pictures with Mountain Lake behind; `crop` opens the Crop tool on the picture tilted a little, and `crop-grid` shows the finer grid a dragged slider brings up; `adjust-object` selects the picture's subject and adjusts it on its own; `colors` scrolls the Adjust panel to the eight colors, with the blues deepened and the greens' hue turned; `presets` saves two presets in the run's temporary storage and puts the first on the picture; `pictureonly` is F's full screen as far as a window in the background can show it, with the toolbar, sidebar, inspector and filmstrip put away and the picture on black, but the window left a window). The tool scenes set the tool part way through on particular demo photos (`showSceneForGuide` in `RemoveObjectsEditor`: the boat in Sailboat outlined, the apple in Fruit Bowl selected with "green" typed, a Clone & Heal stroke over Desert Canyon's shrubs); `newimage` opens New Image from Description and paints its previews; `stack-open` wants a folder with a stack in it. They're captured with `screencapture -l` of the window (with its sheet, for the sheets), with `-debugAppearance light|dark` and `-debugWindowSize 1280x800`. Runs with any of these switches use temporary storage and never save preferences. The screenshots were taken with a copy of the app under its own bundle ID, so its recents and window positions stay apart from yours. The demo photos in them were generated by the app's own model.
 
-In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|shadow|hdr|wb|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `hdr`: a 48-megapixel gain-map JPEG made on the spot, decoded as the viewer decodes it and drawn by CoreGraphics twenty times (macOS 27.2.1 reads past the end of ImageIO's buffer for such a picture, which took 1.8.0 down from the Info panel's histogram; `ImageDecoder.detached` copies its pixels out, which the check counts, since without the copy the run ends in that fault only about every other time); `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer and GFPGAN archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
+In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|shadow|hdr|wb|colors|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`colors`: the Adjust panel's eight colors, each changed on its own; `local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `hdr`: a 48-megapixel gain-map JPEG made on the spot, decoded as the viewer decodes it and drawn by CoreGraphics twenty times (macOS 27.2.1 reads past the end of ImageIO's buffer for such a picture, which took 1.8.0 down from the Info panel's histogram; `ImageDecoder.detached` copies its pixels out, which the check counts, since without the copy the run ends in that fault only about every other time); `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer and GFPGAN archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
 
 **Full screen (F)** hides the toolbar with the window's own `NSToolbar.isVisible`, not SwiftUI's `.toolbar(.hidden, for: .windowToolbar)`: on macOS 27 the SwiftUI modifier empties the toolbar but keeps its height, which would leave a blank band across the top of the screen. The self-test covers the model's side; the window's side (really going full screen, a window that was already full screen, F during a slideshow, the pointer at the top of the screen) is checked by hand in the macOS 15 VM, where plain keys like F pass through VNC.
 

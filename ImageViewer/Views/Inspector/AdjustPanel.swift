@@ -18,66 +18,79 @@ struct AdjustPanel: View {
         // its bar under the picture has Cancel and Done.
         let objectMode = model.isAdjustingObjects
         let object = objectMode ? model.currentAdjustTarget : nil
-        ScrollView {
-            VStack(alignment: .leading, spacing: 18) {
-                if objectMode {
-                    adjustingObjectsSection(object)
-                } else {
-                    quickActions(e)
-                    objectsSection(e)
-                    straightenSection(e)
-                }
-
-                Group {
-                    whiteBalanceSection(e, object: object)
-
-                    PanelSection(title: "Light", systemImage: "sun.max") {
-                        slider("Exposure", \.exposure, -2...2, format: { String(format: "%+.2f EV", $0) })
-                        slider("Brightness", \.brightness, -1...1)
-                        slider("Contrast", \.contrast, -1...1)
-                        slider("Highlights", \.highlights, -1...1)
-                        slider("Shadows", \.shadows, -1...1)
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 18) {
+                    if objectMode {
+                        adjustingObjectsSection(object)
+                    } else {
+                        quickActions(e)
+                        objectsSection(e)
+                        straightenSection(e)
                     }
 
-                    PanelSection(title: "Color", systemImage: "paintpalette") {
-                        slider("Saturation", \.saturation, -1...1)
-                        slider("Vibrance", \.vibrance, -1...1)
-                    }
+                    Group {
+                        whiteBalanceSection(e, object: object)
 
-                    PanelSection(title: "Detail", systemImage: "camera.filters") {
-                        slider("Sharpness", \.sharpness, 0...1)
-                        slider("Noise Reduction", \.noiseReduction, 0...1)
-                        if !objectMode {
-                            slider("Vignette", \.vignette, 0...1)
+                        PanelSection(title: "Light", systemImage: "sun.max") {
+                            slider("Exposure", \.exposure, -2...2, format: { String(format: "%+.2f EV", $0) })
+                            slider("Brightness", \.brightness, -1...1)
+                            slider("Contrast", \.contrast, -1...1)
+                            slider("Highlights", \.highlights, -1...1)
+                            slider("Shadows", \.shadows, -1...1)
+                        }
+
+                        PanelSection(title: "Color", systemImage: "paintpalette") {
+                            slider("Saturation", \.saturation, -1...1)
+                            slider("Vibrance", \.vibrance, -1...1)
+                            // (The whole picture's: an object has no colors of its own to change.)
+                            if !objectMode {
+                                colorMixControls(e)
+                            }
+                        }
+                        .id("color")
+
+                        PanelSection(title: "Detail", systemImage: "camera.filters") {
+                            slider("Sharpness", \.sharpness, 0...1)
+                            slider("Noise Reduction", \.noiseReduction, 0...1)
+                            if !objectMode {
+                                slider("Vignette", \.vignette, 0...1)
+                            }
                         }
                     }
-                }
-                // (In Adjust Objects with no object yet, nothing here is the object's.)
-                .disabled(objectMode && object == nil)
+                    // (In Adjust Objects with no object yet, nothing here is the object's.)
+                    .disabled(objectMode && object == nil)
 
-                if let object {
-                    HStack {
-                        Button("Reset Object") { resetObject(object) }
-                            .disabled((e.localAdjustments?.first { $0.id == object.id }?.shown.isEmpty) ?? true)
-                        Spacer()
+                    if let object {
+                        HStack {
+                            Button("Reset Object") { resetObject(object) }
+                                .disabled((e.localAdjustments?.first { $0.id == object.id }?.shown.isEmpty) ?? true)
+                            Spacer()
+                        }
+                        .controlSize(.small)
+                    } else if !objectMode {
+                        wholePictureSections(e)
+
+                        HStack {
+                            Button("Reset Adjustments") { model.resetAdjustments() }
+                                .disabled(!e.hasAdjustments)
+                            Spacer()
+                            Button("Revert All") { model.revertEdits() }
+                                .disabled(e.isIdentity)
+                        }
+                        .controlSize(.small)
+
+                        saveButtons(e)
                     }
-                    .controlSize(.small)
-                } else if !objectMode {
-                    wholePictureSections(e)
-
-                    HStack {
-                        Button("Reset Adjustments") { model.resetAdjustments() }
-                            .disabled(!e.hasAdjustments)
-                        Spacer()
-                        Button("Revert All") { model.revertEdits() }
-                            .disabled(e.isIdentity)
-                    }
-                    .controlSize(.small)
-
-                    saveButtons(e)
                 }
+                .padding(14)
             }
-            .padding(14)
+            .task {
+                // (For the Guide's picture of the colors, `-debugScene colors`: the panel at Color.)
+                guard DebugHooks.scene == "colors" else { return }
+                try? await Task.sleep(for: .seconds(1))
+                proxy.scrollTo("color", anchor: .top)
+            }
         }
         // (Also while the image is being saved over: an edit then would be lost when it's replaced.)
         .disabled(!model.canEdit && !objectMode)
@@ -396,6 +409,59 @@ struct AdjustPanel: View {
         }
     }
 
+    /// The picture's eight colors, each changed on its own (`ColorMix`): the swatches choose one (a dot marks
+    /// those that are changed, a double-click sets one back), the eyedropper chooses it by a click on the
+    /// picture, and the three sliders are that color's.
+    @ViewBuilder
+    private func colorMixControls(_ e: EditState) -> some View {
+        let band = model.mixBand
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 0) {
+                ForEach(ColorMix.Band.allCases) { b in
+                    let changed = e.colorMix?.shown.isChanged(b) ?? false
+                    Button {
+                        model.mixBand = b
+                    } label: {
+                        ColorMixSwatch(band: b, selected: b == band, changed: changed)
+                    }
+                    .buttonStyle(.plain)
+                    .simultaneousGesture(TapGesture(count: 2).onEnded {
+                        guard changed else { return }
+                        model.updateEdits("Reset \(b.plural)") { $0.resetColor(b) }
+                    })
+                    .frame(maxWidth: .infinity)
+                    .help("\(b.plural): \(b.examples)\(changed ? " (double-click to reset)" : "")")
+                    .accessibilityLabel(b.plural)
+                    .accessibilityValue(changed ? "Changed" : "")
+                    .accessibilityAddTraits(b == band ? .isSelected : [])
+                    .accessibilityAction(named: "Reset") {
+                        guard changed else { return }
+                        model.updateEdits("Reset \(b.plural)") { $0.resetColor(b) }
+                    }
+                }
+            }
+            .padding(.top, 4)
+            HStack(spacing: 6) {
+                Text("\(band.plural) alone")
+                    .font(.callout.weight(.medium))
+                Spacer()
+                Toggle(isOn: Binding(get: { model.pickingMixColor }, set: { model.pickingMixColor = $0 })) {
+                    Label("Pick", systemImage: "eyedropper")
+                }
+                .toggleStyle(.button)
+                .controlSize(.small)
+                .help("Click a color in the photo to change that one (Esc puts it away)")
+                .accessibilityLabel("Pick a Color in the Photo")
+            }
+            slider("Saturation", \EditState[mix: band, .saturation], -1...1, undoName: "\(band.title) Saturation")
+                .help("More or less of the \(band.plural.lowercased()): all the way down takes their color out")
+            slider("Brightness", \EditState[mix: band, .brightness], -1...1, undoName: "\(band.title) Brightness")
+                .help("The \(band.plural.lowercased()) darker or lighter")
+            slider("Hue", \EditState[mix: band, .hue], -1...1, undoName: "\(band.title) Hue")
+                .help("The \(band.plural.lowercased()) shifted toward the \(band.previous.plural.lowercased()) (left) or the \(band.next.plural.lowercased()) (right)")
+        }
+    }
+
     private var whiteBalanceTools: some View {
         HStack(spacing: 6) {
             Toggle(isOn: Binding(get: { model.pickingWhiteBalance }, set: { model.pickingWhiteBalance = $0 })) {
@@ -503,8 +569,32 @@ struct AdjustPanel: View {
             },
             reset: {
                 if objectMode { model.changeObjects { set(&$0, resetValue) } } else { model.updateEdits("Reset \(undoName ?? title)") { set(&$0, resetValue) } }
-            }
+            },
+            spokenTitle: undoName ?? title
         )
+    }
+}
+
+/// One of the eight colors to choose in the Adjust panel: ringed when it's the one the sliders change, with a
+/// dot under it when it's changed.
+struct ColorMixSwatch: View {
+    let band: ColorMix.Band
+    let selected: Bool
+    let changed: Bool
+
+    var body: some View {
+        let c = band.swatch
+        VStack(spacing: 3) {
+            Circle()
+                .fill(Color(.sRGB, red: c.red, green: c.green, blue: c.blue))
+                .frame(width: 18, height: 18)
+                .padding(3)
+                .overlay(Circle().strokeBorder(selected ? Color.primary.opacity(0.85) : .clear, lineWidth: 2))
+            Circle()
+                .fill(changed ? Color.secondary : .clear)
+                .frame(width: 4, height: 4)
+        }
+        .contentShape(Rectangle())
     }
 }
 
@@ -516,6 +606,8 @@ struct AdjustmentSlider: View {
     let isDefault: Bool
     let onEditingChanged: (Bool) -> Void
     let reset: () -> Void
+    /// What VoiceOver calls the slider, where the title alone doesn't say which it is ("Blue Saturation").
+    var spokenTitle: String? = nil
 
     var body: some View {
         VStack(spacing: 1) {
@@ -532,6 +624,8 @@ struct AdjustmentSlider: View {
             .help("Double-click to reset")
             Slider(value: value, in: range, onEditingChanged: onEditingChanged)
                 .controlSize(.small)
+                .accessibilityLabel(spokenTitle ?? title)
+                .accessibilityAction(named: "Reset", reset)
         }
     }
 }

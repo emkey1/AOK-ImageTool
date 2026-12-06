@@ -127,7 +127,10 @@ final class ViewerModel {
     /// to select another.
     var selectionEdit: AdjustTarget?
     /// Adjust Objects in progress (see `ObjectSession`).
-    var objectSession: ObjectSession?
+    var objectSession: ObjectSession? {
+        // (The colors' eyedropper is the whole picture's: its button isn't there in Adjust Objects to turn it off.)
+        didSet { if objectSession != nil, pickingMixColor { pickingMixColor = false } }
+    }
     var showFilmstrip: Bool = Prefs.showFilmstrip {
         didSet { Prefs.setBool(showFilmstrip, PrefKey.showFilmstrip) }
     }
@@ -137,8 +140,11 @@ final class ViewerModel {
     var showOriginal = false {
         didSet {
             if oldValue != showOriginal { refreshDisplay() }
-            // (The eyedropper goes by the edited picture.)
-            if showOriginal { pickingWhiteBalance = false }
+            // (The eyedroppers go by the edited picture.)
+            if showOriginal {
+                pickingWhiteBalance = false
+                pickingMixColor = false
+            }
         }
     }
     /// White Balance's eyedropper is out: the next click on the picture sets Warmth and Tint from what's there.
@@ -146,12 +152,22 @@ final class ViewerModel {
         didSet { if oldValue != pickingWhiteBalance { whiteBalancePickerChanged() } }
     }
     @ObservationIgnored var whiteBalanceMonitor: Any?
+    /// Which of the eight colors the Adjust panel's color sliders change (see `ColorMix`).
+    var mixBand = ColorMix.Band.red
+    /// The colors' eyedropper is out: the next click on the picture chooses the color that's there (`mixBand`).
+    var pickingMixColor = false {
+        didSet { if oldValue != pickingMixColor { mixColorPickerChanged() } }
+    }
+    @ObservationIgnored var mixColorMonitor: Any?
     /// The Photos picker's delegate while it's open in this window (the picker doesn't keep its delegate).
     @ObservationIgnored var photosPickerDelegate: NSObject?
     var activeTool: ActiveTool? {
         didSet {
             toolImage = activeTool == nil ? nil : currentURL
-            if activeTool != nil { pickingWhiteBalance = false }
+            if activeTool != nil {
+                pickingWhiteBalance = false
+                pickingMixColor = false
+            }
             // Adjust Objects put away some other way (another picture, the grid) is cancelled.
             if objectSession != nil, activeTool != .adjustObjects, activeTool != .selectToAdjust { leaveObjectSession() }
             if activeTool != .selectToAdjust { selectionEdit = nil }
@@ -427,6 +443,7 @@ final class ViewerModel {
 
     private func windowWillClose() {
         pickingWhiteBalance = false
+        pickingMixColor = false
         removeKeyMonitor()
         stopSlideshow()
         watcher.stop()

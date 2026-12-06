@@ -47,6 +47,8 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   choose; pick from four previews and it's finished at full size (or make it an illustration with Image Playground).
 - **White balance:** click something that should be white or gray and the color cast is gone; or Auto, or correct
   for the light (indoor lamps, shade, fluorescent).
+- **One color at a time:** make the blues deeper, the greens less yellow or one red jacket quieter: Saturation,
+  Brightness and Hue for each of eight colors, and an eyedropper to find which color a thing is.
 - **Clone & heal:** ⌥-click clean skin, sky or grass and paint it over a blemish, a wire or a bare patch; Heal
   blends it into the color and light where it goes.
 - **Combine pictures:** put the subject of one photo, its background removed for you, into another; move and size

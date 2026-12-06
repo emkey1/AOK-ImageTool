@@ -131,9 +131,10 @@ extension ViewerModel {
             return true
         }
         guard let window, event.window === window, window.attachedSheet == nil else { return false }
-        // Esc puts White Balance's eyedropper away.
-        if pickingWhiteBalance, event.keyCode == 53 {
+        // Esc puts an eyedropper away (White Balance's, or the colors').
+        if pickingWhiteBalance || pickingMixColor, event.keyCode == 53 {
             pickingWhiteBalance = false
+            pickingMixColor = false
             return true
         }
         if isTextEditing {

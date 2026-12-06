@@ -124,6 +124,16 @@ enum DebugScenes {
             }
             model.inspectorTab = .adjust
             model.showInspector = true
+        case "colors":
+            // A sky deepened and the greens turned a little, with the panel at Color.
+            model.updateEdits("Adjust") {
+                $0[mix: .blue, .saturation] = 0.55
+                $0[mix: .blue, .brightness] = -0.15
+                $0[mix: .green, .hue] = 0.4
+            }
+            model.mixBand = .blue
+            model.inspectorTab = .adjust
+            model.showInspector = true
         case "adjust-object":
             // The subject adjusted on its own: brighter and more colorful than the rest.
             Task {

@@ -592,8 +592,11 @@ nonisolated final class EditRenderer: @unchecked Sendable {
             }
         }
 
-        // 7. Light & color.
+        // 7. Light & color, then the colors changed on their own (the whole picture's: an object has none).
         img = applyLightAndColor(img, e)
+        if let mix = e.colorMix {
+            img = mix.applied(to: img, gamut: outputColorSpace(for: decoded), headroom: ColorMix.headroom(of: decoded))
+        }
 
         // 7a. Selected objects' own light, color and detail, on top, through their selections (soft-edged, so
         //     they fade into the rest).

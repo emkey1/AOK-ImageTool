@@ -298,6 +298,27 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
     var vibrance: Double = 0            // -1...1
     var temperature: Double = 0         // -1...1 (warm positive)
     var tint: Double = 0                // -1...1 (magenta positive)
+    /// The picture's reds, oranges … magentas, each changed on its own (see `ColorMix`); nil is none. (Optional,
+    /// like everything added later, so saved edits still decode.)
+    var colorMix: ColorMix?
+
+    /// One color's saturation, brightness or hue as a plain number, for sliders: 0 is unchanged.
+    subscript(mix band: ColorMix.Band, part: ColorMix.Part) -> Double {
+        get { colorMix?[band, part] ?? 0 }
+        set {
+            var mix = colorMix ?? ColorMix()
+            mix[band, part] = newValue
+            colorMix = mix.isEmpty ? nil : mix
+        }
+    }
+
+    /// One color put back as it was (and no color settings left at all, if that was the last: an empty set
+    /// would count as an edit).
+    mutating func resetColor(_ band: ColorMix.Band) {
+        guard var mix = colorMix else { return }
+        mix.reset(band)
+        colorMix = mix.isEmpty ? nil : mix
+    }
 
     // Detail & effects
     var sharpness: Double = 0           // 0...1
@@ -318,8 +339,8 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
 
     static let identity = EditState()
 
-    /// No edits that show: also when what's left can't change the picture (a slider within a hair of zero, an
-    /// empty list of removals, a crop of the whole picture, Extend's settings with nothing extended, a filter's
+    /// No edits that show: also when what's left can't change the picture (a slider within a hair of zero, a
+    /// color mix that changes no color, an empty list of removals, a crop of the whole picture, Extend's settings with nothing extended, a filter's
     /// strength with no filter), so an image isn't "edited" with nothing to see or undo.
     var isIdentity: Bool { shown == .identity }
 
@@ -336,6 +357,7 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
         e.quarterTurns = ((e.quarterTurns % 4) + 4) % 4
         if let c = e.crop, abs(c.minX) < 0.0005, abs(c.minY) < 0.0005, abs(c.width - 1) < 0.0005, abs(c.height - 1) < 0.0005 { e.crop = nil }
         if e.removals?.isEmpty == true { e.removals = nil }
+        if let mix = e.colorMix?.shown { e.colorMix = mix.isEmpty ? nil : mix }
         if let locals = e.localAdjustments {
             let kept = locals.map(\.shown).filter { !$0.isEmpty }
             e.localAdjustments = kept.isEmpty ? nil : kept

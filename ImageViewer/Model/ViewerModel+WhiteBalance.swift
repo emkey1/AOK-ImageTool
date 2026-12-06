@@ -7,28 +7,78 @@ extension ViewerModel {
     /// picks (clicks anywhere else work as usual).
     func whiteBalancePickerChanged() {
         if pickingWhiteBalance {
-            viewMode = .viewer
-            showOriginal = false
+            pickingMixColor = false
             showToast("Click something in the photo that should be white or gray", systemImage: "eyedropper")
-            window?.disableCursorRects()
-            NSCursor.crosshair.push()
-            whiteBalanceMonitor = NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
-                guard let self, let window = self.window, event.window === window, let canvas = self.canvas,
-                      let hit = window.contentView?.hitTest(event.locationInWindow), hit.isDescendant(of: canvas.container) else { return event }
-                let doc = canvas.documentView
-                let point = doc.convert(event.locationInWindow, from: nil)
-                guard doc.bounds.contains(point) else { return event }
-                self.pickWhiteBalance(at: CGPoint(x: point.x / doc.bounds.width, y: point.y / doc.bounds.height))
-                return nil
-            }
+            whiteBalanceMonitor = beginPictureClicks { [weak self] in self?.pickWhiteBalance(at: $0) }
         } else {
-            if let whiteBalanceMonitor { NSEvent.removeMonitor(whiteBalanceMonitor) }
-            whiteBalanceMonitor = nil
-            NSCursor.pop()
-            window?.enableCursorRects()
-            if let doc = canvas?.documentView { window?.invalidateCursorRects(for: doc) }
+            endPictureClicks(&whiteBalanceMonitor)
         }
     }
+
+    /// An eyedropper out: the edited picture showing, the pointer a crosshair, and the next click on the picture
+    /// handed to `pick` (normalized in the picture, Core Image's y up) instead of doing what it would. Returns
+    /// what `endPictureClicks` puts away.
+    func beginPictureClicks(_ pick: @escaping (CGPoint) -> Void) -> Any? {
+        viewMode = .viewer
+        showOriginal = false
+        window?.disableCursorRects()
+        NSCursor.crosshair.push()
+        return NSEvent.addLocalMonitorForEvents(matching: [.leftMouseDown]) { [weak self] event in
+            guard let self, let window = self.window, event.window === window, let canvas = self.canvas,
+                  let hit = window.contentView?.hitTest(event.locationInWindow), hit.isDescendant(of: canvas.container) else { return event }
+            let doc = canvas.documentView
+            let point = doc.convert(event.locationInWindow, from: nil)
+            guard doc.bounds.contains(point) else { return event }
+            pick(CGPoint(x: point.x / doc.bounds.width, y: point.y / doc.bounds.height))
+            return nil
+        }
+    }
+
+    func endPictureClicks(_ monitor: inout Any?) {
+        if let monitor { NSEvent.removeMonitor(monitor) }
+        monitor = nil
+        NSCursor.pop()
+        window?.enableCursorRects()
+        if let doc = canvas?.documentView { window?.invalidateCursorRects(for: doc) }
+    }
+
+    // MARK: - The eight colors
+
+    /// The colors' eyedropper out or put away (as White Balance's).
+    func mixColorPickerChanged() {
+        if pickingMixColor {
+            pickingWhiteBalance = false
+            showToast("Click the color in the photo you want to change", systemImage: "eyedropper")
+            mixColorMonitor = beginPictureClicks { [weak self] in self?.pickMixColor(at: $0) }
+        } else {
+            endPictureClicks(&mixColorMonitor)
+        }
+    }
+
+    /// The eyedropper's click (`point` normalized in the picture, Core Image's y up): the panel's color sliders
+    /// become those of the color that's there.
+    func pickMixColor(at point: CGPoint) {
+        pickingMixColor = false
+        guard let url = currentURL, let d = decoded, d.url == url else { return }
+        let e = currentEdits
+        Task {
+            let picked = await ColorMix.band(in: d, edits: e, at: point)
+            guard currentURL == url else { return }
+            guard let found = picked.found else {
+                return showToast(picked == .gray ? "That's too gray to have a color of its own. Click something more colorful."
+                                                 : "There's nothing of the photo there. Click a color in it.", systemImage: "eyedropper")
+            }
+            mixBand = found.band
+            if let also = found.also {
+                showToast("\(found.band.plural), shading into \(also.plural.lowercased()): a change to either reaches it",
+                          systemImage: "eyedropper")
+            } else {
+                showToast("That's one of the \(found.band.plural.lowercased())", systemImage: "eyedropper")
+            }
+        }
+    }
+
+    // MARK: - White balance, picked
 
     /// The eyedropper's click (`point` normalized in the picture, Core Image's y up): Warmth and Tint set so what's
     /// there comes out neutral.
