@@ -627,39 +627,16 @@ final class IntelligenceModel {
         var edits = viewer.currentEdits
         edits.crop = nil
         withBusy("Finding the subject…") {
-            guard let proxy = await EditRenderer.shared.render(d, edits: edits, maxDimension: 1024, stage: .beforeCrop)?.image,
-                  let salient = await VisionServices.salientRegion(proxy),
-                  let crop = Self.cropRect(around: salient, imageSize: CGSize(width: proxy.width, height: proxy.height))
-            else {
-                viewer.showToast("This image is already well framed", systemImage: "crop")
+            guard let proxy = await EditRenderer.shared.render(d, edits: edits, maxDimension: 1024, stage: .beforeCrop)?.image else {
+                viewer.showToast(SmartCrop.nothingToFrameMessage, systemImage: "crop")
                 return
             }
-            viewer.updateEdits("Smart Crop", of: d.url) { $0.crop = crop }
+            switch SmartCrop.answer(await SmartCrop.see(proxy), size: CGSize(width: proxy.width, height: proxy.height)) {
+            case .crop(let crop): viewer.updateEdits("Smart Crop", of: d.url) { $0.crop = crop }
+            case .wellFramed: viewer.showToast(SmartCrop.wellFramedMessage, systemImage: "crop")
+            case .nothingToFrame: viewer.showToast(SmartCrop.nothingToFrameMessage, systemImage: "crop")
+            }
         }
-    }
-
-    /// Smallest crop (original aspect ratio, with breathing room) around a salient region.
-    /// Input is normalized lower-left; output is normalized top-left (EditState convention).
-    static func cropRect(around salient: CGRect, imageSize: CGSize) -> CGRect? {
-        let W = imageSize.width, H = imageSize.height
-        var box = CGRect(x: salient.minX * W, y: salient.minY * H, width: salient.width * W, height: salient.height * H)
-        box = box.insetBy(dx: -box.width * 0.18, dy: -box.height * 0.18)
-        let aspect = W / H
-        if box.width / box.height < aspect {
-            let w = box.height * aspect
-            box = CGRect(x: box.midX - w / 2, y: box.minY, width: w, height: box.height)
-        } else {
-            let h = box.width / aspect
-            box = CGRect(x: box.minX, y: box.midY - h / 2, width: box.width, height: h)
-        }
-        if box.width > W || box.height > H {
-            let s = min(W / box.width, H / box.height)
-            box = CGRect(x: box.midX - box.width * s / 2, y: box.midY - box.height * s / 2, width: box.width * s, height: box.height * s)
-        }
-        box.origin.x = min(max(box.minX, 0), W - box.width)
-        box.origin.y = min(max(box.minY, 0), H - box.height)
-        guard box.width * box.height < W * H * 0.85 else { return nil }
-        return CGRect(x: box.minX / W, y: 1 - box.maxY / H, width: box.width / W, height: box.height / H)
     }
 
     func fixPerspective() {

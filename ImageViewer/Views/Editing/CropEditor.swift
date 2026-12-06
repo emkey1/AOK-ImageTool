@@ -287,7 +287,7 @@ struct CropEditor: View {
                 .help("Flip horizontal. Option-click to flip vertical.")
                 Button("Smart Crop") { smartCrop() }
                     .disabled(busy || extending)
-                    .help("Frame the subject with Vision saliency")
+                    .help("Crop to what stands out in the picture, with room around it")
 
                 Divider().frame(height: 18)
                 Toggle(isOn: Binding(get: { extending }, set: { setExtending($0) })) {
@@ -575,12 +575,13 @@ struct CropEditor: View {
     private func smartCrop() {
         guard let base else { return }
         busy = true
+        // (In the shape chosen, if one is: Square, 16:9, the picture's own…)
+        let shape = aspect.ratio(imageSize: imageSize, portrait: portrait)
         Task {
-            if let salient = await VisionServices.salientRegion(base),
-               let rect = IntelligenceModel.cropRect(around: salient, imageSize: CGSize(width: base.width, height: base.height)) {
-                working.crop = rect
-            } else {
-                model.showToast("This image is already well framed", systemImage: "crop")
+            switch SmartCrop.answer(await SmartCrop.see(base), size: CGSize(width: base.width, height: base.height), aspect: shape) {
+            case .crop(let rect): working.crop = rect
+            case .wellFramed: model.showToast(SmartCrop.wellFramedMessage, systemImage: "crop")
+            case .nothingToFrame: model.showToast(SmartCrop.nothingToFrameMessage, systemImage: "crop")
             }
             busy = false
         }

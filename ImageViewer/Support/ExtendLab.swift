@@ -462,6 +462,30 @@ enum ExtendLab {
             }
             exit(0)
         }
+        // `-extendTest -smartcrop <image>… [aspect=<w>:<h>]`: what Smart Crop sees in each picture and answers, as the
+        // app does it (the picture decoded and rendered as it's shown, HDR included).
+        if let i = args.firstIndex(of: "-smartcrop"), i + 1 < args.count {
+            let aspect: CGFloat? = args.first { $0.hasPrefix("aspect=") }.flatMap { a in
+                let p = a.dropFirst(7).split(separator: ":").compactMap { Double($0) }
+                return p.count == 2 && p[1] > 0 ? CGFloat(p[0] / p[1]) : nil
+            }
+            func text(_ r: CGRect) -> String { String(format: "x %.3f–%.3f, y %.3f–%.3f (%.0f%% of the picture)", r.minX, r.maxX, r.minY, r.maxY, r.width * r.height * 100) }
+            for path in args.dropFirst(i + 1) where !path.hasPrefix("aspect=") {
+                let url = URL(fileURLWithPath: path)
+                guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true),
+                      let proxy = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 1024, stage: .beforeCrop)?.image else { print("\(url.lastPathComponent): couldn't open it"); continue }
+                let seen = await SmartCrop.see(proxy)
+                print("\(url.lastPathComponent) (\(proxy.width)×\(proxy.height)\(d.isHDR ? ", HDR" : ""))")
+                for r in seen.attention { print("   attention", text(r)) }
+                for r in seen.subjects { print("   subject  ", text(r)) }
+                switch SmartCrop.answer(seen, size: CGSize(width: proxy.width, height: proxy.height), aspect: aspect) {
+                case .crop(let r): print("   crop     ", text(r))
+                case .wellFramed: print("   well framed")
+                case .nothingToFrame: print("   nothing to frame")
+                }
+            }
+            exit(0)
+        }
         // `-extendTest -interpret "<instruction>"...`: how Change Objects reads each instruction.
         if let i = args.firstIndex(of: "-interpret"), i + 1 < args.count {
             for text in args.dropFirst(i + 1) {

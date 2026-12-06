@@ -358,19 +358,6 @@ nonisolated enum VisionServices {
         return (degrees, strength)
     }
 
-    /// Union of attention-salient regions (normalized, lower-left origin).
-    @concurrent
-    static func salientRegion(_ image: CGImage) async -> CGRect? {
-        guard let observation = try? await GenerateAttentionBasedSaliencyImageRequest().perform(on: image, orientation: nil) else { return nil }
-        let rects = observation.salientObjects.map { o -> CGRect in
-            let b = o.boundingBox
-            return CGRect(x: b.origin.x, y: b.origin.y, width: b.width, height: b.height)
-        }
-        guard var union = rects.first else { return nil }
-        for r in rects.dropFirst() { union = union.union(r) }
-        return union
-    }
-
     @concurrent
     static func documentQuad(_ image: CGImage) async -> Quad? {
         guard let o = try? await DetectDocumentSegmentationRequest().perform(on: image, orientation: nil) else { return nil }

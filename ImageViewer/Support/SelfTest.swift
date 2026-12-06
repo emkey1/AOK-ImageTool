@@ -644,6 +644,127 @@ enum SelfTest {
         }
     }
 
+    /// Smart Crop: the crop holds what Vision sees as worth keeping, with room round each subject, in the shape
+    /// asked for if one is; a picture is well framed only when less than a tenth would come off; and most of the
+    /// test photos get a crop. (`AOK_SELFTEST_ONLY=smartcrop` runs just these.)
+    private static func smartCropChecks(folder: URL) async {
+        func area(_ r: CGRect) -> CGFloat { r.width * r.height }
+        func shared(_ a: CGRect, _ b: CGRect) -> CGFloat {
+            let both = a.intersection(b), s = both.isNull ? 0 : area(both)
+            return s / (area(a) + area(b) - s)
+        }
+        func holds(_ outer: CGRect, _ inner: CGRect) -> Bool { outer.insetBy(dx: -0.002, dy: -0.002).contains(inner) }
+        let unit = CGRect(x: 0, y: 0, width: 1, height: 1)
+        // The rule until December 2026 (attention's box, 18% added all round, grown to the picture's shape,
+        // taken under 85% of the picture), to hold the new one against: whether it gave a crop.
+        func before(_ seen: SmartCrop.Seen, _ size: CGSize) -> Bool {
+            guard var box = seen.attention.first else { return false }
+            for r in seen.attention.dropFirst() { box = box.union(r) }
+            let W = size.width, H = size.height
+            box = CGRect(x: box.minX * W, y: box.minY * H, width: box.width * W, height: box.height * H)
+            box = box.insetBy(dx: -box.width * 0.18, dy: -box.height * 0.18)
+            if box.width / box.height < W / H { box.size.width = box.height * W / H } else { box.size.height = box.width * H / W }
+            if box.width > W || box.height > H {
+                let s = min(W / box.width, H / box.height)
+                box.size = CGSize(width: box.width * s, height: box.height * s)
+            }
+            return box.width * box.height < W * H * 0.85
+        }
+        // The photo it was reported on, as Vision saw it (its numbers, not the photo): a small bird low in the
+        // middle of a pen, attention over two thirds of the frame. "This image is already well framed", "the
+        // answer far too often"; its owner's own crop was x 0.071–0.881, y 0.074–0.929.
+        let size = CGSize(width: 1024, height: 768)
+        let bird = CGRect(x: 0.434, y: 0.527, width: 0.084, height: 0.250)
+        let pen = SmartCrop.Seen(attention: [CGRect(x: 0.041, y: 0.033, width: 0.863, height: 0.742)], subjects: [bird])
+        let byHand = CGRect(x: 0.071, y: 0.074, width: 0.810, height: 0.855)
+        if case .crop(let c) = SmartCrop.answer(pen, size: size) {
+            check(!before(pen, size) && shared(c, byHand) > 0.8 && c.maxY - bird.maxY > 0.08 && holds(unit, c),
+                  String(format: "a small bird in a pen gets a crop where the rule before said well framed: it shares %.0f%% with the one made by hand, with room under the bird (%.0f%% of the height)",
+                         shared(c, byHand) * 100, (c.maxY - bird.maxY) * 100))
+        } else {
+            check(false, "a small bird in a pen gets a crop (it was “already well framed”)")
+        }
+        // Well framed is for a picture its subject fills; nothing seen is said as that.
+        let filled = SmartCrop.Seen(attention: [CGRect(x: 0.2, y: 0.15, width: 0.6, height: 0.6)], subjects: [CGRect(x: 0.05, y: 0.04, width: 0.9, height: 0.93)])
+        check(SmartCrop.answer(filled, size: size) == .wellFramed && SmartCrop.answer(SmartCrop.Seen(), size: size) == .nothingToFrame,
+              "a picture its subject fills is well framed, and one with nothing seen in it has nothing to frame")
+        // A fox cut by the right edge: the crop keeps that edge and all of the fox, and takes the trees off the left.
+        let fox = CGRect(x: 0.55, y: 0.08, width: 0.45, height: 0.86)
+        if case .crop(let c) = SmartCrop.answer(SmartCrop.Seen(attention: [CGRect(x: 0.46, y: 0.09, width: 0.41, height: 0.78)], subjects: [fox]), size: CGSize(width: 1024, height: 1024)) {
+            check(holds(c, fox) && c.maxX > 0.999 && c.minX > 0.25 && c.minX < fox.minX - 0.05,
+                  String(format: "a subject at the picture's edge is kept whole, with room on its open side (the crop starts at %.2f, the fox at %.2f)", c.minX, fox.minX))
+        } else {
+            check(false, "a subject at the picture's edge gets a crop")
+        }
+        // A narrow box of attention and nothing else: the crop is grown to four tenths of the picture, in it.
+        var grown = true
+        for corner in [CGPoint(x: 0.45, y: 0.45), CGPoint(x: 0.0, y: 0.0), CGPoint(x: 0.9, y: 0.88)] {
+            let small = CGRect(x: corner.x, y: corner.y, width: 0.1, height: 0.12)
+            guard case .crop(let c) = SmartCrop.answer(SmartCrop.Seen(attention: [small]), size: size), holds(unit, c), holds(c, small), abs(area(c) - SmartCrop.leastKept) < 0.01 else { grown = false; continue }
+        }
+        check(grown, "a crop keeps four tenths of the picture at least, wherever the little that was seen is")
+        // In a shape asked for: that shape, in the picture, round what's kept where it fits.
+        var shaped = true, shapes = ""
+        for aspect in [1.0, 16.0 / 9, 4.0 / 3, 0.75] as [CGFloat] {
+            guard case .crop(let c) = SmartCrop.answer(pen, size: size, aspect: aspect) else { shapes += String(format: " %.2f: none", aspect); continue }
+            let made = c.width * size.width / (c.height * size.height)
+            if abs(made / aspect - 1) > 0.01 || !holds(unit, c) || !c.contains(CGPoint(x: bird.midX, y: bird.midY)) { shaped = false }
+            shapes += String(format: " %.2f: %.2f", aspect, made)
+        }
+        check(shaped && shapes.contains("1.00: 1.00"), "with a shape chosen the crop has that shape, inside the picture, the subject in it (asked: made\(shapes))")
+        // Whatever is seen: the crop lies in the picture, is a crop only under nine tenths of it, and with no
+        // shape asked for cuts nothing that was seen and keeps four tenths of the picture (2000 made at random).
+        var state: UInt64 = 20261206
+        func next() -> CGFloat {
+            state = state &* 6364136223846793005 &+ 1442695040888963407
+            return CGFloat(state >> 40) / CGFloat(1 << 24)
+        }
+        func box() -> CGRect {
+            let w = 0.02 + 0.9 * next() * next(), h = 0.02 + 0.9 * next() * next()
+            return CGRect(x: (1 - w) * next(), y: (1 - h) * next(), width: w, height: h)
+        }
+        var wrong = 0, crops = 0
+        for k in 0..<2000 {
+            var seen = SmartCrop.Seen()
+            if k % 7 != 0 { seen.attention = [box()] }
+            for _ in 0..<(k % 4) { seen.subjects.append(box()) }
+            let s = CGSize(width: 300 + 1500 * next(), height: 300 + 1500 * next())
+            let aspect: CGFloat? = k % 3 == 0 ? 0.5 + 2 * next() : nil
+            switch SmartCrop.answer(seen, size: s, aspect: aspect) {
+            case .crop(let c):
+                crops += 1
+                if !holds(unit, c) || area(c) >= SmartCrop.wellFramedFrom + 0.001 { wrong += 1 }
+                if aspect == nil, !(seen.attention + seen.subjects).allSatisfy({ holds(c, $0) }) || area(c) < SmartCrop.leastKept - 0.001 { wrong += 1 }
+                if let aspect, abs(c.width * s.width / (c.height * s.height) / aspect - 1) > 0.01 { wrong += 1 }
+            case .wellFramed: break
+            case .nothingToFrame: if !(seen.attention + seen.subjects).isEmpty { wrong += 1 }
+            }
+        }
+        check(wrong == 0 && crops > 500, "2000 made at random: every crop lies in the picture, in the shape asked for, and without one cuts nothing that was seen and keeps four tenths of the picture (\(wrong) wrong, \(crops) crops)")
+        // The test photos, through Vision as the app does it: most get a crop (the rule before gave one or two),
+        // each crop holds the subjects found, and the fox's takes the trees off its left.
+        let names = ["Alpine Peaks", "Autumn Path", "Desert Canyon", "Fruit Bowl", "Harbor Village", "Hummingbird", "Lighthouse", "Morning Coffee", "Mountain Lake",
+                     "Rainy Street", "Red Fox", "Sailboat", "Sleeping Cat", "Sunflowers", "Tulip Field", "Waterfall"]
+        var now = 0, was = 0, looked = 0, cut = 0, foxCrop: CGRect?, list = ""
+        for name in names {
+            guard let d = try? ImageDecoder.decode(url: folder.appendingPathComponent(name + ".heic"), page: 0, allowHDR: false),
+                  let proxy = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 1024, stage: .beforeCrop)?.image else { continue }
+            looked += 1
+            let seen = await SmartCrop.see(proxy), s = CGSize(width: proxy.width, height: proxy.height)
+            if before(seen, s) { was += 1 }
+            guard case .crop(let c) = SmartCrop.answer(seen, size: s) else { list += " \(name): well framed;"; continue }
+            now += 1
+            list += String(format: " %@: %.0f%%;", name, area(c) * 100)
+            if !seen.subjects.allSatisfy({ holds(c, $0) }) { cut += 1 }
+            if name == "Red Fox" { foxCrop = c }
+        }
+        print("  •\(list)")
+        check(looked == names.count && now * 2 >= looked && cut == 0,
+              "of \(looked) test photos \(now) get a crop (the rule before: \(was)), none cutting a subject Vision found (\(cut) do)")
+        check(foxCrop.map { $0.minX > 0.2 && $0.maxX > 0.97 } ?? false,
+              "the fox's crop takes the trees off its left and keeps the fox to the picture's edge" + (foxCrop.map { String(format: " (x %.2f–%.2f)", $0.minX, $0.maxX) } ?? " (no crop)"))
+    }
+
     /// Objects adjusted on their own: the selection changes only what it covers, fading at its soft edge, and
     /// follows the picture through turns, flips, straightening, a document fix and a crop; it's kept as it was
     /// selected; it's this picture's own (not copied by Copy Edits, kept by Paste, cleared by Reset Adjustments,
@@ -4624,8 +4745,11 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
-        if ["clone", "wb", "colors", "newimage", "tags", "combine", "stitch", "local", "presets", "fullscreen"].contains(ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"]) {
-            if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "colors" {
+        if ["clone", "wb", "colors", "newimage", "tags", "combine", "stitch", "local", "presets", "fullscreen", "smartcrop"].contains(ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"]) {
+            if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "smartcrop" {
+                print("\n[Smart Crop]")
+                await smartCropChecks(folder: folder)
+            } else if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "colors" {
                 print("\n[Colors changed on their own]")
                 await colorMixChecks(out: out)
             } else if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "stitch" {
@@ -5857,10 +5981,8 @@ enum SelfTest {
             let groups = VisionServices.clusterDuplicates(prints, threshold: 0.3)
             check(groups.contains { Set($0.map(\.lastPathComponent)) == ["Sailboat.heic", "Sailboat-dup.jpg"] }, "duplicate detection groups the sailboat copies only")
         }
-        if let bird = decodedByName["Hummingbird.heic"], let salient = await VisionServices.salientRegion(bird.cgImage) {
-            let crop = IntelligenceModel.cropRect(around: salient, imageSize: bird.pixelSize)
-            print("  • hummingbird salient \(salient), smart crop \(crop.map { "\($0)" } ?? "none (well framed)")")
-        }
+        print("\n[Smart Crop]")
+        await smartCropChecks(folder: folder)
         // Straightening: a sea horizon turned by known angles should be measured back, and a picture with
         // no straight lines (lightning) should get no answer rather than a wrong one.
         await straightenChecks(decodedByName: decodedByName)

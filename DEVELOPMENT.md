@@ -53,7 +53,8 @@ ImageViewer/
                  Stitch.swift (how the pictures lie on each other, leveling, the view), StitchFill.swift (crop, fills),
                  StitchDetail.c (the pictures' fine texture for what's filled in)
   Canvas/        AppKit zoom/pan canvas (CALayer-backed, HDR), Live Text overlay
-  Intelligence/  Vision services, Foundation Models describer/chat, folder index & search
+  Intelligence/  Vision services, Foundation Models describer/chat, folder index & search; SmartCrop.swift (what
+                 Smart Crop keeps of a picture, and the crop)
   Views/         SwiftUI: window, toolbar, browser (grid/filmstrip/sidebar), inspector, tools, sheets
   Support/       Preferences, model downloads, updater, migration, Photos (PhotosLibrary: Open from Photos via
                  PhotoKit, Live Photos; PhotosRoundTrip: Edit With), debug self-test and screenshot scenes
@@ -560,6 +561,40 @@ picture still close an open tool the same way (not changed).
 
 `-extendTest -change <image> <out.png> <x> <y> "<instruction>"` runs it headlessly
 (`MASK_OUT` saves the selection), and `-extendTest -interpret "<instruction>"…` shows how instructions are read.
+
+**Smart Crop** (`Intelligence/SmartCrop.swift`; the Intelligence panel's and menu's button, and the Crop tool's)
+keeps where the eye goes (Vision's attention boxes) and each subject whole with room around it (the foreground's
+instances; with none, what Vision is at least half sure is an object), and crops to that: `SmartCrop.see` reads a
+picture, `SmartCrop.answer` is the geometry, with no Vision in it. Room round a subject is half its longer side,
+between 6% and 15% of the picture's shorter side. Each side comes in on its own, so the shape changes; the Crop
+tool passes its aspect when one is chosen and gets the smallest crop of that shape round what's kept. A crop keeps
+four tenths of the picture at least (a smaller box is grown about its middle in its own shape, and where one side
+meets the picture's first, a long thin box, the other makes up the rest; with a shape asked for, as much of that
+as the shape allows), and under nine tenths, or the picture is "already well framed"; with nothing seen it's
+"Nothing stands out to frame".
+- *Why it was rewritten* (December 2026): "“This image is well framed” is the answer far too often." It was: for 24
+  of 26 photos tried (the user's six from a zoo, 18 of the 20 test photos). The rule was attention's box plus 18%
+  on every side, grown to the picture's own shape, taken under 85% of the picture; Vision's box is where attention
+  is a twentieth of its peak or more, which nearly always has a side of two thirds of the picture, and with the
+  padding and the shape that's all of it.
+- *What it's fitted to, and isn't.* One crop made by hand: a small bird low in a pen, cropped by its owner to
+  x 0.071–0.881, y 0.074–0.929. The rule gives x 0.04–0.90, y 0.03–0.90: the two share 87% of what they cover
+  (attention's box unpadded is within 2 to 4% of the hand crop on three sides; the fourth is the room under the
+  bird, which Vision's box cuts off at the legs). Everything else is judgment looked at on the other 25: 20 of the
+  26 get a crop, none cutting a subject Vision found; six are well framed, five of them filled by their subject
+  (two cranes, a rock face, two bowls of fruit, a field of tulips, a circle) and one (a small monkey on a branch
+  across the whole frame, which Vision takes for the subject) where a person would have cropped. Scenery with no
+  subject is cropped to attention's box alone, which can cut a foreground (a harbor's near boats, the start of a
+  path): a matter of taste, not held by any check.
+- *The lab*: `scripts/smart-crop-lab.swift` (its top says how to build it) runs the rule over pictures and writes each
+  with what was seen and the crop drawn on it, and the picture cropped beside it; `ref=` compares with a crop made
+  by hand. `-extendTest -smartcrop <picture>…` prints what the app itself sees and answers (its crops' sides within
+  2% of the picture of the lab's on the 22 compared: the six from the zoo decoded as HDR, and the 16 test photos).
+  `AOK_SELFTEST_ONLY=smartcrop` runs the checks: the bird's numbers against the hand crop and against the rule
+  before (kept in the check, to count what it gave), made cases with known answers, 2000 at random (in the
+  picture, in the shape asked for, and with none cutting nothing seen and keeping four tenths: that last failed
+  172 of them until long thin boxes were grown on their short side), and the 16 test photos through Vision (13
+  get a crop; before, 2).
 
 **Remove Shadows** is the editor's `.shadow` mode, `ObjectRemover.liftShadow` and the C engine in `Shadow.c`. Each lift
 is a patch like a removal's, so it steps, saves and stacks as they do, and Strength is the patch's opacity. The engine
