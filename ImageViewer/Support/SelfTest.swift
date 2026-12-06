@@ -1200,6 +1200,13 @@ enum SelfTest {
             var e = EditState()
             change(&e)
             guard let mix = e.colorMix else { return colors.map { Array($0.prefix(3)) + [$0.count > 3 ? $0[3] : 1] } }
+            return passed(colors) { mix.applied(to: $0, gamut: gamut ?? sRGB, headroom: headroom) }
+        }
+        /// The same colors as the kernel takes them before it changes anything (what the eyedropper reads).
+        func held(_ colors: [[Double]], gamut: CGColorSpace? = nil) -> [[Double]] {
+            passed(colors) { ColorMix.taken($0, gamut: gamut ?? sRGB) }
+        }
+        func passed(_ colors: [[Double]], _ pass: (CIImage) -> CIImage) -> [[Double]] {
             let w = min(colors.count, 2048), h = (colors.count + w - 1) / w
             var px = [Float](repeating: 0, count: w * h * 4)
             for (i, c) in colors.enumerated() {
@@ -1210,7 +1217,7 @@ enum SelfTest {
             let image = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h),
                                 format: .RGBAf, colorSpace: linear)
             var out = [Float](repeating: 0, count: w * h * 4)
-            EditRenderer.shared.context.render(mix.applied(to: image, gamut: gamut ?? sRGB, headroom: headroom), toBitmap: &out, rowBytes: w * 16,
+            EditRenderer.shared.context.render(pass(image), toBitmap: &out, rowBytes: w * 16,
                                                bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBAf, colorSpace: linear)
             return (0..<colors.count).map { i in
                 let a = Double(out[i * 4 + 3])
@@ -1520,8 +1527,11 @@ enum SelfTest {
                          0.0883024619 * c[0] + 0.2817188376 * c[1] + 0.6299787005 * c[2]]
                 return v.min()! / v.max()!
             }
-            // With a far color's slider (theirs untouched), with every Saturation down, and with everything set.
-            let nearest = through(unreal, gamut: romm) { $0[mix: .yellow, .saturation] = 1 }
+            // As the kernel takes them; with a far color's slider (theirs untouched: back as they came, numbers
+            // and all); with every Saturation down; and with everything set.
+            let nearest = held(unreal, gamut: romm)
+            let untouched = through(unreal, gamut: romm) { $0[mix: .yellow, .saturation] = 1 }
+            let asCame = zip(untouched, unreal).map { now, was in zip(now, was).map { abs($0 - $1) }.max()! }.max()! < 1e-5
             let grayed = through(unreal, gamut: romm) { e in for b in bands { e[mix: b, .saturation] = -1 } }
             let pushed = through(unreal, gamut: romm) { e in
                 for b in bands { e[mix: b, .saturation] = 1; e[mix: b, .brightness] = 1; e[mix: b, .hue] = b.rawValue % 2 == 0 ? 1 : -1 }
@@ -1531,53 +1541,152 @@ enum SelfTest {
             let grays = grayed.allSatisfy { lch($0).C < 0.004 }
             let sound = pushed.allSatisfy { $0.allSatisfy(\.isFinite) && realness($0) > -0.001 && inRomm($0).min()! > -0.003 && inRomm($0).max()! < 1.003 }
             let back = inRomm(fromRomm([255, 128, 0]))
-            check(abs(back[0] - 1) < 1e-6 && abs(back[2]) < 1e-6 && widestRomm < 0.012 && top < 1.003 && bottom > -0.003 && taken && grays && sound,
-                  String(format: "in a ProPhoto picture, full yellows one 8-bit step from each other end at most %.4f apart under Brightness, inside its colors (%.4f…%.4f); a number that is no color is taken as the nearest there is (%.3f of its range away, least LMS %.3f of the greatest), goes gray with the rest (%.4f), and stays a color in the picture whatever is set",
+            check(abs(back[0] - 1) < 1e-6 && abs(back[2]) < 1e-6 && widestRomm < 0.012 && top < 1.003 && bottom > -0.003 && taken && asCame && grays && sound,
+                  String(format: "in a ProPhoto picture, full yellows one 8-bit step from each other end at most %.4f apart under Brightness, inside its colors (%.4f…%.4f); a number that is no color is taken as the nearest there is (%.3f of its range away, least LMS %.3f of the greatest), comes back as it was under another color's slider, goes gray with the rest (%.4f), and is a color in the picture once everything is set",
                          widestRomm, bottom, top, moved, nearest.map(realness).min()!, grayed.map { lch($0).C }.max()!))
         } else {
             check(false, "make a ProPhoto color space")
         }
 
-        // Behind the stages that feed it. Contrast and Saturation come first in the app, in linear light with
-        // nothing clamped, and leave dark and strong colors with a part below zero: numbers the picture can't
-        // hold, often no color at all. The sliders work on the color the picture can hold. (A kernel that took
-        // the numbers as they came left such a color untouched: with Contrast up, a dark red stayed red under
-        // every Saturation at -100, and of two neighbors one was changed and the other not. Every check above
-        // gives the kernel colors from inside the gamut, and none of them saw it.)
+        // Behind the stages that feed it, and before the ones it feeds. Warmth and Tint come first in the app
+        // and, pushed far, leave strong colors with a part below zero: numbers the picture can't hold. The
+        // sliders work on the color the picture can hold. Contrast and Saturation come after the colors (they
+        // came before, and left many more such numbers, often no color at all: a kernel that took the numbers
+        // as they came left such a color untouched, so with Contrast up a dark red stayed red under every
+        // Saturation at -100, and of two neighbors one was changed and the other not. Every check above gives
+        // the kernel colors from inside the gamut, and none of them saw it.)
         let fedColors: [[Int]] = [[70, 10, 55], [71, 10, 55], [200, 30, 30], [20, 30, 60], [0, 50, 255], [30, 90, 20], [230, 200, 40], [128, 128, 128]]
         if let image = stripes(fedColors, in: sRGB) {
             let fed = picture("fed.png", image)
+            let before: [(inout EditState) -> Void] = [
+                { $0.temperature = 1 }, { $0.temperature = -1 }, { $0.temperature = 1; $0.tint = 1 }, { $0.temperature = -1; $0.tint = -1 },
+                { $0.temperature = 1; $0.tint = -1; $0.contrast = 0.5 }, { $0.temperature = -1; $0.tint = 1; $0.saturation = 1 },
+                { $0.contrast = 0.1 }, { $0.contrast = 0.25 }, { $0.contrast = 0.5 }, { $0.contrast = 1 }, { $0.saturation = 1 },
+                { $0.contrast = 0.5; $0.saturation = 1 }, { $0.contrast = -0.5; $0.saturation = 1 }, { $0.exposure = 1; $0.shadows = -1; $0.vibrance = 1 },
+            ]
             var leastGray = 0, cases = 0
-            for (contrast, saturation) in [(0.1, 0.0), (0.25, 0.0), (0.5, 0.0), (1.0, 0.0), (0.0, 1.0), (0.5, 1.0), (-0.5, 1.0)] {
+            for other in before {
                 let out = bytes(render(fed) { e in
-                    e.contrast = contrast
-                    e.saturation = saturation
+                    other(&e)
                     for b in bands { e[mix: b, .saturation] = -1 }
                 }, fedColors.count)
                 cases += out.count
                 for c in out { leastGray = max(leastGray, Int(c.prefix(3).max()!) - Int(c.prefix(3).min()!)) }
             }
-            // Two neighbors, one 8-bit step apart, that Contrast +10 leaves either side of no luminance at all.
+            // Two neighbors, one 8-bit step apart: they stay neighbors, with Warmth and Tint before the colors
+            // and with Contrast after them.
             var widestFed = 0, changed = false
-            let plainFed = bytes(render(fed) { $0.contrast = 0.1 }, fedColors.count)
-            for change: (inout EditState) -> Void in [{ e in for b in bands { e[mix: b, .saturation] = 1 } }, { e in for b in bands { e[mix: b, .brightness] = 1 } },
-                                                      { e in for b in bands { e[mix: b, .saturation] = 1; e[mix: b, .brightness] = 1 } },
-                                                      { e in for b in bands { e[mix: b, .hue] = 1 } }, { e in for b in bands { e[mix: b, .saturation] = -0.5 } }] {
-                let out = bytes(render(fed) { e in e.contrast = 0.1; change(&e) }, fedColors.count)
-                guard out.count == fedColors.count, plainFed.count == fedColors.count else { widestFed = 255; break }
-                for k in 0..<3 { widestFed = max(widestFed, abs(Int(out[0][k]) - Int(out[1][k]))) }
-                if out[0] != plainFed[0] { changed = true }
+            for other: (inout EditState) -> Void in [{ $0.contrast = 0.1 }, { $0.temperature = -1; $0.tint = -1 }, { $0.temperature = 1; $0.tint = 1; $0.contrast = 0.3 }] {
+                let plainFed = bytes(render(fed, other), fedColors.count)
+                guard plainFed.count == fedColors.count else { widestFed = 255; break }
+                let plainGap = (0..<3).map { abs(Int(plainFed[0][$0]) - Int(plainFed[1][$0])) }.max()!
+                for change: (inout EditState) -> Void in [{ e in for b in bands { e[mix: b, .saturation] = 1 } }, { e in for b in bands { e[mix: b, .brightness] = 1 } },
+                                                          { e in for b in bands { e[mix: b, .saturation] = 1; e[mix: b, .brightness] = 1 } },
+                                                          { e in for b in bands { e[mix: b, .hue] = 1 } }, { e in for b in bands { e[mix: b, .saturation] = -0.5 } },
+                                                          { e in for b in bands { e[mix: b, .saturation] = -0.05 } }, { e in for b in bands { e[mix: b, .brightness] = 0.05 } }] {
+                    let out = bytes(render(fed) { e in other(&e); change(&e) }, fedColors.count)
+                    guard out.count == fedColors.count else { widestFed = 255; break }
+                    for k in 0..<3 { widestFed = max(widestFed, abs(Int(out[0][k]) - Int(out[1][k])) - plainGap) }
+                    if out[0] != plainFed[0] { changed = true }
+                }
             }
-            // And the eyedropper there: the color that's shown, not the numbers.
+            // And the eyedropper there: the color the sliders go by. Contrast and Saturation, which come after,
+            // don't change which that is: a red is still one of the reds with Saturation all the way down.
             var raised = EditState()
             raised.contrast = 0.1
             let shown = await ColorMix.band(in: fed, edits: raised, at: CGPoint(x: 0.5 / Double(fedColors.count), y: 0.5)).found
             raised.contrast = 1
             let onRed = await ColorMix.band(in: fed, edits: raised, at: CGPoint(x: 2.5 / Double(fedColors.count), y: 0.5)).found
-            check(cases == 7 * fedColors.count && leastGray <= 1 && widestFed <= 3 && changed && shown != nil && onRed?.band == ColorMix.Band.red,
-                  "after Contrast and Saturation, which leave numbers the picture can't hold: every Saturation at -100 still leaves only grays (parts at most \(leastGray) apart, \(cases) colors); two dark neighbors stay neighbors (at most \(widestFed) apart in a part); and the eyedropper finds the color that shows (\(shown?.band.title ?? "none"), \(onRed?.band.title ?? "none"))")
+            raised.saturation = -1
+            let onGrayedRed = await ColorMix.band(in: fed, edits: raised, at: CGPoint(x: 2.5 / Double(fedColors.count), y: 0.5)).found
+            var cooled = EditState()
+            cooled.temperature = -1
+            cooled.tint = 1
+            let onCooled = await ColorMix.band(in: fed, edits: cooled, at: CGPoint(x: 7.5 / Double(fedColors.count), y: 0.5)).found
+            // With the picture's own Saturation all the way down, a color's Brightness decides the gray it
+            // leaves (a colored filter on the lens, for black and white), and the other colors' grays stay.
+            var tone = (darker: 255, others: 0, gray: 0)
+            for gray: (inout EditState) -> Void in [{ $0.saturation = -1 }, { $0.filter = .mono }] {
+                let grayed = bytes(render(fed, gray), fedColors.count)
+                let blueDown = bytes(render(fed) { gray(&$0); $0[mix: .blue, .brightness] = -1 }, fedColors.count)
+                guard grayed.count == fedColors.count, blueDown.count == fedColors.count else { tone.darker = 0; break }
+                tone.darker = min(tone.darker, Int(grayed[4][1]) - Int(blueDown[4][1]))
+                tone.gray = max(tone.gray, Int(blueDown[4].prefix(3).max()!) - Int(blueDown[4].prefix(3).min()!))
+                tone.others = max(tone.others, [2, 5, 6, 7].map { i in (0..<3).map { abs(Int(grayed[i][$0]) - Int(blueDown[i][$0])) }.max()! }.max()!)
+            }
+            check(tone.darker >= 15 && tone.gray <= 1 && tone.others <= 1,
+                  "with the picture's Saturation at -100, and with the Mono filter, Blue's Brightness all the way down makes the gray a blue leaves darker (by \(tone.darker) of 255 at least, still gray to within \(tone.gray)) and leaves the red's, the green's, the yellow's and the gray's as they were (within \(tone.others))")
+            check(cases == before.count * fedColors.count && leastGray <= 1 && widestFed <= 3 && changed && shown != nil && onRed?.band == ColorMix.Band.red
+                  && onGrayedRed?.band == ColorMix.Band.red && onCooled != nil,
+                  "with Warmth and Tint before the colors (which leave numbers the picture can't hold) and Contrast and Saturation after: every Saturation at -100 leaves only grays (parts at most \(leastGray) apart, \(cases) colors); two dark neighbors stay neighbors (at most \(widestFed) further apart in a part); and the eyedropper finds the color the sliders go by (\(shown?.band.title ?? "none"), \(onRed?.band.title ?? "none"); a red under Saturation -100: \(onGrayedRed?.band.title ?? "none"); a gray made cool: \(onCooled?.band.title ?? "none"))")
         } else {
             check(false, "make a picture of dark and strong colors")
+        }
+
+        // The rest of the picture, with the rest of the panel on. A color's slider changes that color: every
+        // other pixel comes out as it did without it, whatever else is set, before the row or after it. (When
+        // the colors were changed after Contrast and Saturation, the kernel's first step, on every pixel once
+        // any slider was off zero, put what those two had left below zero at zero, and what follows, Sharpness,
+        // Noise Reduction, a filter, worked from different numbers: moving the greens' slider in a picture with
+        // no green in it changed its reds, blues and blacks. No check rendered a color's slider together with
+        // anything after it.)
+        let restColors: [[Int]] = [[200, 30, 30], [20, 30, 60], [0, 50, 255], [70, 10, 55], [150, 20, 20], [128, 128, 128], [40, 40, 40],
+                                   [12, 12, 12], [245, 245, 245], [90, 20, 120]]
+        if let image = stripes(restColors, in: sRGB) {
+            let rest = picture("rest.png", image)
+            /// Every byte of an 8-bit render.
+            func all(_ image: CGImage?) -> [UInt8] {
+                guard let image, image.bitsPerComponent == 8, let data = image.dataProvider?.data, let p = CFDataGetBytePtr(data) else { return [] }
+                return Array(UnsafeBufferPointer(start: p, count: image.bytesPerRow * image.height))
+            }
+            let others: [(String, (inout EditState) -> Void)] = [
+                ("Contrast, Sharpness", { $0.contrast = 0.3; $0.sharpness = 0.5 }),
+                ("Contrast, Noise Reduction", { $0.contrast = 0.3; $0.noiseReduction = 0.5 }),
+                ("Contrast, Sepia", { $0.contrast = 0.3; $0.filter = .sepia }),
+                ("Contrast +100, Sepia", { $0.contrast = 1; $0.filter = .sepia }),
+                ("Contrast -100, Cool", { $0.contrast = -1; $0.filter = .cool }),
+                ("Saturation, Mono at half", { $0.saturation = 0.5; $0.filter = .mono; $0.filterIntensity = 0.5 }),
+                ("Saturation +100, Warm", { $0.saturation = 1; $0.filter = .warm }),
+                ("Contrast, Saturation, Vibrance, Sharpness, Vivid", { $0.contrast = 0.3; $0.saturation = 0.3; $0.vibrance = 0.5; $0.sharpness = 0.5; $0.filter = .vivid }),
+                ("Warmth +100, Contrast, Sharpness", { $0.temperature = 1; $0.contrast = 0.3; $0.sharpness = 0.5 }),
+                ("Warmth -100, Tint +100, Sepia", { $0.temperature = -1; $0.tint = 1; $0.filter = .sepia }),
+                ("Warmth +100, Tint +100, Saturation, Noise Reduction", { $0.temperature = 1; $0.tint = 1; $0.saturation = 0.5; $0.noiseReduction = 0.5 }),
+                ("Exposure, Shadows, Highlights, Dramatic", { $0.exposure = 1; $0.shadows = 0.5; $0.highlights = -0.5; $0.filter = .dramatic }),
+                ("Exposure -1, Brightness, Shadows -100, Sharpness", { $0.exposure = -1; $0.brightness = 0.5; $0.shadows = -1; $0.sharpness = 1 }),
+                ("Vibrance +100, Vignette, Chrome at half", { $0.vibrance = 1; $0.vignette = 0.5; $0.filter = .chrome; $0.filterIntensity = 0.5 }),
+            ]
+            // A color the picture has none of: nothing at all changes. (Reds, blues, purples and grays are two
+            // or more colors from green, and stay so under these white balances: Tint toward green would make
+            // the grays green, and the greens' sliders theirs.)
+            var worstAbsent = 0, compared = 0, changedBy: [String] = []
+            for (name, other) in others {
+                let without = all(render(rest, other))
+                let with = all(render(rest) { e in other(&e); e[mix: .green, .saturation] = 1; e[mix: .green, .brightness] = -1; e[mix: .green, .hue] = 1 })
+                guard !without.isEmpty, without.count == with.count else { worstAbsent = 255; changedBy.append(name); break }
+                compared += without.count / 4
+                let d = zip(without, with).reduce(0) { max($0, abs(Int($1.0) - Int($1.1))) }
+                worstAbsent = max(worstAbsent, d)
+                if d > 1 { changedBy.append("\(name): \(d)") }
+            }
+            // A color it has, changed: the stripes of the other colors, away from their edges (Sharpness and
+            // Noise Reduction mix a stripe's edge with its neighbor, which may be a red), are as they were.
+            // (Not under Warmth or Tint, which make reds of the grays: the colors are judged after those.)
+            var worstOther = 0, redsChanged = 0, settings = 0
+            for (name, other) in others where !name.contains("Warmth") {
+                settings += 1
+                let without = bytes(render(rest, other), restColors.count)
+                let with = bytes(render(rest) { e in other(&e); e[mix: .red, .saturation] = -0.5; e[mix: .red, .brightness] = 0.5 }, restColors.count)
+                guard without.count == restColors.count, with.count == restColors.count else { worstOther = 255; changedBy.append(name); break }
+                var d = 0
+                for k in [1, 2, 5, 6, 7, 8, 9] { for c in 0..<3 { d = max(d, abs(Int(without[k][c]) - Int(with[k][c]))) } }
+                worstOther = max(worstOther, d)
+                if d > 1 { changedBy.append("the reds' with \(name): \(d)") }
+                if without[0] != with[0] { redsChanged += 1 }
+            }
+            check(worstAbsent <= 1 && worstOther <= 1 && compared > 14 * 20_000 && redsChanged == settings && settings >= 10,
+                  "a color's slider leaves the rest of the picture as it was, with the rest of the panel on (\(others.count) settings: Contrast, Saturation, Warmth, Sharpness, Noise Reduction, filters): the greens' sliders in a picture with no green change nothing (at most \(worstAbsent) of 255, \(compared) pixels), and the reds' leave the other colors (at most \(worstOther))\(changedBy.isEmpty ? "" : "; changed: " + changedBy.joined(separator: "; "))")
+        } else {
+            check(false, "make a picture of colors with no green")
         }
 
         // Black, and nothing at all (a see-through pixel has no color to go by): as they were, whatever the settings.
@@ -1652,10 +1761,10 @@ enum SelfTest {
             check(!parts.contains(false),
                   String(format: "in an HDR picture, colors brighter than white stay that bright: a blue at %.2f is %.2f made richer, %.2f made lighter (the picture's ceiling %.2f; one at 1.90 is %.3f under a ceiling of 2, %.3f under one of 4); a red taken out is a gray as light (%.2f)%@",
                          top(was[0]), top(bluer[0]), top(lifted[0]), ceiling, top(capped[0]), top(capped[2]), luminance(noRed[1]), parts.contains(false) ? " \(parts)" : ""))
-            // And behind Contrast and Saturation there too: dark, strong colors that those leave with parts
-            // below zero even in this picture's wide primaries (numbers that are no color), and a bright gray.
-            // (What they leave can't be read off a render, which holds nothing below zero; that these are such
-            // colors is seen from the kernel before, which left 0.27 of chroma here.)
+            // And with Contrast and Saturation there too: dark, strong colors, and a bright gray. (Those two came
+            // before the colors once, and left these with parts below zero even in this picture's wide
+            // primaries, numbers that are no color: the kernel of that time left 0.27 of chroma here. They come
+            // after now, and what was made gray stays gray under them.)
             let deep = [[0.25, 0.02, 0.02], [0.02, 0.03, 0.3], [0.1, 0.5, 0.1], [3.0, 3.0, 3.0]]
             if let image = columns(deep),
                let deepHDR = ImageDecoder.ciContext.createCGImage(CIImage(cgImage: image), from: CGRect(x: 0, y: 0, width: deep.count, height: 8), format: .RGBAh, colorSpace: pq) {
@@ -1668,13 +1777,89 @@ enum SelfTest {
                 }, 4)
                 let chroma = drained.map { lch(Array($0.prefix(3))).C }.max()!, colorful = fedHDR.prefix(3).map { lch(Array($0.prefix(3))).C }.min()!
                 check(chroma < 0.01 && colorful > 0.1 && luminance(drained[3]) > 2.5 && abs(luminance(drained[3]) - luminance(fedHDR[3])) < 0.05,
-                      String(format: "in an HDR picture after Contrast and Saturation, every Saturation at -100 leaves only grays of dark strong colors (chroma %.2f and up before, %.4f at most after), a bright gray as bright as it was (%.2f)",
+                      String(format: "in an HDR picture with Contrast and Saturation up, every Saturation at -100 leaves only grays of dark strong colors (chroma %.2f and up before, %.4f at most after), a bright gray as bright as it was (%.2f)",
                              colorful, chroma, luminance(drained[3])))
             } else {
                 check(false, "make an HDR picture of dark colors")
             }
         } else {
             check(false, "make an HDR picture")
+        }
+
+        // Where a gamut ends, found two ways: by the space's linear twin, and (for a space that has none) by
+        // where its primaries and white are. The same rows for every space that has both.
+        var rowsApart = 0.0, both = 0
+        for id in [CGColorSpace.sRGB, CGColorSpace.displayP3, CGColorSpace.adobeRGB1998, CGColorSpace.itur_2020, CGColorSpace.rommrgb,
+                   CGColorSpace.displayP3_PQ, CGColorSpace.displayP3_HLG, CGColorSpace.itur_2100_PQ, CGColorSpace.itur_2100_HLG] {
+            guard let space = CGColorSpace(name: id), let twin = ColorMix.rows(byLinearized: space), let own = ColorMix.rows(byPrimariesOf: space) else { continue }
+            both += 1
+            for (a, b) in zip(twin, own) { rowsApart = max(rowsApart, abs(a.x - b.x), abs(a.y - b.y), abs(a.z - b.z)) }
+        }
+        check(both == 9 && rowsApart < 0.0005, String(format: "where a gamut ends is found the same from a color space's primaries as from its linear twin (%d spaces, at most %.5f apart)", both, rowsApart))
+
+        // An HDR photo as a phone makes it: a standard picture with a gain map. Decoded as HDR it's in a color
+        // space with no name, that photo's own, which macOS can't make linear; the gamut's rows fell back to
+        // sRGB's for it, so any color's slider cut such a photo's colors to sRGB and a boost stopped at sRGB's
+        // edge. (The HDR picture above is in a named space, which has a linear twin: no check had a photo of
+        // this kind, the kind people take.)
+        if let p3 = CGColorSpace(name: CGColorSpace.displayP3), let wide = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) {
+            let own = ColorMix.rows(into: p3)
+            func inP3(_ c: [Double]) -> [Double] { own.map { Double($0.x) * c[0] + Double($0.y) * c[1] + Double($0.z) * c[2] } }
+            var kinds: [String] = [], made = 0, rowsOff = 0.0, lowest = 0.0, beyond = -10.0, richer = 10.0, asWas = 0.0
+            // (Which kind of space a photo decodes to goes by what's in it; ramps like these, up to these many
+            // times white, give the kind with no name and no linear twin on macOS 27, and 3 the named kind.)
+            for peak in [2.0, 3.0, 4.5] {
+                // Four bands, each a ramp from black up to `peak` times white: white, an orange, a blue, a green.
+                let w = 256, h = 64
+                let bandColors: [[Float]] = [[1, 1, 1], [1, 0.25, 0.1], [0.1, 0.35, 1], [0.2, 1, 0.3]]
+                var px = [Float](repeating: 1, count: w * h * 4)
+                for y in 0..<h { for x in 0..<w { for k in 0..<3 { px[(y * w + x) * 4 + k] = bandColors[y * 4 / h][k] * Float(x) / Float(w - 1) * Float(peak) } } }
+                let hdrImage = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h),
+                                       format: .RGBAf, colorSpace: wide)
+                let sdr = hdrImage.applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0),
+                                                                              "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+                let url = dir.appendingPathComponent("gainmap-\(peak).heic")
+                guard (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: sdr, to: url, format: .RGBA8, colorSpace: p3, options: [.hdrImage: hdrImage])) != nil,
+                      let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true), photo.isHDR, photo.cgImage.width == w else { continue }
+                made += 1
+                let space = EditRenderer.shared.outputColorSpace(for: photo)
+                kinds.append(space.name == nil ? (ColorMix.rows(byLinearized: space) == nil ? "no name, no linear twin" : "no name") : "named")
+                for (a, b) in zip(ColorMix.rows(into: space), own) { rowsOff = max(rowsOff, abs(a.x - b.x), abs(a.y - b.y), abs(a.z - b.z)) }
+                /// A rendered picture's pixels, linear sRGB (extended).
+                func floats(_ image: CGImage?) -> [Float] {
+                    var p = [Float](repeating: 0, count: w * h * 4)
+                    guard let image else { return p }
+                    ImageDecoder.ciContext.render(CIImage(cgImage: image), toBitmap: &p, rowBytes: w * 16, bounds: CGRect(x: 0, y: 0, width: w, height: h),
+                                                  format: .RGBAf, colorSpace: linear)
+                    return p
+                }
+                func at(_ p: [Float], _ x: Int, _ band: Int) -> [Double] { let i = ((band * h / 4 + h / 8) * w + x) * 4; return (0..<3).map { Double(p[i + $0]) } }
+                let was = floats(render(photo)), greener = floats(render(photo) { $0[mix: .green, .saturation] = 1 })
+                let reds = floats(render(photo) { $0[mix: .red, .saturation] = 1; $0[mix: .red, .brightness] = -1 })
+                // The green band is the one that's greenest, whichever way up the picture was written.
+                let green = (0..<4).max { a, b in let p = at(was, w / 2, a), q = at(was, w / 2, b); return p[1] - p[0] - p[2] < q[1] - q[0] - q[2] }!
+                // A green under white (45 hundredths of it), which Display P3 has room to make richer and sRGB hasn't.
+                let x = Int((0.45 / peak * Double(w - 1)).rounded()), before = at(was, x, green), after = at(greener, x, green)
+                lowest = min(lowest, inP3(after).min()!)
+                beyond = max(beyond, after.min()!)
+                richer = min(richer, saturation(after) / max(saturation(before), 1e-9))
+                // The reds' sliders: the green, blue and white bands as they were (the orange one is theirs).
+                for band in 0..<4 where at(was, w / 2, band)[0] <= at(was, w / 2, band)[1] * 1.05 {
+                    for x in stride(from: 8, to: w, by: 8) {
+                        let a = at(was, x, band), b = at(reds, x, band)
+                        for c in 0..<3 { asWas = max(asWas, abs(a[c] - b[c]) / max(1, abs(a[c]))) }
+                    }
+                }
+            }
+            if made == 0 {
+                print("  • an HDR photo with a gain map couldn't be made or isn't decoded as HDR here: its colors not checked")
+            } else {
+                check(rowsOff < 0.002 && beyond < -0.01 && lowest > -0.003 && richer > 1.2 && asWas < 0.01,
+                      String(format: "an HDR photo with a gain map (%d made; decoded into a space that is: %@) is kept in its own gamut, Display P3's (rows at most %.4f off): its green made richer goes beyond sRGB (%.3f) and not beyond P3 (%.4f), %.2f times as saturated; and the reds' sliders leave the other colors as they were (%.4f)",
+                             made, kinds.joined(separator: "; "), rowsOff, beyond, lowest, richer, asWas))
+            }
+        } else {
+            check(false, "make Display P3 color spaces")
         }
 
         // The settings: none that shows is none at all; they're saved and read back, and read from other versions.
@@ -1793,8 +1978,26 @@ enum SelfTest {
               "a click where there's none of the photo says so, not that it's gray (\(model.toast?.text ?? "nothing said"))")
         model.pickingMixColor = true
         model.activeTool = .crop
-        let putAway = !model.pickingMixColor
+        var putAway = !model.pickingMixColor
         model.activeTool = nil
+        // And with its button out of sight: another tab of the panel, the panel closed, the grid.
+        model.showInspector = true
+        model.inspectorTab = .adjust
+        model.pickingMixColor = true
+        model.inspectorTab = .info
+        putAway = putAway && !model.pickingMixColor
+        model.inspectorTab = .adjust
+        model.pickingWhiteBalance = true
+        model.showInspector = false
+        putAway = putAway && !model.pickingWhiteBalance
+        model.pickingMixColor = true
+        model.viewMode = .grid
+        putAway = putAway && !model.pickingMixColor && model.mixColorMonitor == nil && model.whiteBalanceMonitor == nil
+        model.viewMode = .viewer
+        var odd = EditState()
+        odd[mix: .red, .saturation] = .nan
+        odd[mix: .red, .hue] = .infinity
+        putAway = putAway && odd.colorMix == nil
         model.updateEdits("Blue Saturation") { $0[mix: .blue, .saturation] = 0.5; $0.crop = CGRect(x: 0, y: 0, width: 0.5, height: 0.5) }
         model.copyEdits()
         model.pasteEdits(to: [b])
@@ -1802,7 +2005,7 @@ enum SelfTest {
         model.resetAdjustments()
         check(putAway && pasted?[mix: .blue, .saturation] == 0.5 && pasted?.crop == nil
               && model.edits[a]?.colorMix == nil && model.edits[a]?.crop != nil,
-              "a tool puts the eyedropper away; Paste Edits brings the colors' changes, and Reset Adjustments takes them off")
+              "a tool puts the eyedropper away, and so does its button going out of sight (another tab, the panel closed, the grid); a setting that's no number is none; Paste Edits brings the colors' changes, and Reset Adjustments takes them off")
         model.edits.keys.forEach { model.setEditsDictionary($0, nil) }
     }
 

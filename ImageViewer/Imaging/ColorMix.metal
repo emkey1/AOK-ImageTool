@@ -168,20 +168,25 @@ extern "C" { namespace coreimage {
     // g0…g2:    rows of the matrix from the working space to the picture's own color space in linear light,
     //           whose gamut the result is kept inside.
     // f0…f2:    the same for the gamut the pixel is brought into before anything else: the picture's own, or
-    //           for a picture kept in an extended range, which has colors beyond its own primaries, Rec. 2020's.
+    //           for a picture kept in an extended-range space (extended sRGB or Display P3, not an HDR photo's
+    //           PQ or HLG), which has colors beyond its own primaries, Rec. 2020's.
     // ceiling:  how bright (in the picture's space) brightening may take a color: 1 for an ordinary picture.
+    //           Below zero, nothing is changed and each pixel comes back as the color the picture can hold
+    //           (the first step below, on its own): what the eyedropper reads.
     float4 colorMix(sample_t s, float4 satA, float4 satB, float4 briA, float4 briB, float4 hueA, float4 hueB,
                     float3 g0, float3 g1, float3 g2, float3 f0, float3 f1, float3 f2, float ceiling) {
         float4 px = unpremultiply(s);
         float3 rgb = px.rgb;
         bool taken = false;   // `rgb` is no longer the pixel as it came
 
-        // First, the color as the picture can hold it. What comes before this (Contrast, Saturation) works
-        // in linear light without limits and leaves dark colors with a part below zero, which the screen
-        // shows as zero: (-0.03, 0, 0.24) is seen as a pure blue. Taken as the numbers they are, such
-        // "colors" have a hue that's noise, or none (with Contrast up, many of a picture's dark colored
-        // pixels were no color at all by their numbers, and were left as they were while the rest went gray).
-        // So a part below zero is zero here, as on the screen, for every pixel, whether or not it's then changed.
+        // First, the color as the picture can hold it. What comes before this (Warmth and Tint pushed far;
+        // Contrast and Saturation, when the kernel ran after them) works in linear light without limits and
+        // can leave a color with a part below zero, which the screen shows as zero: (-0.03, 0, 0.24) is seen
+        // as a pure blue. Taken as the numbers they are, such "colors" have a hue that's noise, or none (with
+        // Contrast up, many of a picture's dark colored pixels were no color at all by their numbers, and were
+        // left as they were while the rest went gray). So a part below zero is zero here, as on the screen:
+        // that is the color that's judged and changed. A pixel that isn't changed goes back as it came, with
+        // its numbers (see the end).
         float3 own = float3(dot(rgb, f0), dot(rgb, f1), dot(rgb, f2));
         if (min(own.x, min(own.y, own.z)) < 0.0) {
             own = max(own, float3(0.0));
@@ -204,13 +209,13 @@ extern "C" { namespace coreimage {
             rgb = most > 0.0 ? mix(float3(most), rgb, 0.98 * most / (most - least)) : float3(0.0);
             taken = true;
         }
-        float4 same = taken ? premultiply(float4(rgb, px.a)) : s;
+        if (ceiling < 0.0) { return taken ? premultiply(float4(rgb, px.a)) : s; }
 
         float3 lab = toOKLab(rgb);
         float L = lab.x;
         float C = length(lab.yz);
         // Black, or gray: no hue to go by, nothing to change.
-        if (!(L > 1e-4) || !(C > 1e-6)) { return same; }
+        if (!(L > 1e-4) || !(C > 1e-6)) { return s; }
 
         // Which two colors the hue lies between, and how far along (eased, so each color's range has a level top
         // and no corners).
@@ -227,7 +232,7 @@ extern "C" { namespace coreimage {
         float K = mix(sat[i], sat[i + 1], w);
         float B = mix(bri[i], bri[i + 1], w);
         float H = mix(hue[i], hue[i + 1], w);
-        if (abs(K - 1.0) + abs(B) + abs(H) < 1e-5) { return same; }
+        if (abs(K - 1.0) + abs(B) + abs(H) < 1e-5) { return s; }
 
         // A color that's outside the picture's own gamut to begin with (in an extended-range picture: any other
         // was brought inside above) may stay as far out.
@@ -348,6 +353,23 @@ extern "C" { namespace coreimage {
                 }
                 result = held(lit, lighter, slack, g0, g1, g2);
             }
+        }
+
+        // What the first step took off a pixel (a part below zero; a number that's no color) is nothing the
+        // screen shows, but what comes after the kernel works from it: Contrast, Saturation, Sharpness, a
+        // filter. So a pixel no slider reaches went back above with its numbers as they came (when every pixel
+        // was returned as taken, the first touch of any color's slider shifted the whole picture under those
+        // later stages), and one that a slider reaches only a little gets most of them back: the more it's
+        // changed, the less, and none from a tenth of a slider's travel on, where it is the changed color
+        // and nothing else (every Saturation at -100 leaves gray, whatever the numbers were). In between, a
+        // part that was below zero and that the change would bring above it comes up a little later than
+        // the change alone would have it. (A tenth and not a quarter: measured on colors as Warmth and Tint
+        // leave them, what shows is nearer the change alone, 0.024 at most in a Display P3 picture against
+        // 0.041, and nothing else is worse for it but ProPhoto's numbers that are no color. The lab's
+        // check 12 has the figures for each color space.)
+        if (taken) {
+            float much = max(max(K < 1.0 ? 1.0 - K : (K - 1.0) / 1.5, abs(stops)), abs(H) / 12.0);
+            result += (1.0 - smoothstep(0.0, 0.1, much)) * (px.rgb - rgb);
         }
         return premultiply(float4(result, px.a));
     }

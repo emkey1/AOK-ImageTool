@@ -123,7 +123,8 @@ nonisolated struct ColorMix: Codable, Equatable, Hashable, Sendable {
             }
         }
         set {
-            let v = min(max(newValue, -1), 1)
+            // (A number that isn't one would pass through both comparisons.)
+            let v = newValue.isFinite ? min(max(newValue, -1), 1) : 0
             switch part {
             case .saturation: saturation[band.rawValue] = v
             case .brightness: brightness[band.rawValue] = v
@@ -194,21 +195,26 @@ nonisolated extension ColorMix {
     }
 
     /// `image` as the kernel takes it before it changes anything: each color the one the picture can hold (a
-    /// part that Contrast or Saturation left below zero is zero, as on the screen). What the eyedropper reads.
+    /// part that Warmth or Tint left below zero is zero, as on the screen). What the eyedropper reads.
     static func taken(_ image: CIImage, gamut: CGColorSpace) -> CIImage {
         run(image, scale: [Double](repeating: 1, count: 8), stops: [Double](repeating: 0, count: 8), turn: [Double](repeating: 0, count: 8),
-            gamut: gamut, headroom: 1)
+            gamut: gamut, headroom: 1, only: true)
     }
 
-    private static func run(_ image: CIImage, scale: [Double], stops: [Double], turn: [Double], gamut: CGColorSpace, headroom: Double) -> CIImage {
+    /// The kernel over `image`. `only`: nothing changed, each pixel as the color the picture can hold.
+    private static func run(_ image: CIImage, scale: [Double], stops: [Double], turn: [Double], gamut: CGColorSpace, headroom: Double,
+                            only: Bool = false) -> CIImage {
         guard let kernel else { return image }
         func vector(_ v: [Double], _ from: Int) -> CIVector { CIVector(x: v[from], y: v[from + 1], z: v[from + 2], w: v[from + 3]) }
         let rows = rows(into: gamut)
-        // The gamut a pixel is brought into first: the picture's own. A picture kept in an extended range has
-        // colors beyond its own primaries: those stay, out to Rec. 2020's, which holds only colors there are.
+        // The gamut a pixel is brought into first: the picture's own. A picture kept in an extended-range space
+        // (extended sRGB or Display P3, as an EXR or a float TIFF may be: components below zero and above one
+        // are its colors too) has colors beyond its own primaries: those stay, out to Rec. 2020's, which holds
+        // only colors there are. An HDR photo isn't of that kind: its space (PQ or HLG, named or not) holds
+        // nothing beyond its primaries, so it's kept inside them and under its headroom.
         let floor = CGColorSpaceUsesExtendedRange(gamut) ? Self.rows(into: CGColorSpace(name: CGColorSpace.itur_2020) ?? gamut) : rows
         let arguments: [Any] = [image, vector(scale, 0), vector(scale, 4), vector(stops, 0), vector(stops, 4), vector(turn, 0), vector(turn, 4),
-                                rows[0], rows[1], rows[2], floor[0], floor[1], floor[2], max(headroom, 1)]
+                                rows[0], rows[1], rows[2], floor[0], floor[1], floor[2], only ? -1 : max(headroom, 1)]
         return kernel.apply(extent: image.extent, arguments: arguments) ?? image
     }
 
@@ -240,6 +246,8 @@ nonisolated extension ColorMix {
 
     private static let rowsLock = NSLock()
     nonisolated(unsafe) private static var rowsBySpace: [String: [CIVector]] = [:]
+    /// The last few spaces that have no name (each HDR photo's is its own: see `rows(byPrimariesOf:)`).
+    nonisolated(unsafe) private static var rowsOfUnnamed: [(space: CGColorSpace, rows: [CIVector])] = []
 
     /// The rows of the matrix that takes a working-space color into `space` in linear light (white stays white),
     /// for the kernel to tell where `space`'s gamut ends. sRGB's own for a space that can't say.
@@ -247,17 +255,74 @@ nonisolated extension ColorMix {
         let identity = [CIVector(x: 1, y: 0, z: 0), CIVector(x: 0, y: 1, z: 0), CIVector(x: 0, y: 0, z: 1)]
         guard space.model == .rgb else { return identity }
         let name = space.name as String?
-        if let name, let hit = rowsLock.withLock({ rowsBySpace[name] }) { return hit }
-        guard let linear = CGColorSpaceCreateExtendedLinearized(space) else { return identity }
+        let hit = rowsLock.withLock { () -> [CIVector]? in
+            if let name { return rowsBySpace[name] }
+            return rowsOfUnnamed.first { CFEqual($0.space, space) }?.rows
+        }
+        if let hit { return hit }
+        let rows = rows(byLinearized: space) ?? rows(byPrimariesOf: space) ?? identity
+        rowsLock.withLock {
+            if let name {
+                rowsBySpace[name] = rows
+            } else {
+                rowsOfUnnamed.insert((space, rows), at: 0)
+                if rowsOfUnnamed.count > 8 { rowsOfUnnamed.removeLast() }
+            }
+        }
+        return rows
+    }
+
+    /// Those rows by way of the space's linear twin, which most spaces have.
+    static func rows(byLinearized space: CGColorSpace) -> [CIVector]? {
+        guard let linear = CGColorSpaceCreateExtendedLinearized(space) else { return nil }
         var columns: [[CGFloat]] = []
         for primary: [CGFloat] in [[1, 0, 0, 1], [0, 1, 0, 1], [0, 0, 1, 1]] {
             guard let color = CGColor(colorSpace: working, components: primary)?.converted(to: linear, intent: .relativeColorimetric, options: nil),
-                  let c = color.components, c.count >= 3, c.prefix(3).allSatisfy(\.isFinite) else { return identity }
+                  let c = color.components, c.count >= 3, c.prefix(3).allSatisfy(\.isFinite) else { return nil }
             columns.append(Array(c.prefix(3)))
         }
-        let rows = (0..<3).map { CIVector(x: columns[0][$0], y: columns[1][$0], z: columns[2][$0]) }
-        if let name { rowsLock.withLock { rowsBySpace[name] = rows } }
-        return rows
+        return (0..<3).map { CIVector(x: columns[0][$0], y: columns[1][$0], z: columns[2][$0]) }
+    }
+
+    /// The same rows for a space that has no linear twin, from where its primaries and its white are.
+    ///
+    /// A phone's HDR photo (a standard picture with a gain map) decodes as HDR into such a space: no name,
+    /// Display P3's or Rec. 2020's primaries with the PQ curve, and that photo's own HDR metadata; macOS can't
+    /// make it linear (27.2: `CGColorSpaceCreateExtendedLinearized` and `CGColorSpaceCreateLinearized` both
+    /// give nil). With sRGB's rows in their place, any color's slider cut such a photo's colors to sRGB's
+    /// gamut, and a boost stopped at sRGB's edge. So: the space's red, green, blue and white, each converted
+    /// into the working space; how much of each primary it takes to make that white (which is all the curve
+    /// leaves to find: where a primary points doesn't depend on it, and HLG's is not the same for a lone
+    /// primary as for white); and the inverse of that. The same rows, to four places, as the linear twin gives
+    /// for every space that has one (the self-test checks nine).
+    static func rows(byPrimariesOf space: CGColorSpace) -> [CIVector]? {
+        var into: [[Double]] = []   // red, green, blue and white at half the encoded range, in the working space
+        for part: [CGFloat] in [[0.5, 0, 0, 1], [0, 0.5, 0, 1], [0, 0, 0.5, 1], [0.5, 0.5, 0.5, 1]] {
+            guard let color = CGColor(colorSpace: space, components: part)?.converted(to: working, intent: .relativeColorimetric, options: nil),
+                  let c = color.components, c.count >= 3, c.prefix(3).allSatisfy(\.isFinite) else { return nil }
+            into.append(c.prefix(3).map { Double($0) })
+        }
+        let level = into[3].reduce(0, +) / 3
+        guard level > 1e-6 else { return nil }
+        let white = into[3].map { $0 / level }
+        let primaries = (0..<3).map { row in (0..<3).map { into[$0][row] } }   // a column each
+        guard let amounts = inverse(primaries)?.map({ $0[0] * white[0] + $0[1] * white[1] + $0[2] * white[2] }), amounts.allSatisfy({ $0 > 0 }),
+              let rows = inverse(primaries.map { row in (0..<3).map { row[$0] * amounts[$0] } }),
+              rows.allSatisfy({ $0.allSatisfy(\.isFinite) && abs($0.reduce(0, +) - 1) < 0.01 }) else { return nil }
+        return rows.map { CIVector(x: $0[0], y: $0[1], z: $0[2]) }
+    }
+
+    /// The inverse of a 3 by 3 matrix given by its rows; nil for one that has none.
+    private static func inverse(_ m: [[Double]]) -> [[Double]]? {
+        let det = m[0][0] * (m[1][1] * m[2][2] - m[1][2] * m[2][1]) - m[0][1] * (m[1][0] * m[2][2] - m[1][2] * m[2][0])
+            + m[0][2] * (m[1][0] * m[2][1] - m[1][1] * m[2][0])
+        guard abs(det) > 1e-9 else { return nil }
+        return (0..<3).map { i in
+            (0..<3).map { j in
+                let a = (j + 1) % 3, b = (j + 2) % 3, c = (i + 1) % 3, d = (i + 2) % 3
+                return (m[a][c] * m[b][d] - m[a][d] * m[b][c]) / det
+            }
+        }
     }
 }
 
@@ -304,7 +369,8 @@ nonisolated extension ColorMix {
     }
 
     /// Which color is at `point` in the picture as it's shown (normalized, Core Image's y up), as the color
-    /// changes see it: after its light and color, before them and before a filter.
+    /// changes see it: after its light and white balance, and before Contrast, Saturation, Vibrance and a
+    /// filter, which come after them (see `EditRenderer.applyAdjustments`).
     @concurrent
     static func band(in decoded: DecodedImage, edits e: EditState, at point: CGPoint) async -> Picked {
         let renderer = EditRenderer.shared
@@ -315,7 +381,10 @@ nonisolated extension ColorMix {
         probe.vignette = 0
         probe.sharpness = 0
         probe.noiseReduction = 0
-        // (As the kernel takes it: the colors the picture can hold, not what Contrast left below zero.)
+        probe.contrast = 0
+        probe.saturation = 0
+        probe.vibrance = 0
+        // (As the kernel takes it: the colors the picture can hold, not what Warmth or Tint left below zero.)
         let image = taken(renderer.makeImage(decoded, edits: probe, maxDimension: 1600, stage: .full), gamut: renderer.outputColorSpace(for: decoded))
         let ext = image.extent
         guard ext.width >= 1, ext.height >= 1 else { return .nothing }

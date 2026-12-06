@@ -235,9 +235,10 @@ each image as it is and with a warm or cool cast put in (`WB_OUT` saves before/a
 
 **The eight colors** (`Imaging/ColorMix.swift`, `ColorMix.metal`; `EditState.colorMix`) change the picture's reds,
 oranges, yellows, greens, aquas, blues, purples and magentas each on their own: saturation, brightness and hue, -1…1.
-The work is a Core Image color kernel written in Metal, run right after light and color (`EditRenderer.applyAdjustments`),
-on the whole picture: every pixel is worked out exactly (a lookup table bands in skies), in the working space, so HDR
-and wide-gamut colors pass through. It's the app's one Metal file: the target's `MTL_COMPILER_FLAGS` and
+The work is a Core Image color kernel written in Metal, run after light and white balance and before Contrast,
+Saturation and Vibrance (`EditRenderer.applyAdjustments`: `applyLight`, the kernel, `applyContrastAndColor`; why
+there is under the fourth review below), on the whole picture: every pixel is worked out exactly (a lookup table
+bands in skies), in the working space, so HDR and wide-gamut colors pass through. It's the app's one Metal file: the target's `MTL_COMPILER_FLAGS` and
 `MTLLINKER_FLAGS` are `-fcikernel`, it builds into the app's `default.metallib`, and `ColorMix.kernel` loads it (a
 missing kernel leaves pictures unchanged, and fails the self-test).
 
@@ -250,17 +251,18 @@ missing kernel leaves pictures unchanged, and fails the self-test).
   far along it is, so the eight add up to one everywhere, each has a level top, and a change fades into the next
   color with no edge. A color with no chroma to speak of is returned as it came.
 - *The color the picture can hold* is what the kernel works on, and its first step makes it so. The stages before
-  it don't clamp: Contrast and Saturation (CIColorControls, in linear light) leave dark and strong colors with a
-  component below zero (six in ten of an even sample of 8-bit colors, over Contrast +25 to +100 and Saturation
-  +100), and many of those numbers are no color at all (a cone response under zero). So a component below zero in the picture's own gamut is set to zero, as the screen and the
-  saved file do with it; and a number that still is no color (ProPhoto's blue corner) is brought toward the gray
-  of its greatest LMS until its least is a fiftieth of that, the nearest color there is. A picture kept in an
-  extended range (HDR) has real colors beyond its own primaries, so for it the floor is Rec. 2020's, which holds
-  only colors there are. Every pixel the kernel hands back has been through this, whether its hue is one being
-  changed or not: otherwise the first pixel of a changed hue would differ from its untouched neighbor by more
-  than the change. Nothing of it shows in the picture, but what comes after the kernel (objects' adjustments,
-  detail, the looks) is given zero where it was given less than zero before any color's slider was moved. The
-  eyedropper reads the picture the same way (`ColorMix.taken`).
+  it don't clamp: Warmth and Tint (CITemperatureAndTint, in linear light) leave strong colors with a component
+  below zero (a fifth of an even sample of 8-bit colors, at the two sliders' ends), and in a ProPhoto picture some
+  of those numbers are no color at all (a cone response under zero). So a component below zero in the picture's
+  own gamut is set to zero, as the screen and the saved file do with it; and a number that still is no color
+  (ProPhoto's blue corner) is brought toward the gray of its greatest LMS until its least is a fiftieth of that,
+  the nearest color there is. A picture kept in an extended-range space (extended sRGB or Display P3, as an EXR
+  or a float TIFF may be: `CGColorSpaceUsesExtendedRange`) has real colors beyond its own primaries, so for it
+  the floor is Rec. 2020's, which holds only colors there are. An HDR photo isn't of that kind: its space (PQ or
+  HLG, named or not) holds nothing beyond its primaries, so it's kept inside them and under its headroom. Only
+  what a slider reaches is changed by any of this: a pixel no slider reaches is handed back with the numbers it
+  came with, to the bit, and one that's reached a little keeps most of what was taken off it (the fourth review,
+  below). The eyedropper reads the picture as taken (`ColorMix.taken`, the kernel with a ceiling below zero).
 - *Saturation* scales chroma at the same lightness and hue (×0 to ×2.5). Mixing toward gray in linear RGB instead,
   which is what the first version did to stay in the gamut, moved orange's hue by 22° and the lightness by up to 0.09.
   *Hue* turns the color by up to three tenths of the way to its neighbor (`ColorMix.hueReach`). At a third, two
@@ -335,7 +337,8 @@ missing kernel leaves pictures unchanged, and fails the self-test).
     kernel before a change (for the self-test, a copy of the app with its `default.metallib` swapped).
 - *What a third review found*, with the lab and the self-test both passing again:
   - *The kernel had only ever been given colors from inside the gamut*, and the app gives it others. With Contrast
-    at +25 or more, or Saturation up, the stage before it leaves components below zero (above). The kernel left a
+    at +25 or more, or Saturation up, the stage that then ran before it leaves components below zero (six in ten
+    of an even sample of 8-bit colors, over Contrast +25 to +100 and Saturation +100; many are no color at all). The kernel left a
     number that was no color untouched, so a dark red stayed red under every Saturation at -100 while the picture
     round it went gray (the review counted 15% of a test photo's colored pixels at Contrast +25); it returned what had no luminance
     untouched as well, so of two values a ten-thousandth apart one came out (89, 0, 89) and the other (40, 0, 40);
@@ -359,6 +362,54 @@ missing kernel leaves pictures unchanged, and fails the self-test).
     is made lighter as it is. A different split of Brightness's excess between lightness and chroma (by the
     logarithm of how far over) was tried and moved the figures by a tenth; they're measured and held to (below).
     The changelog's "more of a slider is never less of what it does" now says "on its own".
+- *What a fourth review found*, before the first release, with the lab and the self-test passing once more:
+  - *The first touch of any color's slider shifted the whole picture.* The kernel ran after Contrast and
+    Saturation, and once any slider was off zero it handed every pixel back as the color the picture can hold:
+    zero where Contrast or Saturation had left less than zero. Nothing of that shows by itself. But Sharpness,
+    Noise Reduction, a filter and objects' own adjustments come later and work from those numbers, so with
+    Contrast or Saturation set and Sharpness, Noise Reduction or a filter after it, moving the greens' sliders
+    in a picture with no green in it changed its reds, blues and blacks, by up to 138 of 255 in the self-test's
+    picture before the fix. Three things changed. **The colors run before
+    Contrast, Saturation and Vibrance** (above): what feeds them is light and white balance, and Contrast and
+    Saturation do to their result what they do to any picture. A picture with no color changed renders exactly
+    as it did in 1.9.0 (the two halves of `applyLightAndColor` in the same order). **A pixel no slider reaches is
+    returned as it came**, to the bit (the kernel's early `return s`). And **a pixel that's reached keeps a share
+    of what was taken off it**, all of it at the first hair of a slider and none from a tenth of the slider's
+    travel on (`much` in the kernel): otherwise the first reached pixel would differ from its unreached neighbor
+    by the taking, not by the change. From a tenth on it is the changed color and nothing else, so every
+    Saturation at -100 leaves gray whatever the numbers were. A quarter was tried in place of a tenth and was
+    worse (what shows in a Display P3 picture up to 0.041 from the change alone, against 0.024).
+    What this means in the panel: which color a thing is goes by the picture after White Balance, Exposure,
+    Brightness, Highlights and Shadows, not after Contrast, Saturation, Vibrance or a filter; with Saturation at
+    -100 or a black and white filter the colors are still there for Pick and for the sliders, and a color's
+    Brightness sets the gray it becomes (`ColorMix.band(in:edits:at:)` drops the later stages from its probe).
+    Not done: clamping after light and color for every picture, colors changed or not. It would have been the
+    smallest fix, and it changes how edits made in 1.9.0 render.
+  - *An iPhone's HDR photo was cut to sRGB by any slider.* A HEIC with a gain map, decoded as HDR, comes in a
+    color space with no name (“Display P3 Primaries; PQ”, some with Rec. 2020's primaries) that macOS can't make
+    linear: `CGColorSpaceCreateExtendedLinearized` and `CGColorSpaceCreateLinearized` both give nil (27.2).
+    `rows(into:)` fell back to sRGB's rows for it, so "inside the picture's gamut" meant inside sRGB: eight of
+    twelve iPhone photos looked at were of this kind. The rows are now found from the space's primaries when it
+    has no linear twin (`rows(byPrimariesOf:)`: each primary and white at half strength converted into the
+    working space, the primaries' amounts solved so they add up to white, which a plain sum misses by 3 to 6% in
+    an HLG space, and the matrix inverted). For nine spaces that have both, the two ways agree to five places.
+    The notes of the day said these photos come in that space; nothing had checked what the rows were for it.
+    The self-test now makes three such photos (a gain map over a ramp to 2, 3 and 4.5 times white) and checks
+    that a green is taken past sRGB's edge. Unnamed spaces' rows are kept for the last eight (they were worked
+    out again at every render).
+  - *Smaller things.* The colors' eyedropper, and White Balance's, stayed out when their button went out of
+    sight (another tab of the panel, the panel closed, the grid): `putEyedroppersAway`. A setting that's no
+    number (NaN through the subscript) is taken as none. VoiceOver's names for Straighten's sliders are their
+    undo names, which the changelog had wrong.
+  - *Left as it is.* A color that Exposure has pushed past white is still, to the kernel, the color its numbers
+    say, though the screen shows white: Blue's sliders reach a blown sky, and its Brightness down brings some of
+    it back. That's the same as for every other adjustment after Exposure, and isn't "the color as you see it",
+    which the Guide no longer says.
+  - *The lesson*, the third review's turned round: **test a stage with what comes after it too.** A color
+    kernel's output is not only what's shown; it's the next stage's input. And a claim that the rest of the
+    picture is left alone needs a render with the rest of the panel switched on: the self-test now sets the
+    greens' sliders on a picture with no green, under fourteen settings of the other sliders, and compares
+    every byte.
 - *What's left, measured* (the lab prints these; they're the gamut's own shape, at the ends of the sliders):
   - Two colors one 8-bit step apart can come out several times as far apart as they went in. With one control at
     its end: 9 times in sRGB (0.016 in OKLab, a step that just shows: Blue's Hue all the way toward aqua, at pure
@@ -396,6 +447,16 @@ missing kernel leaves pictures unchanged, and fails the self-test).
     slider, and (0, 66, 205) is what it becomes; toward purple, an eighth by the slider's end.
   - More Brightness is never darker to within 0.0003 of lightness, and of two colors of one hue and lightness the
     more saturated stays so under a boost to within 0.002 of chroma over lightness.
+  - Colors as Warmth and Tint leave them, of which a fifth are outside the gamut at the sliders' ends (the lab's
+    check 12): two neighbors one 8-bit step apart end at worst 8 times as far apart in sRGB and
+    Display P3, 6 in Adobe RGB and Rec. 2020 and 15 in ProPhoto (every Saturation at +100), which is what colors
+    from inside the gamut do. Where a share of what was taken off is kept (the first tenth of a slider's
+    travel), what shows is at most 0.036 in OKLab from the change alone in sRGB, 0.024 in Display P3, 0.022 in
+    Adobe RGB, 0.033 in Rec. 2020 and 0.054 in ProPhoto: a part that was below zero comes up a little later than
+    the change alone would bring it. Through that tenth, more of a slider is less of what it does by at most
+    0.0005 (of chroma over lightness for Saturation, of lightness for Brightness) in sRGB, 0.0003 in Display P3
+    and Adobe RGB, 0.0014 in Rec. 2020, and 0.045 in ProPhoto, at its numbers that are no color. Two colors that
+    showed as the same, with different parts below zero, end at most 0.004 apart.
 - *Staying under white, and getting deeper.* The other way out of the gamut is past white: at the same lightness a
   more saturated color is stronger in its strongest component, and a light one (a sky at full blue) has no room.
   The lab's checks first looked only below zero and missed this: such a sky went to 1.8 times white, which clips to

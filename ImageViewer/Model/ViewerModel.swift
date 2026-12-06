@@ -114,12 +114,25 @@ final class ViewerModel {
         didSet {
             if viewMode == .grid, activeTool != nil { activeTool = nil }   // tools work in the viewer
             if viewMode == .grid, pictureOnly { endPictureOnly(restoringView: false) }   // and the grid isn't one picture
+            if viewMode == .grid { putEyedroppersAway() }   // nor a picture to click a color in
         }
     }
     var showInspector = false {
-        didSet { if showInspector, pictureOnly { endPictureOnly(restoringView: false) } }   // a panel asked for: back to the window
+        didSet {
+            if showInspector, pictureOnly { endPictureOnly(restoringView: false) }   // a panel asked for: back to the window
+            if !showInspector { putEyedroppersAway() }
+        }
     }
-    var inspectorTab: InspectorTab = .info
+    var inspectorTab: InspectorTab = .info {
+        didSet { if inspectorTab != .adjust { putEyedroppersAway() } }
+    }
+    /// An eyedropper is turned off by its button in the Adjust panel: with that out of sight (another tab, the
+    /// panel closed, the grid) it's put away, or the crosshair and the click it takes would stay with no way
+    /// to see why.
+    private func putEyedroppersAway() {
+        if pickingWhiteBalance { pickingWhiteBalance = false }
+        if pickingMixColor { pickingMixColor = false }
+    }
     /// The selected object the Adjust panel's sliders change, instead of the whole picture, in Adjust Objects
     /// (see `currentAdjustTarget`).
     var adjustTarget: AdjustTarget?

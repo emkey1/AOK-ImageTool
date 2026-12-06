@@ -54,7 +54,7 @@ extension ViewerModel {
             Shortcut(keys: "S", action: "Slideshow (Space pauses)"),
             Shortcut(keys: "I  ·  E  ·  A", action: "Info / Adjust / Intelligence panel"),
             Shortcut(keys: "T  ·  ⌥S", action: "Show / hide filmstrip"),
-            Shortcut(keys: "Esc", action: "Exit tool, slideshow or full screen"),
+            Shortcut(keys: "Esc", action: "Exit tool, eyedropper, slideshow or full screen"),
             Shortcut(keys: "⌘N  ·  ⌥⌘O", action: "New window / open in a new window"),
             Shortcut(keys: "⌥⌘N", action: "New folder, opened"),
             Shortcut(keys: "⌘`", action: "Next window"),

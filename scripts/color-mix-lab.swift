@@ -35,6 +35,15 @@
 // kernel first takes each pixel as the color the picture can hold (`taken` here is that step in float64), the
 // lab skips nothing the kernel treats, and check 12 gives it colors as those stages leave them. Two rules from
 // that: test a stage with what the stages before it hand over, and let a check skip only what the code skips.
+// A fourth review looked the other way, at what the kernel hands on: taking every pixel once any slider was off
+// zero changed the numbers of pixels no slider reached (nothing to see by itself, but Sharpness, a filter and
+// the rest worked from them, so the first touch of one color's slider shifted the whole picture: up to 138 of
+// 255 in the app's own check). The colors now run before Contrast, Saturation and Vibrance, fed by Warmth and
+// Tint; a pixel no slider reaches comes back to the bit as it came; one that's reached keeps a share of what
+// was taken off it that fades out over the first tenth of a slider's travel. Check 12 holds all of that, with
+// colors as Warmth and Tint leave them (the app's) and as Contrast and Saturation would (harsher than the app
+// is now, kept as the hard case). The rule from this one: test a stage with what comes after it too, and a
+// claim that the rest is left alone needs the rest of the panel switched on.
 // And the old one: a check is only worth having once it has failed on the kernel that had the defect. Keep the
 // library from before a change and run the new check on it.
 
@@ -435,18 +444,24 @@ func apart(_ a: [Double], _ b: [Double]) -> Double { let x = oklab(a), y = oklab
 /// Pairs with a number that was no color to begin with (ProPhoto's blue corner; what Contrast leaves) are counted
 /// apart, as `far`: the kernel takes them as the nearest color there is, which is on the very edge of the colors
 /// there are, where everything is at its steepest.
-func tear(_ colors: [[Double]?], _ m: Mix, rows: [CIVector] = srgbRows, back: [[Double]]? = nil)
+func tear(_ colors: [[Double]?], _ m: Mix, rows: [CIVector] = srgbRows, back: [[Double]]? = nil, hairsApart: Bool = false)
     -> (ratio: Double, by: Double, at: String, step: Double, from: String, far: Double, farBy: Double, farAt: String) {
     let out = run(colors.map { $0 ?? [0.5, 0.5, 0.5] }, m, rows: rows)
     let inv = back ?? inverse(rows)
     var worst = (ratio: 0.0, by: 0.0, at: "", step: 0.0, from: "", far: 0.0, farBy: 0.0, farAt: "")
     for i in 1..<colors.count {
         guard let a = colors[i - 1], let b = colors[i] else { continue }
-        let before = apart(taken(a, rows: rows, back: inv), taken(b, rows: rows, back: inv)), after = apart(out[i - 1], out[i])
+        // (What shows: a pixel the settings don't reach comes back with its numbers as they came, which may be
+        // none the picture can hold.)
+        let before = apart(taken(a, rows: rows, back: inv), taken(b, rows: rows, back: inv))
+        let after = apart(taken(out[i - 1], rows: rows, back: inv), taken(out[i], rows: rows, back: inv))
         func pair() -> String {
             String(format: "%.5f %.5f %.5f → %.4f %.4f %.4f | %.5f %.5f %.5f → %.4f %.4f %.4f", a[0], a[1], a[2], out[i - 1][0], out[i - 1][1], out[i - 1][2], b[0], b[1], b[2], out[i][0], out[i][1], out[i][2])
         }
         if before < 0.0005, after > worst.step { worst.step = after; worst.from = pair() }
+        // (`hairsApart`: those are judged by `step` alone. Two colors that Contrast or Warmth left with different
+        // parts below zero showed as the same color, and a multiple of nothing says nothing.)
+        if hairsApart, before < 0.0005 { continue }
         // Under 0.004 nothing shows, whatever the ratio (a just-visible step in a smooth area is about 0.01).
         guard after > 0.004 else { continue }
         let ratio = after / max(before, 1e-6)
@@ -781,73 +796,206 @@ do {
                                over.isEmpty ? "" : ": " + over.joined(separator: "; ")))
 }
 
-// 12. What comes before the kernel. In the app Contrast and Saturation run first (CIColorControls, in linear
-// light, nothing clamped) and leave dark and strong colors with a component below zero: no color the picture
-// can hold, and often no color at all. The kernel takes each pixel as the picture can hold it (what below zero
-// is, is zero, as on the screen), so that's what the sliders must be seen to work on. (A third review found the
-// kernel before did not: it left what was no color untouched, so a dark red stayed red with every Saturation at
-// -100 once Contrast was up, and it jumped where a color's luminance crossed zero: two values a ten-thousandth
-// apart came out 89,0,89 and 40,0,40. Every check here had only ever given it colors inside the gamut.)
+// 12. What comes before the kernel, and after it. The kernel is handed colors the picture can't hold: with a
+// component below zero, often no color at all. In the app that is Warmth and Tint pushed far (the real filter
+// is run here), and it was Contrast and Saturation while the colors were changed after those two (CIColorControls,
+// in linear light, nothing clamped: `fed`, kept as the harsher case). The kernel judges and changes each pixel as
+// the color the picture can hold (what's below zero is zero, as on the screen). (A third review found the kernel
+// before did not: it left what was no color untouched, so a dark red stayed red with every Saturation at -100
+// once Contrast was up, and it jumped where a color's luminance crossed zero: two values a ten-thousandth apart
+// came out 89,0,89 and 40,0,40. Every check here had only ever given it colors inside the gamut.)
+//
+// What it hands on matters too, to what comes after it (Contrast, Saturation, Sharpness, a filter), which works
+// from the numbers, below zero or not. (A fourth review found that: the kernel returned every pixel as the color
+// the picture can hold once any slider was off zero, so the first touch of any color's slider changed what those
+// stages got for the whole picture. No check had asked what a pixel no slider reaches comes back as.) So: a pixel
+// no slider reaches comes back as it came, to the bit; one that's changed comes back as the change to the color
+// the picture can hold, plus a share of what the picture couldn't hold (all of it for no change, none from a
+// tenth of a slider's travel on).
 do {
     func fed(_ c: [Double], contrast: Double, saturation: Double) -> [Double] {
         let y = 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2]
         return c.map { ((y + ($0 - y) * saturation) - 0.5) * contrast + 0.5 }
     }
-    var gray = Mix(); gray.sat = [Double](repeating: -1, count: 8)
-    var mixes: [(String, Mix)] = [("every saturation -100", gray)]
-    for band in 0..<8 {
-        var m = Mix(); m.sat[band] = 1; mixes.append(("\(names[band]) saturation +100", m))
-        m = Mix(); m.bri[band] = 1; mixes.append(("\(names[band]) brightness +100", m))
-        m = Mix(); m.hue[band] = 1; mixes.append(("\(names[band]) hue +100", m))
-        m = Mix(); m.sat[band] = -0.5; m.bri[band] = -1; m.hue[band] = -1; mixes.append(("\(names[band]) saturation -50, brightness and hue -100", m))
+    /// Colors as the app's Warmth and Tint (each -1…1) leave them: WhiteBalance.apply's filter.
+    func warmed(_ colors: [[Double]], _ warmth: Double, _ tint: Double) -> [[Double]] {
+        let w = min(colors.count, 4096), h = (colors.count + w - 1) / w
+        var px = [Float](repeating: 0, count: w * h * 4)
+        for (i, c) in colors.enumerated() { px[i * 4] = Float(c[0]); px[i * 4 + 1] = Float(c[1]); px[i * 4 + 2] = Float(c[2]); px[i * 4 + 3] = 1 }
+        let out = pixels(image(px, w, h).applyingFilter("CITemperatureAndTint", parameters: [
+            "inputNeutral": CIVector(x: 6500 + warmth * (warmth > 0 ? 4000 : 2500), y: tint * 60), "inputTargetNeutral": CIVector(x: 6500, y: 0)]))
+        return (0..<colors.count).map { i in (0..<3).map { Double(out[i * 4 + $0]) } }
     }
-    var colorful = 0.0, colorfulAt = "", off = 0.0, offAt = "", under = 0.0, steepest = 0.0, steepAt = "", steepestFar = 0.0, steepFarAt = "", outside = 0, count = 0
+    /// Whether a setting reaches a color (the picture's, as it can hold it): it has a hue, and one of the two
+    /// colors its hue lies between is set.
+    func reached(_ held: [Double], _ m: Mix) -> Bool {
+        let l = lch(held)
+        guard l.L > 1e-4, l.C > 1e-6 else { return false }
+        var h = l.h
+        if h < centers[0] { h += 360 }
+        let i = centers.lastIndex { h >= $0 } ?? 0, j = (i + 1) % 8
+        return [i, j].contains { m.sat[$0] != 0 || m.bri[$0] != 0 || m.hue[$0] != 0 }
+    }
+    // The settings: each with whether every color's slider is well past a tenth of its travel.
+    var gray = Mix(); gray.sat = [Double](repeating: -1, count: 8)
+    var mixes: [(name: String, mix: Mix, whole: Bool)] = [("every saturation -100", gray, true)]
+    for band in 0..<8 {
+        var m = Mix(); m.sat[band] = 1; mixes.append(("\(names[band]) saturation +100", m, false))
+        m = Mix(); m.bri[band] = 1; mixes.append(("\(names[band]) brightness +100", m, false))
+        m = Mix(); m.hue[band] = 1; mixes.append(("\(names[band]) hue +100", m, false))
+        m = Mix(); m.sat[band] = -0.5; m.bri[band] = -1; m.hue[band] = -1; mixes.append(("\(names[band]) saturation -50, brightness and hue -100", m, false))
+    }
+    for (name, value, whole) in [("-25", -0.25, true), ("+100", 1.0, true), ("-10", -0.1, false), ("+10", 0.1, false), ("-3", -0.03, false)] {
+        var m = Mix(); m.sat = [Double](repeating: value, count: 8); mixes.append(("every saturation \(name)", m, whole))
+        m = Mix(); m.bri = [Double](repeating: value, count: 8); mixes.append(("every brightness \(name)", m, whole))
+        m = Mix(); m.hue = [Double](repeating: value, count: 8); mixes.append(("every hue \(name)", m, whole && abs(value) >= 1))
+    }
+    for (band, value) in [(0, -0.1), (5, -0.1), (3, 0.15), (7, -0.2)] {
+        var m = Mix(); m.sat[band] = value; m.bri[band] = -value; mixes.append(("\(names[band]) saturation \(Int(value * 100)), brightness \(Int(-value * 100))", m, false))
+    }
+    var colorful = 0.0, colorfulAt = "", off = 0.0, offAt = "", under = 0.0, outside = 0, count = 0
+    var least = 0.0, most = 0.0, kept = 0.0, came = 0.0, cameAt = "", asCame = 0, partly = 0, warm = 0, warmOutside = 0
+    // Told apart by what handed the colors over: Warmth and Tint (the app), Contrast and Saturation (harsher).
+    struct Together { var steepest = 0.0, steepAt = "", steepestFar = 0.0, steepFarAt = "", hair = 0.0, hairAt = "", late = 0.0, lateAt = "" }
+    var together = [Together(), Together()]
+    var lateIn: [String: Double] = [:], back = 0.0, backAt = "", swept = 0, backIn: [String: Double] = [:]
+    var steepIn: [String: Double] = [:]
     for g in gamuts {
-        // 8-bit colors of the space and a neighbor of each, as the stages before leave them.
-        var given: [[Double]?] = []
+        // 8-bit colors of the space and a neighbor of each, as the stages before leave them: as Contrast and
+        // Saturation would,
+        var harsh: [[Double]?] = []
         for (k, sat) in [(1.1, 1.0), (1.2, 1.0), (1.4, 1.0), (1.0, 2.0), (1.4, 2.0), (0.6, 1.5)] {
             for r in stride(from: 0, through: 255, by: 17) { for gr in stride(from: 0, through: 255, by: 17) { for b in stride(from: 0, through: 255, by: 17) {
-                given += [fed(g.color(r, gr, b), contrast: k, saturation: sat), fed(g.color(min(r + 1, 255), gr, b), contrast: k, saturation: sat), nil]
+                harsh += [fed(g.color(r, gr, b), contrast: k, saturation: sat), fed(g.color(min(r + 1, 255), gr, b), contrast: k, saturation: sat), nil]
             } } }
             for _ in 0..<2000 {
                 let c = (0..<3).map { _ in Int.random(in: 0...254, using: &rng) }, i = Int.random(in: 0..<3, using: &rng)
                 var d = c; d[i] += 1
-                given += [fed(g.color(c[0], c[1], c[2]), contrast: k, saturation: sat), fed(g.color(d[0], d[1], d[2]), contrast: k, saturation: sat), nil]
+                harsh += [fed(g.color(c[0], c[1], c[2]), contrast: k, saturation: sat), fed(g.color(d[0], d[1], d[2]), contrast: k, saturation: sat), nil]
             }
         }
-        let colors = given.compactMap { $0 }
-        outside += colors.filter { c in g.components(c).contains { $0 < 0 } }.count; count += colors.count
-        let held = colors.map { taken($0, rows: g.rows, back: g.back) }
-        for (name, m) in mixes {
-            let out = run(colors, m, rows: g.rows), same = run(held, m, rows: g.rows)
-            for (i, o) in out.enumerated() {
-                // The same as for the color the picture can hold, whatever the numbers were.
-                let d = (0..<3).map { abs(o[$0] - same[i][$0]) }.max()! / max(1, held[i].max()!)
-                if d > off { off = d; offAt = String(format: "%@ %.4f %.4f %.4f with %@", g.name, colors[i][0], colors[i][1], colors[i][2], name) }
-                // And nothing below zero in the picture's own components.
-                under = max(under, -g.components(o).min()!)
-            }
-            if name == "every saturation -100" {
-                for (i, o) in out.enumerated() {
-                    let l = lch(o)
-                    if l.L > 0.02, l.C > colorful { colorful = l.C; colorfulAt = String(format: "%@ %.4f %.4f %.4f", g.name, colors[i][0], colors[i][1], colors[i][2]) }
+        // and as Warmth and Tint leave them, which is what the app hands the kernel.
+        var pairs: [[Double]] = [], app: [[Double]?] = []
+        for r in stride(from: 0, through: 255, by: 17) { for gr in stride(from: 0, through: 255, by: 17) { for b in stride(from: 0, through: 255, by: 17) {
+            pairs += [g.color(r, gr, b), g.color(min(r + 1, 255), gr, b)]
+        } } }
+        for _ in 0..<2000 {
+            let c = (0..<3).map { _ in Int.random(in: 0...254, using: &rng) }, i = Int.random(in: 0..<3, using: &rng)
+            var d = c; d[i] += 1
+            pairs += [g.color(c[0], c[1], c[2]), g.color(d[0], d[1], d[2])]
+        }
+        for (warmth, tint) in [(1.0, 0.0), (-1.0, 0.0), (1.0, 1.0), (1.0, -1.0), (-1.0, 1.0), (-1.0, -1.0), (0.5, -0.5)] {
+            let out = warmed(pairs, warmth, tint)
+            warm += out.count
+            warmOutside += out.filter { c in g.components(c).contains { $0 < 0 } }.count
+            for i in stride(from: 0, to: out.count, by: 2) { app += [out[i], out[i + 1], nil] }
+        }
+        // More of a slider is never less of what it does, through the part of its travel where a share is kept:
+        // of the colors Warmth and Tint left outside the gamut, what shows, slider step by slider step.
+        do {
+            let colors = app.compactMap { $0 }.filter { c in g.components(c).contains { $0 < -0.002 } }.enumerated().filter { $0.offset % 7 == 0 }.map(\.element)
+            swept += colors.count
+            let steps = stride(from: 0.0, through: 0.32, by: 0.02).map { $0 }
+            for (what, sign) in [("saturation", -1.0), ("saturation", 1.0), ("brightness", -1.0), ("brightness", 1.0)] {
+                var last: [Double] = []
+                for v in steps {
+                    var m = Mix()
+                    if what == "saturation" { m.sat = [Double](repeating: sign * v, count: 8) } else { m.bri = [Double](repeating: sign * v, count: 8) }
+                    let shown = run(colors, m, rows: g.rows).map { lch(taken($0, rows: g.rows, back: g.back)) }
+                    // Saturation: how saturated (chroma over lightness, which a deeper color keeps). Brightness: how light.
+                    let now = shown.map { what == "saturation" ? $0.C / max($0.L, 1e-6) : $0.L }
+                    if !last.isEmpty {
+                        for i in 0..<now.count where shown[i].L > 0.05 {
+                            let wrong = sign * (last[i] - now[i])
+                            backIn[g.name] = max(backIn[g.name] ?? 0, wrong)
+                            if wrong > back { back = wrong; backAt = String(format: "%@ %.4f %.4f %.4f, every %@ %+.0f", g.name, colors[i][0], colors[i][1], colors[i][2], what, sign * v * 100) }
+                        }
+                    }
+                    last = now
                 }
             }
-            let t = tear(given, m, rows: g.rows, back: g.back)
-            if t.ratio > steepest { steepest = t.ratio; steepAt = "\(g.name), \(name)" + (args.contains("where") ? " [\(t.at)]" : "") }
-            if t.far > steepestFar { steepestFar = t.far; steepFarAt = String(format: "%.4f, %@, %@", t.farBy, g.name, name) + (args.contains("where") ? " [\(t.farAt)]" : "") }
+        }
+        for (family, given) in [app, harsh].enumerated() {
+            let colors = given.compactMap { $0 }
+            outside += colors.filter { c in g.components(c).contains { $0 < 0 } }.count; count += colors.count
+            let held = colors.map { taken($0, rows: g.rows, back: g.back) }
+            for (name, m, whole) in mixes {
+                let out = run(colors, m, rows: g.rows), same = run(held, m, rows: g.rows)
+                for (i, o) in out.enumerated() {
+                    let scale = max(1, held[i].max()!)
+                    func place() -> String { String(format: "%@ %.4f %.4f %.4f with %@", g.name, colors[i][0], colors[i][1], colors[i][2], name) }
+                    // A pixel no slider reaches: as it came.
+                    if !reached(held[i], m) {
+                        asCame += 1
+                        let d = (0..<3).map { abs(o[$0] - Double(Float(colors[i][$0]))) }.max()!
+                        if d > came { came = d; cameAt = place() }
+                        continue
+                    }
+                    // One that's reached: the change to the color the picture can hold, plus a share (none to
+                    // all) of what the picture couldn't hold.
+                    let r = (0..<3).map { colors[i][$0] - held[i][$0] }, d = (0..<3).map { o[$0] - same[i][$0] }
+                    let rr = r.map { $0 * $0 }.reduce(0, +)
+                    let share = rr > 1e-8 ? zip(d, r).map(*).reduce(0, +) / rr : 0
+                    let miss = (0..<3).map { abs(d[$0] - share * r[$0]) }.max()! / scale
+                    if miss > off { off = miss; offAt = place() }
+                    if rr > 1e-5 {
+                        least = min(least, share); most = max(most, share)
+                        if share > 0.05 && share < 0.95 { partly += 1 }
+                        // With every color's slider well past a tenth of the way: none of it. Nothing below zero.
+                        if whole {
+                            kept = max(kept, abs(share))
+                            under = max(under, -g.components(o).min()!)
+                        }
+                    }
+                    // How far what shows is from the change alone, where a share is kept.
+                    let seen = apart(taken(o, rows: g.rows, back: g.back), taken(same[i], rows: g.rows, back: g.back))
+                    if seen > together[family].late { together[family].late = seen; together[family].lateAt = place() }
+                    if family == 0 { lateIn[g.name] = max(lateIn[g.name] ?? 0, seen) }
+                }
+                if name == "every saturation -100" {
+                    for (i, o) in out.enumerated() {
+                        let l = lch(o)
+                        if l.L > 0.02, l.C > colorful { colorful = l.C; colorfulAt = String(format: "%@ %.4f %.4f %.4f", g.name, colors[i][0], colors[i][1], colors[i][2]) }
+                    }
+                }
+                let t = tear(given, m, rows: g.rows, back: g.back, hairsApart: true), detail = args.contains("where")
+                if t.ratio > together[family].steepest { together[family].steepest = t.ratio; together[family].steepAt = "\(g.name), \(name)" + (detail ? " [\(t.at)]" : "") }
+                if family == 0 { steepIn[g.name] = max(steepIn[g.name] ?? 0, t.ratio) }
+                if t.far > together[family].steepestFar {
+                    together[family].steepestFar = t.far
+                    together[family].steepFarAt = String(format: "%.4f, %@, %@", t.farBy, g.name, name) + (detail ? " [\(t.farAt)]" : "")
+                }
+                if t.step > together[family].hair { together[family].hair = t.step; together[family].hairAt = "\(g.name), \(name)" + (detail ? " [\(t.from)]" : "") }
+            }
         }
     }
-    print(String(format: "     colors as Contrast and Saturation leave them: %.0f%% have a component below zero", 100 * Double(outside) / Double(count)))
+    print(String(format: "     colors as Warmth and Tint leave them: %.1f%% have a component below zero; with those as Contrast and Saturation would: %.0f%%",
+                 100 * Double(warmOutside) / Double(warm), 100 * Double(outside) / Double(count)))
     check(colorful < 0.004, String(format: "with every Saturation at -100 they're all gray (the most chroma left: %.4f%@)", colorful, colorful > 0 ? ", " + colorfulAt : ""))
-    check(off < 0.0005, String(format: "each comes out as the color the picture can hold does (at most %.5f apart%@)", off, off > 0.0001 ? ", " + offAt : ""))
-    check(under < 0.0005, String(format: "and nothing comes out below zero (at most %.5f)", under))
-    check(steepest < 16 && steepestFar < 48, String(format: "their 8-bit neighbors stay together (at worst %.1f times as far apart, %@; of those that were no color %.1f: %@)", steepest, steepAt, steepestFar, steepFarAt))
+    check(came < 1e-9 && asCame > 100_000, String(format: "a pixel no slider reaches comes back as it came, to the bit (%d of them; at most %.6f off%@)", asCame, came, came > 0 ? ", " + cameAt : ""))
+    check(off < 0.0005 && least > -0.005 && most < 1.005 && partly > 1000,
+          String(format: "one that's reached comes back as the change to the color the picture can hold, plus a share of what it couldn't hold (%.3f to %.3f of it, %d in between; at most %.5f off that%@)", least, most, partly, off, off > 0.0001 ? ", " + offAt : ""))
+    check(kept < 0.002 && under < 0.0005, String(format: "with every color's slider well past a tenth of the way, none of it: the change alone, nothing below zero (share at most %.4f, below zero at most %.5f)", kept, under))
+    print("     what shows, from the change alone, as Warmth and Tint leave them: " + gamuts.map { String(format: "%@ %.4f", $0.name, lateIn[$0.name] ?? 0) }.joined(separator: ", "))
+    check(gamuts.allSatisfy { (lateIn[$0.name] ?? 1) < ($0.name == "ProPhoto" ? 0.08 : 0.05) }, "   which is under 0.05 (ProPhoto: 0.08)")
+    print("     the wrong way, step by step: " + gamuts.map { String(format: "%@ %.4f", $0.name, backIn[$0.name] ?? 0) }.joined(separator: ", "))
+    let backElsewhere = gamuts.filter { $0.name != "ProPhoto" }.map { backIn[$0.name] ?? 0 }.max() ?? 0
+    // (ProPhoto's numbers that are no color, as everywhere here: its figure is measured, not a promise.)
+    check(backElsewhere < 0.004 && back < 0.08 && swept > 5000, String(format: "through the part of a slider's travel where a share is kept, more of it is never less of what it does (%d colors Warmth and Tint left outside; at most %.4f the wrong way: %@)", swept, back, backAt))
+    print("     8-bit neighbors as Warmth and Tint leave them, at worst this many times as far apart: " + gamuts.map { String(format: "%@ %.1f", $0.name, steepIn[$0.name] ?? 0) }.joined(separator: ", "))
+    for (family, t) in together.enumerated() {
+        let whose = family == 0 ? "as Warmth and Tint leave them" : "as Contrast and Saturation would"
+        let limits = family == 0 ? (ratio: 18.0, far: 48.0, hair: 0.01, late: 0.08) : (ratio: 24.0, far: 48.0, hair: 0.03, late: 0.16)
+        check(t.steepest < limits.ratio && t.steepestFar < limits.far,
+              String(format: "%@, 8-bit neighbors stay together (at worst %.1f times as far apart, %@; of those that were no color %.1f: %@)", whose, t.steepest, t.steepAt, t.steepestFar, t.steepFarAt))
+        check(t.hair < limits.hair, String(format: "   two that showed as the same color, with different parts below zero, end at most %.4f apart (%@)", t.hair, t.hairAt))
+        check(t.late < limits.late, String(format: "   and where a share is kept, what shows is at most %.4f from the change alone (%@)", t.late, t.lateAt))
+    }
     // The same for pictures brighter than white, as the app runs them: an HDR photo (Display P3, a ceiling of 5),
     // and a picture kept in an extended range (sRGB's primaries, floor Rec. 2020's), with colors up to three
     // times white going in.
     let p3 = gamuts.first { $0.name == "Display P3" }!, wide = gamuts.first { $0.name == "Rec. 2020" }!, own = gamuts[0]
-    var brightColorful = 0.0, brightOff = 0.0, finite = true, dimmed = 0.0
+    var brightColorful = 0.0, brightOff = 0.0, finite = true, dimmed = 0.0, brightCame = 0.0
     for (g, floor, ceiling) in [(p3, p3, 5.0), (own, wide, 4.0)] {
         var colors: [[Double]] = []
         for (k, sat) in [(1.2, 1.0), (1.4, 1.0), (1.0, 2.0), (1.4, 2.0)] { for lift in [1.0, 1.7, 3.0] {
@@ -855,12 +1003,27 @@ do {
                 colors.append(fed(g.color(r, gr, b).map { $0 * lift }, contrast: k, saturation: sat))
             } } }
         } }
+        for (warmth, tint) in [(1.0, 1.0), (-1.0, -1.0)] { for lift in [1.0, 3.0] {
+            var plain: [[Double]] = []
+            for r in stride(from: 0, through: 255, by: 51) { for gr in stride(from: 0, through: 255, by: 51) { for b in stride(from: 0, through: 255, by: 51) {
+                plain.append(g.color(r, gr, b).map { $0 * lift })
+            } } }
+            colors += warmed(plain, warmth, tint)
+        } }
         let held = colors.map { taken($0, rows: floor.rows, back: floor.back) }
-        for (name, m) in mixes {
+        for (name, m, _) in mixes {
             let out = run(colors, m, rows: g.rows, floor: floor.rows, ceiling: ceiling), same = run(held, m, rows: g.rows, floor: floor.rows, ceiling: ceiling)
             for (i, o) in out.enumerated() {
                 if !o.allSatisfy(\.isFinite) { finite = false }
-                brightOff = max(brightOff, (0..<3).map { abs(o[$0] - same[i][$0]) }.max()! / max(1, held[i].max()!))
+                if !reached(held[i], m) {
+                    brightCame = max(brightCame, (0..<3).map { abs(o[$0] - Double(Float(colors[i][$0]))) }.max()!)
+                    continue
+                }
+                let r = (0..<3).map { colors[i][$0] - held[i][$0] }, d = (0..<3).map { o[$0] - same[i][$0] }
+                let rr = r.map { $0 * $0 }.reduce(0, +)
+                let share = rr > 1e-8 ? zip(d, r).map(*).reduce(0, +) / rr : 0
+                brightOff = max(brightOff, (0..<3).map { abs(d[$0] - share * r[$0]) }.max()! / max(1, held[i].max()!))
+                if rr > 1e-5, share < -0.002 || share > 1.002 { finite = false }
                 guard name == "every saturation -100" else { continue }
                 let l = lch(o), was = lch(held[i])
                 if l.L > 0.02 { brightColorful = max(brightColorful, l.C) }
@@ -868,8 +1031,8 @@ do {
             }
         }
     }
-    check(finite && brightColorful < 0.004 && brightOff < 0.0005 && dimmed < 0.002,
-          String(format: "the same in an HDR photo and in an extended-range picture, with colors up to three times white: all gray (%.4f), as light as they were (%.4f), as for the color the picture can hold (%.5f)", brightColorful, dimmed, brightOff))
+    check(finite && brightColorful < 0.004 && brightOff < 0.0005 && dimmed < 0.002 && brightCame < 1e-9,
+          String(format: "the same in an HDR photo and in an extended-range picture, with colors up to three times white: all gray (%.4f), as light as they were (%.4f), the change to the color the picture can hold plus a share of the rest (%.5f off), untouched as it came (%.6f)", brightColorful, dimmed, brightOff, brightCame))
     // The two the review gave: a ten-thousandth apart across zero luminance, and a dark red that stayed red.
     let pair = run([[0.1, -0.0398, 0.1], [0.1, -0.0399, 0.1], [0.5934, -0.0843, -0.0751]], gray)
     check(apart(pair[0], pair[1]) < 0.001 && lch(pair[2]).C < 0.004,

@@ -592,11 +592,19 @@ nonisolated final class EditRenderer: @unchecked Sendable {
             }
         }
 
-        // 7. Light & color, then the colors changed on their own (the whole picture's: an object has none).
-        img = applyLightAndColor(img, e)
+        // 7. Light and white balance; the colors changed on their own (the whole picture's: an object has none);
+        //    then Contrast, Saturation and Vibrance. The colors go before those three because Contrast and
+        //    Saturation work in linear light with nothing clamped, and leave dark and strong colors with a part
+        //    below zero: numbers the picture can't hold, which what comes after them (Sharpness, Noise Reduction,
+        //    a filter) still works from. The kernel takes each pixel as the color the picture can hold, so placed
+        //    after them it changed, for every pixel and once any color's slider was off zero, what those later
+        //    stages got: the whole picture shifted with the first touch of a slider. Placed here it is given the
+        //    picture's own colors, and Contrast and Saturation do to its result what they do to any picture.
+        img = applyLight(img, e)
         if let mix = e.colorMix {
             img = mix.applied(to: img, gamut: outputColorSpace(for: decoded), headroom: ColorMix.headroom(of: decoded))
         }
+        img = applyContrastAndColor(img, e)
 
         // 7a. Selected objects' own light, color and detail, on top, through their selections (soft-edged, so
         //     they fade into the rest).
@@ -919,7 +927,14 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         return recipe
     }
 
+    /// Light and color, in order: `applyLight`, then `applyContrastAndColor`. (The whole picture's own colors,
+    /// changed one at a time, go between the two: see `applyAdjustments`.)
     private func applyLightAndColor(_ input: CIImage, _ e: EditState) -> CIImage {
+        applyContrastAndColor(applyLight(input, e), e)
+    }
+
+    /// Exposure, white balance, Brightness, Highlights and Shadows.
+    private func applyLight(_ input: CIImage, _ e: EditState) -> CIImage {
         var img = input
         if e.exposure != 0 {
             img = img.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: e.exposure])
@@ -943,6 +958,12 @@ nonisolated final class EditRenderer: @unchecked Sendable {
                 "inputShadowAmount": e.shadows,
             ])
         }
+        return img
+    }
+
+    /// Contrast, Saturation and Vibrance.
+    private func applyContrastAndColor(_ input: CIImage, _ e: EditState) -> CIImage {
+        var img = input
         if e.contrast != 0 || e.saturation != 0 {
             img = img.applyingFilter("CIColorControls", parameters: [
                 kCIInputContrastKey: 1 + e.contrast * 0.4,
