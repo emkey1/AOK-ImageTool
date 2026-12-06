@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.0
 
 - **One color at a time.** Under Saturation and Vibrance in **Adjust › Color** there's now a row of eight colors: red, orange, yellow, green, aqua, blue, purple and magenta. Click one, and the three sliders under the row change just that color in the photo and leave the rest: **Saturation** makes it richer or takes it out (all the way down it's gray), **Brightness** makes it darker or lighter (up to a stop each way), and **Hue** turns it toward the color next to it. So a sky is deepened without touching the faces under it, a lawn is made less yellow, one loud jacket is calmed down. Not sure which color something is? Click **Pick** (the eyedropper) and then the thing in the photo: the sliders go to its color, and you're told when it lies between two, since a change to either then reaches it. A dot under a color marks one you've changed; double-click the color to put it back.
   - **No edges.** A color fades into its neighbors on the color wheel, so a change tails off instead of stopping at a line. Two shades next to each other stay next to each other, in the strongest blues and the lightest yellows too: nothing tears. (With a slider at its end, the very strongest colors a picture can hold are spread about ten times as far apart as they were, which can show as faint banding in a smooth run of them.) White, gray and black have no color, and these sliders leave them as they are.
