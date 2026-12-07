@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.12.0
 
 - **Stitch Pictures: with Fill, a frame you can resize.** Fill kept everything the pictures reach, however ragged, and filled all of the rest. The stitched picture now has a frame on it in Fill: drag its sides or corners in to keep less (and its inside to move it), and only what the pictures don't cover inside the frame is filled; what's outside is left out. The saved size shows under the picture, **Whole Picture** puts the frame back, a fill already made is kept when the frame is drawn in within it, and a frame the pictures cover completely is saved with no fill at all.
 - **Remove Shadows finds a shadow at the foot of a wall.** A click on shaded ground beside a wall that's in its own shade, with animals or other dark things lying in the shadow, found no shadow: the wall is as dark as the ground and was taken for part of it, and the ground beside each dark thing was taken for sunlit, the clicked spot included. Such a click is now tried once more, taking it at its word that it's in shade: the wall is told from the ground by where its surface ends and left as it is, and the ground's shadow is lifted with what lies in it, wherever on it the click falls. Only for a deep shadow (seven to thirty times), and only where the other two ways find nothing, so no click that found a shadow before finds a different one.
