@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.10.1
 
 - **Clone & Heal: no dark smear beside a jacket.** Healing a lit shirt right beside a dark jacket could leave the shirt looking shaded, as if a shadow taken out with Remove Shadows had come back. It hadn't: what's copied is the picture as it is, with the shadow removed. Heal takes its color and brightness from just outside the stroke, and where the stroke's edge lay on the jacket it took the jacket's dark and spread it across the shirt. (The Guide used to say to stay a brush width away.) Heal now goes by what most of the stroke is on. Another thing at the stroke's edge, set apart by a clear edge of its own and under less than about half of the stroke's edge, lends it no color, and the brush's soft edge no longer paints over that thing; the middle of the brush paints over whatever is under it, as before. This holds on HDR photos too, as recent iPhones take them. A soft shadow or light that changes by degrees is blended across as before. Things with only a faint edge, and a thing under about half or more of the stroke's edge, can still lend a little color: a smaller brush or Copy helps there. (A stroke painted before this stays as it is: take it back and paint it again.)
 - **Clone & Heal copies as sharply from anywhere.** Depending on where you ⌥-clicked, what was copied could come from between the picture's pixels and lose up to half its grain, so a patch looked smoother than its surroundings. It's now always copied pixel for pixel.
