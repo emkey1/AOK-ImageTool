@@ -374,4 +374,81 @@ extern "C" { namespace coreimage {
         return premultiply(float4(result, px.a));
     }
 
+    // What's brighter than white, through a filter that knows black to white only. Core Image's tone curve cuts
+    // everything above white to white, and its highlight filter, asked to darken highlights, makes what's above
+    // white brighter the further above it is: an HDR photo lost its bright parts to Brightness, and had them
+    // blown up by Highlights turned down. So such a filter is given each pixel no brighter than white
+    // (`overWhiteLowered`: a pixel whose strongest part, in the picture's own primaries, is above 1 is scaled
+    // down until that part is 1, its color as it was), and its result is scaled back up (`overWhiteRaised`).
+    // A pixel at or under white passes through both as it is.
+    //
+    // g0…g2: rows of the matrix from the working space to the picture's own color space in linear light (so a
+    //        strong color of a wide-gamut picture, which has a part above 1 in the working space, isn't taken
+    //        as brighter than white).
+    static inline float overWhite(float3 rgb, float3 g0, float3 g1, float3 g2) {
+        return max(1.0, max(dot(rgb, g0), max(dot(rgb, g1), dot(rgb, g2))));
+    }
+
+    // What a pixel `over` times white is divided by for the filter. That alone leaves its strongest part at 1
+    // in the picture's primaries, which for a strong color of a wide-gamut picture is still above 1 in the
+    // working space, where the tone curve would cut it: so further above white it is brought down until that
+    // is 1 too. (Not at white itself: there, and under it, such a color goes to the filter as it always did,
+    // and an ordinary picture renders as before. The step between is eased over a quarter of white.)
+    static inline float lowering(float3 rgb, float over) {
+        float working = max(rgb.r, max(rgb.g, rgb.b));
+        return mix(over, max(over, working), smoothstep(1.0, 1.25, over));
+    }
+
+    float4 overWhiteLowered(sample_t s, float3 g0, float3 g1, float3 g2) {
+        float4 px = unpremultiply(s);
+        float over = overWhite(px.rgb, g0, g1, g2);
+        if (over <= 1.0) { return s; }
+        return premultiply(float4(px.rgb / lowering(px.rgb, over), px.a));
+    }
+
+    // filtered: what the filter made of the lowered picture; original: the picture before it was lowered.
+    // keep:     how much of what was above white stays above it: 1 puts a pixel back as many times brighter
+    //           as it was lowered, less brings what's above white down toward white (Highlights turned down).
+    float4 overWhiteRaised(sample_t filtered, sample_t original, float3 g0, float3 g1, float3 g2, float keep) {
+        float4 px = unpremultiply(original);
+        float over = overWhite(px.rgb, g0, g1, g2);
+        if (over <= 1.0) { return filtered; }
+        float4 out = unpremultiply(filtered);
+        return premultiply(float4(out.rgb * (lowering(px.rgb, over) * (1.0 + keep * (over - 1.0)) / over), out.a));
+    }
+
+    // An HDR picture's colors kept under its own headroom (`ceiling` times white, in the picture's primaries):
+    // what its file holds. Light changes can take a highlight past it; the file would cut it off there when
+    // it's saved, so what's shown is cut off there too, each part on its own, as white is in any picture.
+    float4 keptUnder(sample_t s, float3 g0, float3 g1, float3 g2, float ceiling) {
+        float4 px = unpremultiply(s);
+        float3 own = float3(dot(px.rgb, g0), dot(px.rgb, g1), dot(px.rgb, g2));
+        if (max(own.x, max(own.y, own.z)) <= ceiling) { return s; }
+        own = min(own, float3(ceiling));
+        // (Back through the inverse of that matrix: its columns are the cross products of its rows.)
+        float3 c0 = cross(g1, g2);
+        float3 rgb = (c0 * own.x + cross(g2, g0) * own.y + cross(g0, g1) * own.z) / dot(g0, c0);
+        return premultiply(float4(rgb, px.a));
+    }
+
+
+    // Noise Reduction's finer grain (see `EditRenderer.denoised`). `fine` is the picture and `before` a smaller
+    // copy of it made this size again: what's between them is the detail only this size shows, grain included.
+    // How strong that detail is at a pixel, against `grain` (what noise alone would make it), squared.
+    float4 bandEnergy(sample_t fine, sample_t before, float grain) {
+        float3 d = fine.rgb - before.rgb;
+        float e = dot(d, d) / (3.0 * grain * grain);
+        return float4(e, e, e, 1.0);
+    }
+
+    // The picture with that detail kept where it's stronger around a pixel than noise would make it (`around`:
+    // the above, averaged over the pixel's neighbors) and taken out where it isn't, over `after`: the smaller
+    // copy with its own noise reduced, made this size again.
+    float4 bandsShrunk(sample_t fine, sample_t after, sample_t before, sample_t around) {
+        // (Where the picture is clear there's nothing to reduce, and the smaller copies' soft edges mustn't leave color there.)
+        if (fine.a <= 0.0) { return float4(0.0); }
+        float keep = clamp(1.0 - 1.0 / max(around.r, 1e-4), 0.0, 1.0);
+        return float4(after.rgb + (fine.rgb - before.rgb) * keep, fine.a);
+    }
+
 }}

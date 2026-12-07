@@ -69,6 +69,8 @@ scripts/
   make-test-images.swift         Makes the synthetic files in TestImages/
   shadow-lab.c                   Remove Shadows' engine on its own, with tracing (see its top)
   color-mix-lab.swift            The Adjust panel's color kernel on its own: checks, charts, a photo before and after
+  heal-lab.swift                 Clone & Heal's blend on its own, on made pictures and on the app's own inputs
+  smart-crop-lab.swift           Smart Crop's rule on a folder of photos, with what it kept drawn in
   archive.sh                     Archives and sends the app to be notarized
   make-dmg.sh, dmg-layout.swift  The installer (after AOK-Foray's)
 TestImages/      Generated demo photos and format samples, for the self-test
@@ -386,6 +388,8 @@ missing kernel leaves pictures unchanged, and fails the self-test).
     Brightness sets the gray it becomes (`ColorMix.band(in:edits:at:)` drops the later stages from its probe).
     Not done: clamping after light and color for every picture, colors changed or not. It would have been the
     smallest fix, and it changes how edits made in 1.9.0 render.
+    (December 2026: an HDR picture is now held under its own headroom after the adjustments, for another reason:
+    see *Light in an HDR photo* below.)
   - *An iPhone's HDR photo was cut to sRGB by any slider.* A HEIC with a gain map, decoded as HDR, comes in a
     color space with no name (“Display P3 Primaries; PQ”, some with Rec. 2020's primaries) that macOS can't make
     linear: `CGColorSpaceCreateExtendedLinearized` and `CGColorSpaceCreateLinearized` both give nil (27.2).
@@ -504,6 +508,113 @@ on a whole 12 or 49 MP picture, with all three sliders in use: 12, 47 and 200 ms
 and 29 (Saturation alone 7, 27 and 112; Hue 6, 22 and 91; Brightness 2, 6 and 21). Metal has no `degrees()` or `radians()`, and a constant at file
 scope must be `static constant`, not `static const`.
 
+**Light in an HDR photo** (`Imaging/OverWhite.swift`, three kernels in `ColorMix.metal`; December 2026). An iPhone's
+HDR photo decodes to PQ with a declared headroom (`CGImageGetContentHeadroom`: 3.0 to 4.5 on the photos looked at,
+with 3 to 20% of each brighter than white), renders to RGBAh in the same space with the same headroom, and is saved
+with `kCGImageDestinationEncodeToISOGainmap`. What was wrong, measured on gain-map ramps to 2, 3.4 and 6 times white
+(`AOK_SELFTEST_ONLY=hdr AOK_HDR_LAB=1`; `AOK_HDR_PHOTO=<photo>` for a real one, `AOK_HDR_SAVE=1` to save and read it
+back, `AOK_HDR_LOOKS=<names>` to choose the changes):
+- `CIToneCurve` (Brightness either way, Highlights turned up, Auto's curve) clamps to 0...1: everything brighter
+  than white came out white (83% off at worst).
+- `CIHighlightShadowAdjust` with a highlight amount under 1 (Highlights turned down, the Dramatic filter, Auto)
+  works as meant up to white and runs away above it: at -30, 2.0 became 2.8 and 3.0 became 6.2; at -100, 1.0 became
+  0.5 and 3.0 became 8.9.
+- Exposure, Warmth and Contrast take a pixel past the declared headroom, and ImageIO's gain map stops there (it
+  is otherwise faithful for grays: 1 to 4%). So a saved copy wasn't what the tool showed, and a vignette (which
+  runs last) darkened in the tool what the file had already cut off.
+
+What's done, both in the working space:
+- *The two filters get the picture with nothing above white, and it's put back after* (`OverWhite.kept`). A pixel
+  is divided by its strongest part in the picture's own primaries (`ColorMix.rows(into:)`) when that's over 1,
+  filtered, and multiplied back by `1 + keep × (m - 1)`. `keep` is 1 for the tone curve (as many times brighter as
+  it was) and `1 + 0.75 × min(0, highlights)` for Highlights turned down, so -100 leaves a quarter of what was
+  above white on top of what the filter makes of white (half): next to nothing above white is left. Brighter stays
+  brighter along a ramp (checked). A pixel at or under white in the picture's own primaries goes to the filter as
+  it came, so an ordinary picture renders as it did (checked to 1 of 255 against the filters applied directly, in
+  sRGB and Display P3 with its strongest colors). The tone curve cuts in the *working* space, where a strong
+  Display P3 color at white is above 1 and always was cut; above white such a color is brought down until it's 1
+  there too (`lowering` in the kernel, eased in over a quarter of white so there's no step at white). So a strong
+  color between white and a quarter over it can still be cut some, like the same color at white.
+- *An HDR picture that declares a headroom is held under it* (`OverWhite.under`, step 9a of `applyAdjustments`:
+  after the look, before crop and vignette), per channel in its own primaries, as the file will. `OverWhite.ceiling`
+  is nil for anything else, an HDR picture that declares no headroom included; and a picture that declares one and
+  has pixels past it (none seen: a gain map's content is within its headroom by construction) is cut to it by any
+  edit. A photo stored on its side is turned through Core Image as it's opened and keeps its headroom (checked). Declaring a measured headroom for each render instead was rejected: macOS's tone mapping
+  on screen goes by the declared headroom, and what a display shows can't be captured to check it.
+- Not done: the CIPhotoEffect looks (Mono, Noir, Silvertone, Chrome, Fade, Instant, Process, Transfer) clamp to
+  standard range, and are left to (a look; under full Intensity they're dissolved with the HDR picture). Colored highlights above white come back paler from any saved file,
+  edited or not (up to half off on the made orange, blue and green bands): a gain map is one number for a pixel.
+  The self-test's saved-as-shown check therefore goes by the white band and reports the colors.
+- What renders differently from 1.10.0: an HDR photo with Brightness, Highlights, Dramatic or Auto, or with any
+  change that reached past its headroom; a picture kept in an extended-range space (a float TIFF, an EXR) with
+  values over 1, which the two filters no longer cut or inflate; and an ordinary picture where Exposure or Warmth
+  (or Tint, or Auto) has pushed parts past white before Brightness, Highlights or Shadows; and an object's own
+  Brightness or Highlights, which come after the whole picture's Contrast and Saturation. Brightness's curve cut
+  each component of those to white on its own and now keeps the color: a gray still shows white (unless a later
+  step, Contrast, Saturation, a filter or the vignette, brings it back), a color blown in one component comes out
+  a few levels different ((1.4, 0.9, 0.5) at Brightness -50: about (1, 0.88, 0.44) before, (1, 0.83, 0.43) now,
+  by hand). Highlights: on a gray ramp a stop up, at 60%, 80% and 100% of it, of 255, -50 shows as before (197 255
+  255) and -100 gave 169 214 255 and gives 169 192 207 (checked, grays and that push only): what was a little past
+  white came under it before too, the brightest stayed white, and now all of it comes down in order, as long as
+  it's under five times white (at -100 a gray m times white comes out at 0.5 × (1 + 0.25 × (m - 1))).
+- macOS 15 reads and writes a gain map less exactly than macOS 27: a made ramp comes back uneven by 2% from point
+  to point (1% on 27), and the untouched photo saved and read again is 8% off in its grays (4% on 27). The checks
+  ask that an edited photo is no worse by much (4 points), and print the baseline.
+- This Mac's display (a MacBook Air's) has an HDR headroom of 2, so what a 4× photo looks like on screen is tone
+  mapped by macOS either way; the checks are on the numbers.
+
+**Sharpness and Noise Reduction** (`EditRenderer.detailed`, `denoised`; two kernels in `ColorMix.metal`; December
+2026). Reported as "don't appear to do anything". Measured with `AOK_SELFTEST_ONLY=hdr AOK_DETAIL_LAB=<photo>`
+(`AOK_DETAIL_OUT=<folder>` keeps crops), which prints for each setting how far the picture moves fitted to a window,
+at 100%, and in the small picture drawn while a slider is dragged (`ViewerModel.proxyDimension`, 2048), and adds
+noise of 6 and 14 of 255 to the photo at half size to see how much is left:
+- *Sharpness* was `CISharpenLuminance` with a radius of 1.7 of the picture's own pixels. On a 48 MP photo fitted to
+  a window, 25 moved it 0.37 of 255 with edges ×1.04, and ×1.21 at 100%; a 12 MP photo got ×1.15 fitted. The radius
+  is now `1.7 × max(1, longest side / 4032) × scale`: the same part of the picture whatever its size, and the same
+  as before up to 4032 pixels long (by the long side, not the pixel count: a 12 MP picture in 16:9 is 4608 long
+  and gets 1.14 times the radius). The 48 MP photo at 25: ×1.16 fitted, ×1.17 while dragging. The filter is true to scale
+  (the same picture at 2, 4 and 8 times the size with the radius to match gives the same result as seen, to 0.1%),
+  but the small picture is sharpened at the very pixels it's seen at, and a large one loses its finest boost when
+  it's fitted: dragging can show up to half as much again as what's left (the self-test's made picture, seen at
+  2048). Enlarge a test picture with Lanczos, not pixel by pixel, or one 8× isn't one 4× made twice as large.
+- *Noise Reduction* was `CINoiseReduction` (level 0.01 + 0.05 × amount, sharpness 0.4) in linear light on the
+  picture's own pixels. With known noise it left more than there was (6 of 255 at 25: 6.0 → 7.1; 14 at 25 and 50:
+  13.9 → 18.7 and 17.6): its sharpening sharpens the grain. Without the sharpening and in the screen's tones it
+  does reduce noise on a made picture, but on real photos it flattened texture for as much as it took out (12 MP,
+  noise of 6: 4.48 → 4.40 at best). `CIGuidedFilter` guided by the picture itself is the identity.
+  Now: the picture (in `CILinearToSRGBToneCurve` tones) is split by size, from this render's own down through the
+  size it's seen at (`seenSide`, 2048, or the picture's own when that's smaller) to an eighth of that: by halves
+  to the seen size, which is a step of its own when the render is more than a quarter larger, then three halves
+  more. A render smaller than the seen size stops at the same eighth and has fewer steps, a thumbnail none. (Both
+  curves keep values over 1 and under 0, sign and all: tried.) Between each size and the next smaller, the detail
+  (`fine - before`, where `before` is the smaller made this size again, both by Lanczos) is kept by
+  `1 - 1/e` (not under 0), where `e` is the detail's energy around the pixel (Gaussian, radius 1.5) over what
+  noise alone would make it: `grain = 0.6 × level × finer`, `level = 0.1 × amount^1.4`, and `finer` how many
+  times finer than seen that size is (to 4; under 1 below it), since white noise averages out as a picture is
+  made smaller. So the slider means a noise *as seen*, the small picture drawn while dragging goes through the
+  same sizes from 2048 down as the full one, and the sizes above it only add what it can't show. The smallest
+  size is returned as it is.
+  Measured (rms off the clean picture, of 255): the made picture, noise 6: 5.06, 1.76, 3.48 left at 25, 50, 100
+  of 6.01; noise 14: 13.48, 10.92, 3.50 of 13.91. A 12 MP photo (a 48 MP one at half size) with noise 6: 3.06 at
+  25 of 4.47; with 14: 5.38 at 50 of 10.22. A 3 MP one (a 12 MP photo at half size, full of grass): 3.78 at 50
+  of 4.48; 8.32 at 100 of 10.33. Past the noise's own level it costs more texture than it takes noise: every
+  figure above gets worse again at the next setting up. A clean 12 MP photo: edges ×0.96, ×0.87, ×0.69 fitted at
+  25, 50, 100. Dragging against settled, fitted: the same on the made picture; on the two photos the settled
+  picture has moved 0.4 to 0.5 of 255 more on average (the sizes above 2048 leak a little into what's seen).
+  Tried and dropped: the same split with `CINoiseReduction` at the seen size (worse on photos: 4.40 against
+  3.97); thresholds by the square root of `finer` (dragging and settled apart by half).
+- A photo with Sharpness set that's over 4032 pixels long, or with any Noise Reduction, renders differently from
+  1.10.0.
+- Both are sized by the whole picture, so on a tight crop the small picture drawn while dragging (the crop of a
+  2048-pixel proxy) has none of the finer sizes the settled render shows. A Live Photo's video frames are sized by
+  their own size beside the still's (`applyToFrame`), not by PhotoKit's `renderScale`, which is 1 for a frame a
+  quarter of the still's size. The Extend sheet's Generate preview passes a `scale` that's off after a quarter turn
+  or a straighten (`Extend.swift`, there before this): small, not fixed. Where a picture is clear, Noise Reduction
+  returns clear (the smaller copies' soft edges would leave color there).
+- The checks (`AOK_SELFTEST_ONLY=detail`) each failed on the old filters: known noise at every setting, a clean
+  picture's edges, grain in a picture four times the size seen fitted and while dragging, and Sharpness in
+  pictures four and eight times the size.
+
 **Clone & Heal** is the editor's `.clone` mode. A stroke (soft-edged) and the offset to where it copies from (set by the
 first stroke after an ⌥-click, then kept, as Photoshop's Aligned does) are mapped onto the decoded pixels
 (`ObjectRemover.sourcePoint` maps points as `sourceMask` maps masks), and `ObjectRemover.clone` makes the patch: Copy
@@ -566,7 +677,8 @@ then, so re-cropping meant going back to the original, which has no heals. `save
 (removals, light and color, detail, look, objects' own adjustments) goes into the copy's pixels at the picture's whole
 size, and `shape` (document fix, turns, flips, straighten, tilts, crop, and the vignette, which is laid on the final
 frame) becomes the copy's own pending edits. Everything baked is per-pixel or tied to the image as decoded, so the two
-parts render the same as the edits did in one (checked for each kind of shape and look in the clone and local
+parts render the same as the edits did in one, but for Sharpness and Noise Reduction, which look at a pixel's
+neighbors and are done before a straighten or tilt in the copy and after it in the tool: close, not to the bit (checked for each kind of shape and look in the clone and local
 self-test groups). `copyParts` is nil, and the copy is saved as it shows, for a turn or flip alone (nothing to lose),
 a crop past the image (Extend's fill belongs to its frame), a cutout or a background; `saveCopy` also skips it for a
 photo from Photos (the copy leaves for the library). With a tool's copies off no copy is saved at all: the work stays
@@ -584,6 +696,7 @@ the way it was) and says how far each is from what the tool showed, and from the
 (Core Image to extended linear sRGB), as the lab's second line does: drawn into an 8-bit sRGB context, CoreGraphics
 tone-maps each by its color space, and a copy looked 7 of 255 off on average that is 0.6 off. On a 48 MP HDR HEIC and
 a 1024-pixel HDR JPEG (December 2026), in 64-pixel cells, of 255:
+(These three are as measured before the HDR light fix of the same month; what it changed is in the last one.)
 - crop and straightening alone, or with a vignette, or with Exposure and Highlights changed: the two ways of saving
   are 0.1 to 0.3 apart on average, 4 at worst;
 - Exposure and Highlights changed and a vignette over it: 0.7 (HEIC) and 1.5 (JPEG) on average, 20 at worst, in blown
@@ -592,7 +705,10 @@ a 1024-pixel HDR JPEG (December 2026), in 64-pixel cells, of 255:
   them after, so they come out up to half a stop darker under the vignette;
 - not from this change, and the same both ways of saving: with Exposure and Highlights changed, a saved HDR copy isn't
   what the tool showed (1.3 on average on the HEIC, 5.0 on the JPEG, 16 to 44 at worst), where it's 0.6 with the light
-  left alone. The file can't hold what the light changes make of the highlights. Not looked into further.
+  left alone. The file can't hold what the light changes make of the highlights. (Looked into since, and fixed:
+  see *Light in an HDR photo* above. The same replay on the 48 MP HEIC with crop, light changes and a vignette
+  together, afterwards: saved whole against the tool 0.8 on average and 3.7 at worst, highlights to 3.3× white and
+  0.08 stops apart at most.)
 
 `-extendTest -change <image> <out.png> <x> <y> "<instruction>"` runs it headlessly
 (`MASK_OUT` saves the selection), and `-extendTest -interpret "<instruction>"…` shows how instructions are read.
@@ -935,7 +1051,7 @@ The self-test uses its own temporary storage and restores any preferences it cha
 
 The Guide's and the README's screenshots come from `-debugScene viewer|grid|adjust|adjust-object|colors|presets|pictureonly|intelligence|info|stack-open|crop|crop-grid|select|select-alone|select-touchup|select-adjust|remove|change|clone|shadow|shadow-lift|shadow-paint|fixblur|blackwhite|newimage|combine|stitch` (`shadow` opens Remove Shadows with the brush over `-debugPoint x,y` (0 to 1 from the top left), `shadow-lift` clicks there and `shadow-paint` circles the lower left: on a demo photo given a shadow with `-extendTest -castShadow`, as the Guide's picture is, Harbor Village; `select` opens Select Object and clicks a spot chosen for Red Fox, where the fox is (`showSceneForGuide` in `ObjectSelectEditor`), `select-alone` shows it on its own, and `select-touchup`, the Guide's picture, has part of it painted out and being painted back in; `select-adjust` opens Adjust Objects on selecting an object, and `combine` Combine Pictures with Mountain Lake behind; `crop` opens the Crop tool on the picture tilted a little, and `crop-grid` shows the finer grid a dragged slider brings up; `adjust-object` selects the picture's subject and adjusts it on its own; `colors` scrolls the Adjust panel to the eight colors, with the blues deepened and the greens' hue turned; `presets` saves two presets in the run's temporary storage and puts the first on the picture; `pictureonly` is F's full screen as far as a window in the background can show it, with the toolbar, sidebar, inspector and filmstrip put away and the picture on black, but the window left a window). The tool scenes set the tool part way through on particular demo photos (`showSceneForGuide` in `RemoveObjectsEditor`: the boat in Sailboat outlined, the apple in Fruit Bowl selected with "green" typed, a Clone & Heal stroke over Desert Canyon's shrubs); `newimage` opens New Image from Description and paints its previews; `stack-open` wants a folder with a stack in it. They're captured with `screencapture -l` of the window (with its sheet, for the sheets), with `-debugAppearance light|dark` and `-debugWindowSize 1280x800`. Runs with any of these switches use temporary storage and never save preferences. The screenshots were taken with a copy of the app under its own bundle ID, so its recents and window positions stay apart from yours. The demo photos in them were generated by the app's own model.
 
-In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|shadow|hdr|wb|colors|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`colors`: the Adjust panel's eight colors, each changed on its own; `local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `hdr`: a 48-megapixel gain-map JPEG made on the spot, decoded as the viewer decodes it and drawn by CoreGraphics twenty times (macOS 27.2.1 reads past the end of ImageIO's buffer for such a picture, which took 1.8.0 down from the Info panel's histogram; `ImageDecoder.detached` copies its pixels out, which the check counts, since without the copy the run ends in that fault only about every other time); `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer and GFPGAN archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
+In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|smartcrop|shadow|hdr|detail|wb|colors|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`colors`: the Adjust panel's eight colors, each changed on its own; `local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `hdr`: a 48-megapixel gain-map JPEG made on the spot, decoded as the viewer decodes it and drawn by CoreGraphics twenty times (macOS 27.2.1 reads past the end of ImageIO's buffer for such a picture, which took 1.8.0 down from the Info panel's histogram; `ImageDecoder.detached` copies its pixels out, which the check counts, since without the copy the run ends in that fault only about every other time); it also makes gain-map ramps to several times white and checks what Brightness, Highlights, the headroom, saving and a vignette do with what's brighter than white; `detail`: Sharpness and Noise Reduction on a made picture, with known noise and at several sizes; `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer and GFPGAN archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
 
 **Full screen (F)** hides the toolbar with the window's own `NSToolbar.isVisible`, not SwiftUI's `.toolbar(.hidden, for: .windowToolbar)`: on macOS 27 the SwiftUI modifier empties the toolbar but keeps its height, which would leave a blank band across the top of the screen. The self-test covers the model's side; the window's side (really going full screen, a window that was already full screen, F during a slideshow, the pointer at the top of the screen) is checked by hand in the macOS 15 VM, where plain keys like F pass through VNC.
 

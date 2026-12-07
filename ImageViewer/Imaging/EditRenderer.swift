@@ -435,9 +435,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     /// (and uncropped, so a spot is found by where it is before the crop). For the eyedropper and Auto.
     func whiteBalanceInput(_ decoded: DecodedImage, edits e: EditState, maxDimension: CGFloat?) -> CIImage {
         var img = makeImage(decoded, edits: e, maxDimension: maxDimension, stage: .geometry)
-        if e.autoEnhance {
-            for (name, params) in autoRecipe(for: decoded) { img = img.applyingFilter(name, parameters: params) }
-        }
+        if e.autoEnhance { img = applyAuto(img, decoded) }
         return img
     }
 
@@ -447,10 +445,15 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     /// Extend are for the still only.
     func applyToFrame(_ frame: CIImage, edits e: EditState, still: DecodedImage, renderScale: CGFloat) -> CIImage {
         var img = normalized(frame)
+        // What Sharpness and Noise Reduction are sized by is how large this frame is beside the still, whatever
+        // `renderScale` says: a Live Photo's video frames are a quarter to a half of the still's size at a
+        // `renderScale` of 1, and sized as the still they'd get two to four times the reach.
+        let stillLongest = max(still.pixelSize.width, still.pixelSize.height), frameLongest = max(img.extent.width, img.extent.height)
+        let scale = stillLongest >= 1 && frameLongest >= 1 && frameLongest.isFinite ? frameLongest / stillLongest : renderScale
         if let q = e.perspective { img = perspectiveCorrected(img, q) }
         img = straightenedAndTilted(applyOrientation(img, e), e)
         let frameRect = img.extent
-        img = applyAdjustments(img, e, decoded: still, scale: renderScale)
+        img = applyAdjustments(img, e, decoded: still, scale: scale)
         if let c = e.crop, !e.cropExtendsBeyondImage {
             let rect = Self.pixelRect(c, in: frameRect).integral.intersection(img.extent)
             if rect.width >= 1, rect.height >= 1 { img = img.cropped(to: rect) }
@@ -585,12 +588,9 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     private func applyAdjustments(_ input: CIImage, _ e: EditState, decoded: DecodedImage, scale: CGFloat,
                                   locals: [(adjustment: LocalAdjustment, mask: CIImage)] = []) -> CIImage {
         var img = input
+        let gamut = outputColorSpace(for: decoded), longest = max(decoded.pixelSize.width, decoded.pixelSize.height)
         // 6. Auto enhance.
-        if e.autoEnhance {
-            for (name, params) in autoRecipe(for: decoded) {
-                img = img.applyingFilter(name, parameters: params)
-            }
-        }
+        if e.autoEnhance { img = applyAuto(img, decoded) }
 
         // 7. Light and white balance; the colors changed on their own (the whole picture's: an object has none);
         //    then Contrast, Saturation and Vibrance. The colors go before those three because Contrast and
@@ -600,9 +600,9 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         //    after them it changed, for every pixel and once any color's slider was off zero, what those later
         //    stages got: the whole picture shifted with the first touch of a slider. Placed here it is given the
         //    picture's own colors, and Contrast and Saturation do to its result what they do to any picture.
-        img = applyLight(img, e)
+        img = applyLight(img, e, gamut: gamut)
         if let mix = e.colorMix {
-            img = mix.applied(to: img, gamut: outputColorSpace(for: decoded), headroom: ColorMix.headroom(of: decoded))
+            img = mix.applied(to: img, gamut: gamut, headroom: ColorMix.headroom(of: decoded))
         }
         img = applyContrastAndColor(img, e)
 
@@ -610,7 +610,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         //     they fade into the rest).
         for (local, mask) in locals {
             let ext = img.extent
-            let changed = detailed(applyLightAndColor(img, local.edits), local.edits, scale: scale)
+            let changed = detailed(applyLightAndColor(img, local.edits, gamut: gamut), local.edits, scale: scale, longest: longest)
             img = changed.applyingFilter("CIBlendWithMask", parameters: [
                 kCIInputBackgroundImageKey: img,
                 kCIInputMaskImageKey: mask,
@@ -618,33 +618,110 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         }
 
         // 8. Detail.
-        img = detailed(img, e, scale: scale)
+        img = detailed(img, e, scale: scale, longest: longest)
 
         // 9. Look.
         if e.filter != .none {
-            let filtered = applyPreset(e.filter, to: img)
+            let filtered = applyPreset(e.filter, to: img, gamut: gamut)
             img = e.filterIntensity >= 0.999 ? filtered : img.applyingFilter("CIDissolveTransition", parameters: [
                 kCIInputTargetImageKey: filtered, kCIInputTimeKey: e.filterIntensity,
             ])
         }
+
+        // 9a. An HDR picture stays under its own headroom, which is all its file holds: Exposure, Contrast or
+        //     Warmth can take a highlight past it, and the file, when it's saved, cuts it off there. So what's
+        //     shown is cut off there too (and before the vignette, which only darkens: a tool's copy of a cropped
+        //     picture is saved without its vignette and shown with it, and must show as the picture did).
+        if let ceiling = OverWhite.ceiling(of: decoded) { img = OverWhite.under(img, ceiling: ceiling, gamut: gamut) }
         return img
     }
 
-    /// Noise reduction and sharpening (`scale`: the image's size relative to the source).
-    private func detailed(_ input: CIImage, _ e: EditState, scale: CGFloat) -> CIImage {
+    /// The picture's long side as it's looked at fitted to a window, in pixels (the size the picture is made
+    /// while a slider is dragged): what Sharpness and Noise Reduction are sized by, so that they show the same
+    /// in a 12 and a 48 megapixel photo, and while dragging as afterwards.
+    static let seenSide: CGFloat = 2048
+
+    /// Noise reduction and sharpening. `scale`: the image's size relative to the source, whose long side is
+    /// `longest` pixels.
+    ///
+    /// Both go by the picture as it's seen, not by its pixels. Sharpness had a radius of 1.7 pixels whatever the
+    /// picture's size: in a 48 megapixel photo fitted to a window that is under half a pixel of the screen, and
+    /// nothing showed. Its radius now grows with pictures more than 4032 pixels long (a 12 megapixel photo), up
+    /// to which it is as it was. Noise Reduction was Core Image's filter with its own sharpening on: with a noise
+    /// that's known it left more of it than there was (it sharpened what it didn't take for noise), and on a
+    /// large picture its few pixels' reach showed only while dragging. It's now done size by size (`denoised`),
+    /// in the screen's tones rather than in light (where a threshold is too coarse for shadows and too fine for
+    /// highlights): from this render's size down to an eighth of the size the picture is seen at, so that grain
+    /// that shows with the picture fitted goes, and so does the finer grain that shows zoomed in.
+    private func detailed(_ input: CIImage, _ e: EditState, scale: CGFloat, longest: CGFloat) -> CIImage {
         var img = input
+        // How many times finer than the picture as seen this render is (1 while dragging, 4 for a 48 megapixel
+        // photo in full; under 1 for a small export).
+        let seen = min(Self.seenSide, max(longest, 1))
+        let finer = max(longest * scale, 1) / seen
         if e.noiseReduction > 0 {
-            img = img.applyingFilter("CINoiseReduction", parameters: [
-                "inputNoiseLevel": 0.01 + e.noiseReduction * 0.05, kCIInputSharpnessKey: 0.4,
-            ])
+            let level = 0.1 * pow(e.noiseReduction, 1.4)
+            let ext = img.extent
+            let tones = img.applyingFilter("CILinearToSRGBToneCurve")
+            // The sizes it's run at, as factors of this render: its own, halves of that down to the size it's seen
+            // at, and halves of that down to an eighth of it (noise isn't only in the finest grain). A render smaller
+            // than the picture as seen stops at the same size, so it has fewer; one an eighth of it has none.
+            var factors: [CGFloat] = [1]
+            if finer > 1.25 {
+                let last = 1 / finer
+                while factors[factors.count - 1] / 2 > last * 1.4 { factors.append(factors[factors.count - 1] / 2) }
+                factors.append(last)
+            }
+            let least = 0.9 / (8 * finer)
+            while factors[factors.count - 1] / 2 >= least, max(ext.width, ext.height) * factors[factors.count - 1] > 64 { factors.append(factors[factors.count - 1] / 2) }
+            img = denoised(tones, factors: factors[...], level: level, finer: finer).applyingFilter("CISRGBToneCurveToLinear").cropped(to: ext)
         }
         if e.sharpness > 0 {
             img = img.applyingFilter("CISharpenLuminance", parameters: [
-                kCIInputSharpnessKey: e.sharpness * 1.2, kCIInputRadiusKey: max(0.5, 1.7 * scale),
+                kCIInputSharpnessKey: e.sharpness * 1.2, kCIInputRadiusKey: max(0.5, 1.7 * max(1, longest / 4032) * scale),
             ])
         }
         return img
     }
+
+    /// `image` (in the screen's tones) with its noise reduced. `factors` are the sizes it's done at, relative to
+    /// `image`'s own: the last is the size the picture is seen at, where the whole of the reduction that shows
+    /// in a window is done, the same for the small picture drawn while a slider is dragged and for this one.
+    /// The sizes before it each add only the grain a smaller picture can't show: the detail between a size and
+    /// the next is kept where it's stronger than noise would make it and taken out where it isn't.
+    /// `level` is the threshold for the picture as seen. Finer sizes have more noise to a pixel (it averages out
+    /// as a picture is made smaller), so their grain is measured against more; a small export gets less.
+    private func denoised(_ image: CIImage, factors: ArraySlice<CGFloat>, level: Double, finer: CGFloat) -> CIImage {
+        guard let own = factors.first else { return image }
+        let ext = image.extent
+        guard let next = factors.dropFirst().first, let kernels = Self.bandKernels else { return image }
+        let s = next / own
+        let small = image.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: s, kCIInputAspectRatioKey: 1])
+            .cropped(to: CGRect(x: ext.minX * s, y: ext.minY * s, width: ext.width * s, height: ext.height * s))
+        let cleaned = denoised(small, factors: factors.dropFirst().map { $0 / next }[...], level: level, finer: finer * s)
+        func enlarged(_ part: CIImage) -> CIImage {
+            part.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: 1 / s, kCIInputAspectRatioKey: 1])
+        }
+        let before = enlarged(small), after = enlarged(cleaned)
+        let grain = 0.6 * level * Double(min(finer, 4))
+        guard let energy = kernels.energy.apply(extent: ext, arguments: [image, before, grain]) else { return image }
+        let around = energy.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 1.5]).cropped(to: ext)
+        return kernels.shrunk.apply(extent: ext, arguments: [image, after, before, around]) ?? image
+    }
+
+    private static let bandKernels: (energy: CIColorKernel, shrunk: CIColorKernel)? = {
+        guard let url = Bundle.main.url(forResource: "default", withExtension: "metallib"), let data = try? Data(contentsOf: url),
+              let energy = try? CIColorKernel(functionName: "bandEnergy", fromMetalLibraryData: data),
+              let shrunk = try? CIColorKernel(functionName: "bandsShrunk", fromMetalLibraryData: data) else {
+            NSLog("Noise Reduction: the kernels could not be made")
+            return nil
+        }
+        return (energy, shrunk)
+    }()
+
+    /// Whether Noise Reduction's kernels are there (the self-test checks; without them it leaves pictures as they are).
+    static var canReduceNoise: Bool { bandKernels != nil }
+
 
     /// A black and white version of `picture` (a rendered image; Black & White makes a copy).
     func blackAndWhite(_ picture: CGImage, _ bw: BlackAndWhite) -> CGImage? {
@@ -912,6 +989,25 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         return CIImage(cgImage: cg)
     }
 
+    /// Auto enhance: Core Image's own recipe for the picture. Its tone curve and highlight filter, when it has
+    /// them, are given nothing brighter than white (see `OverWhite`).
+    private func applyAuto(_ input: CIImage, _ decoded: DecodedImage) -> CIImage {
+        var img = input
+        let gamut = outputColorSpace(for: decoded)
+        for (name, params) in autoRecipe(for: decoded) {
+            switch name {
+            case "CIToneCurve":
+                img = OverWhite.kept(img, gamut: gamut) { $0.applyingFilter(name, parameters: params) }
+            case "CIHighlightShadowAdjust":
+                let amount = (params["inputHighlightAmount"] as? NSNumber)?.doubleValue ?? 1
+                img = OverWhite.kept(img, gamut: gamut, keep: OverWhite.keep(highlights: amount - 1)) { $0.applyingFilter(name, parameters: params) }
+            default:
+                img = img.applyingFilter(name, parameters: params)
+            }
+        }
+        return img
+    }
+
     private func autoRecipe(for decoded: DecodedImage) -> [(String, [String: Any])] {
         if let hit = lock.withLock({ autoRecipes[decoded.url] }) { return hit }
         let base = baseImage(decoded, maxDimension: 1024)
@@ -929,12 +1025,14 @@ nonisolated final class EditRenderer: @unchecked Sendable {
 
     /// Light and color, in order: `applyLight`, then `applyContrastAndColor`. (The whole picture's own colors,
     /// changed one at a time, go between the two: see `applyAdjustments`.)
-    private func applyLightAndColor(_ input: CIImage, _ e: EditState) -> CIImage {
-        applyContrastAndColor(applyLight(input, e), e)
+    private func applyLightAndColor(_ input: CIImage, _ e: EditState, gamut: CGColorSpace) -> CIImage {
+        applyContrastAndColor(applyLight(input, e, gamut: gamut), e)
     }
 
-    /// Exposure, white balance, Brightness, Highlights and Shadows.
-    private func applyLight(_ input: CIImage, _ e: EditState) -> CIImage {
+    /// Exposure, white balance, Brightness, Highlights and Shadows. `gamut`: the picture's own color space.
+    /// What's brighter than white (an HDR photo's highlights, or what Exposure pushed there) is left as bright
+    /// by Brightness and by Highlights turned up, and brought down by Highlights turned down: see `OverWhite`.
+    private func applyLight(_ input: CIImage, _ e: EditState, gamut: CGColorSpace) -> CIImage {
         var img = input
         if e.exposure != 0 {
             img = img.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: e.exposure])
@@ -944,19 +1042,23 @@ nonisolated final class EditRenderer: @unchecked Sendable {
             let b = e.brightness * 0.12
             let h = max(0, e.highlights) * 0.1
             func clamp(_ v: Double) -> Double { min(max(v, 0), 1) }
-            img = img.applyingFilter("CIToneCurve", parameters: [
-                "inputPoint0": CIVector(x: 0, y: 0),
-                "inputPoint1": CIVector(x: 0.25, y: clamp(0.25 + b * 0.8)),
-                "inputPoint2": CIVector(x: 0.5, y: clamp(0.5 + b)),
-                "inputPoint3": CIVector(x: 0.75, y: clamp(0.75 + b * 0.7 + h)),
-                "inputPoint4": CIVector(x: 1, y: 1),
-            ])
+            img = OverWhite.kept(img, gamut: gamut) {
+                $0.applyingFilter("CIToneCurve", parameters: [
+                    "inputPoint0": CIVector(x: 0, y: 0),
+                    "inputPoint1": CIVector(x: 0.25, y: clamp(0.25 + b * 0.8)),
+                    "inputPoint2": CIVector(x: 0.5, y: clamp(0.5 + b)),
+                    "inputPoint3": CIVector(x: 0.75, y: clamp(0.75 + b * 0.7 + h)),
+                    "inputPoint4": CIVector(x: 1, y: 1),
+                ])
+            }
         }
         if e.highlights < 0 || e.shadows != 0 {
-            img = img.applyingFilter("CIHighlightShadowAdjust", parameters: [
-                "inputHighlightAmount": 1 + min(0, e.highlights),
-                "inputShadowAmount": e.shadows,
-            ])
+            img = OverWhite.kept(img, gamut: gamut, keep: OverWhite.keep(highlights: e.highlights)) {
+                $0.applyingFilter("CIHighlightShadowAdjust", parameters: [
+                    "inputHighlightAmount": 1 + min(0, e.highlights),
+                    "inputShadowAmount": e.shadows,
+                ])
+            }
         }
         return img
     }
@@ -977,7 +1079,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         return img
     }
 
-    private func applyPreset(_ preset: FilterPreset, to img: CIImage) -> CIImage {
+    private func applyPreset(_ preset: FilterPreset, to img: CIImage, gamut: CGColorSpace) -> CIImage {
         switch preset {
         case .none:
             return img
@@ -994,8 +1096,9 @@ nonisolated final class EditRenderer: @unchecked Sendable {
                 "inputNeutral": CIVector(x: 5200, y: -4), "inputTargetNeutral": CIVector(x: 6500, y: 0),
             ])
         case .dramatic:
-            return img
-                .applyingFilter("CIHighlightShadowAdjust", parameters: ["inputHighlightAmount": 0.7, "inputShadowAmount": 0.25])
+            return OverWhite.kept(img, gamut: gamut, keep: OverWhite.keep(highlights: -0.3)) {
+                $0.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputHighlightAmount": 0.7, "inputShadowAmount": 0.25])
+            }
                 .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.85, kCIInputContrastKey: 1.22, kCIInputBrightnessKey: -0.02])
         case .mono: return img.applyingFilter("CIPhotoEffectMono")
         case .noir: return img.applyingFilter("CIPhotoEffectNoir")

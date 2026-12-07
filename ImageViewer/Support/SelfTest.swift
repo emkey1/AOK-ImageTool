@@ -1035,6 +1035,26 @@ enum SelfTest {
             if name == "Red Fox" { foxCrop = c }
         }
         print("  •\(list)")
+        // A lab, not a check: `AOK_SMARTCROP_PHOTO=<a photo>` says what Vision saw in it and what's answered
+        // (boxes as x and y from–to, of the picture, y from the top), with `AOK_SMARTCROP_BYHAND=x0,y0,x1,y1` how
+        // much of a crop made by hand it shares.
+        if let path = ProcessInfo.processInfo.environment["AOK_SMARTCROP_PHOTO"],
+           let d = try? ImageDecoder.decode(url: URL(fileURLWithPath: path), page: 0, allowHDR: false),
+           let proxy = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 1024, stage: .beforeCrop)?.image {
+            func says(_ r: CGRect) -> String { String(format: "x %.2f–%.2f, y %.2f–%.2f (%.0f%%)", r.minX, r.maxX, r.minY, r.maxY, area(r) * 100) }
+            let seen = await SmartCrop.see(proxy), s = CGSize(width: proxy.width, height: proxy.height)
+            print("  lab: attention \(seen.attention.map(says).joined(separator: "; ")); subjects \(seen.subjects.map(says).joined(separator: "; "))")
+            let answer = SmartCrop.answer(seen, size: s)
+            if case .crop(let c) = answer {
+                var line = "  lab: a crop: \(says(c)); the rule before: \(before(seen, s) ? "a crop" : "well framed")"
+                if let v = ProcessInfo.processInfo.environment["AOK_SMARTCROP_BYHAND"]?.split(separator: ",").compactMap({ Double($0) }), v.count == 4 {
+                    line += String(format: "; shares %.0f%% with the one made by hand", shared(c, CGRect(x: v[0], y: v[1], width: v[2] - v[0], height: v[3] - v[1])) * 100)
+                }
+                print(line)
+            } else {
+                print("  lab: \(answer); the rule before: \(before(seen, s) ? "a crop" : "well framed")")
+            }
+        }
         check(looked == names.count && now * 2 >= looked && cut == 0,
               "of \(looked) test photos \(now) get a crop (the rule before: \(was)), none cutting a subject Vision found (\(cut) do)")
         check(foxCrop.map { $0.minX > 0.2 && $0.maxX > 0.97 } ?? false,
@@ -1646,6 +1666,7 @@ enum SelfTest {
         let bands = ColorMix.Band.allCases
 
         check(ColorMix.kernel != nil, "the kernel that changes the colors is in the app")
+        check(OverWhite.isAvailable && EditRenderer.canReduceNoise, "and so are the kernels that keep what's brighter than white through Brightness and Highlights, and Noise Reduction's")
 
         // OKLab lightness, chroma and hue (degrees) of a linear sRGB color, and back: as the kernel has them.
         func lch(_ c: [Double]) -> (L: Double, C: Double, h: Double) {
@@ -3572,6 +3593,560 @@ enum SelfTest {
         }
     }
 
+    /// An HDR photo's light through the Adjust panel, on photos made here as a phone makes them (a gain map over
+    /// ramps of white, an orange, a blue and a green up to 2, 3.4 and 6 times white), so what each point should
+    /// come to is known: Brightness and Highlights turned up leave what's brighter than white as bright (Core
+    /// Image's tone curve cut it all to white); Highlights turned down brings it down (its highlight filter
+    /// made it brighter, up to eight times); nothing is taken past the photo's own headroom, so the file saved
+    /// holds what was shown, also when a vignette is put over the saved picture afterwards (a tool's copy of a
+    /// cropped photo); and an ordinary picture, sRGB or Display P3, renders as it did.
+    /// (`AOK_SELFTEST_ONLY=hdr` runs these too.)
+    private static func hdrLightChecks(out: URL) async {
+        guard let wide = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3), let p3 = CGColorSpace(name: CGColorSpace.displayP3),
+              let sRGB = CGColorSpace(name: CGColorSpace.sRGB), let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return check(false, "color spaces") }
+        let w = 512, h = 64
+        let bandColors: [[Float]] = [[1, 1, 1], [1, 0.25, 0.1], [0.1, 0.35, 1], [0.2, 1, 0.3]]
+        func floats(_ image: CGImage?) -> [Float] {
+            var p = [Float](repeating: 0, count: w * h * 4)
+            guard let image, image.width == w, image.height == h else { return p }
+            ImageDecoder.ciContext.render(CIImage(cgImage: image), toBitmap: &p, rowBytes: w * 16, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBAf, colorSpace: linear)
+            return p
+        }
+        func render(_ d: DecodedImage, _ change: (inout EditState) -> Void) -> CGImage? {
+            var e = EditState(); change(&e)
+            return EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image
+        }
+        let xs = Array(stride(from: 16, to: w, by: 16))
+        func at(_ p: [Float], _ x: Int, _ band: Int) -> [Double] { let i = ((band * h / 4 + h / 8) * w + x) * 4; return (0..<3).map { Double(p[i + $0]) } }
+        var made = 0, headrooms = ""
+        var cut = 0.0                       // 1: how far what's above white is from where it was (a share of it), at worst
+        var backwardAt = "nowhere"
+        var ownBackward = 0.0, ownRough = 0.0   // how far the photo as read steps back along its ramp, and from point to point off a straight run (macOS 15 reads a gain map less evenly)
+        var raisedBy = 0.0, notDown = 10.0, backward = 0.0   // 2: Highlights down: above where it was; how much of the top is left; a step down along the ramp
+        var past = 0.0, savedOff = 0.0, plainOff = 0.0, colorOff = 0.0, vignetteOff = 0.0   // 3, 4
+        var detailOff = 0.0
+        var turnedOnes: [(own: Double, turned: Double, stillHDR: Bool)] = []
+        for peak in [2.0, 3.4, 6.0] {
+            var px = [Float](repeating: 1, count: w * h * 4)
+            for y in 0..<h { for x in 0..<w { for k in 0..<3 { px[(y * w + x) * 4 + k] = bandColors[y * 4 / h][k] * Float(x) / Float(w - 1) * Float(peak) } } }
+            let hdrImage = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: wide)
+            let sdr = hdrImage.applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+            let url = out.appendingPathComponent("light-\(peak).heic")
+            guard (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: sdr, to: url, format: .RGBA8, colorSpace: p3, options: [.hdrImage: hdrImage])) != nil,
+                  let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true), photo.isHDR, photo.cgImage.width == w, photo.cgImage.contentHeadroom > 1.2 else { continue }
+            made += 1
+            let H = Double(photo.cgImage.contentHeadroom)
+            let turned = ImageDecoder.oriented(photo.cgImage, .right, deep: true)
+            turnedOnes.append((H, Double(turned.contentHeadroom), turned.width == photo.cgImage.height && ImageDecoder.isHDR(turned)))
+            headrooms += String(format: " %.2f", H)
+            let rows = ColorMix.rows(into: EditRenderer.shared.outputColorSpace(for: photo))
+            /// A color's strongest part in the photo's own primaries: how many times white it is.
+            func top(_ c: [Double]) -> Double { rows.map { Double($0.x) * c[0] + Double($0.y) * c[1] + Double($0.z) * c[2] }.max()! }
+            let was = floats(render(photo) { $0.exposure = 0.006 })   // (an edit that can't be seen: through the renderer)
+            // The white band: the one whose parts are alike, whichever way up the picture was written.
+            let white = (0..<4).min { a, b in let p = at(was, w / 2, a), q = at(was, w / 2, b); return p.max()! - p.min()! < q.max()! - q.min()! }!
+            // 1. Brightness, and Highlights turned up.
+            for change in [{ $0.brightness = 0.5 }, { $0.brightness = -0.5 }, { $0.highlights = 0.5 }] as [(inout EditState) -> Void] {
+                let now = floats(render(photo, change))
+                // (A strong color just above white is still cut a little, as it is at white and under it: from a quarter above.)
+                for band in 0..<4 { for x in xs where top(at(was, x, band)) > (band == white ? 1.1 : 1.3) { cut = max(cut, abs(top(at(now, x, band)) / top(at(was, x, band)) - 1)) } }
+            }
+            // 2. Highlights turned down.
+            for amount in [-0.3, -1.0] {
+                let now = floats(render(photo) { $0.highlights = amount })
+                for band in 0..<4 { for x in xs where top(at(was, x, band)) > 1.02 { raisedBy = max(raisedBy, top(at(now, x, band)) / top(at(was, x, band)) - 1) } }
+                for (a, b) in zip(xs, xs.dropFirst()) where at(now, a, white)[1] - at(now, b, white)[1] > backward {
+                    backward = at(now, a, white)[1] - at(now, b, white)[1]
+                    backwardAt = String(format: "Highlights %.0f, where the photo is %.2f then %.2f and comes out %.3f then %.3f", amount * 100, at(was, a, white)[1], at(was, b, white)[1], at(now, a, white)[1], at(now, b, white)[1])
+                }
+                for (a, b) in zip(xs, xs.dropFirst()) { ownBackward = max(ownBackward, at(was, a, white)[1] - at(was, b, white)[1]) }
+                for i in 1..<(xs.count - 1) where at(was, xs[i], white)[1] > 0.2 { ownRough = max(ownRough, abs(at(was, xs[i], white)[1] - (at(was, xs[i - 1], white)[1] + at(was, xs[i + 1], white)[1]) / 2) / at(was, xs[i], white)[1]) }
+                if amount == -1 { notDown = min(notDown, 1 - at(now, xs.last!, white)[1] / at(was, xs.last!, white)[1]) }
+            }
+            // 3. Under its headroom, and saved as shown.
+            // (Along the white band. A strong color far above white comes back from any file a little paler, edited
+            // or not: the gain map ImageIO writes is one number a pixel. `colorOff` says how much, for the notes.)
+            func apart(_ a: [Float], _ b: [Float], bands: [Int]? = nil) -> Double {
+                var worst = 0.0
+                for band in bands ?? [white] { for x in xs { let p = at(a, x, band), q = at(b, x, band); for k in 0..<3 { worst = max(worst, abs(p[k] - q[k]) / max(1, abs(p[k]))) } } }
+                return worst
+            }
+            func saved(_ image: CGImage?, _ format: ExportFormat) -> DecodedImage? {
+                guard let image else { return nil }
+                let to = out.appendingPathComponent("light-saved." + (format == .heic ? "heic" : "jpg"))
+                try? FileManager.default.removeItem(at: to)
+                guard (try? ImageWriter.write(image, to: to, format: format, quality: 0.92, sourceProperties: [:], metadata: .removeAll)) != nil else { return nil }
+                return try? ImageDecoder.decode(url: to, page: 0, allowHDR: true)
+            }
+            for format in [ExportFormat.heic, .jpeg] {
+                let back = floats(saved(render(photo) { $0.exposure = 0.006 }, format)?.cgImage)
+                plainOff = max(plainOff, apart(was, back)); colorOff = max(colorOff, apart(was, back, bands: [0, 1, 2, 3]))
+            }
+            if ProcessInfo.processInfo.environment["AOK_HDR_BANDS"] != nil, let copy = saved(render(photo) { $0.exposure = 0.006 }, .heic) {
+                let back = floats(copy.cgImage)
+                for band in 0..<4 {
+                    print("    band \(band) to \(peak): " + stride(from: 64, to: w, by: 64).map { x in
+                        let a = at(was, x, band), b = at(back, x, band)
+                        return String(format: "%.2f %.2f %.2f → %.2f %.2f %.2f", a[0], a[1], a[2], b[0], b[1], b[2])
+                    }.joined(separator: " | "))
+                }
+            }
+            // (Warmth makes the white band a color, which no file gives back exactly above white: it's for the headroom alone.)
+            for (n, change) in ([{ $0.exposure = 1 }, { $0.exposure = 0.3; $0.highlights = -0.3 }, { $0.contrast = 0.5 }, { $0.filter = .dramatic },
+                                 { $0.exposure = 2; $0[mix: .orange, .brightness] = 1 }, { $0.temperature = 0.5; $0.exposure = 0.5 }] as [(inout EditState) -> Void]).enumerated() {
+                let shown = render(photo, change), now = floats(shown)
+                for band in 0..<4 { for x in xs { past = max(past, top(at(now, x, band)) / H - 1) } }
+                if n < 5 { for format in [ExportFormat.heic, .jpeg] { savedOff = max(savedOff, apart(now, floats(saved(shown, format)?.cgImage))) } }
+            }
+            // 4. A vignette over the picture saved without it (a tool's copy of a cropped photo keeps its vignette
+            //    as its own edit) is the picture as it was shown with both.
+            let both = floats(render(photo) { $0.exposure = 1; $0.vignette = 0.5 })
+            if let whole = saved(render(photo) { $0.exposure = 1 }, .heic) { vignetteOff = max(vignetteOff, apart(both, floats(render(whole) { $0.vignette = 0.5 }))) } else { vignetteOff = 9 }
+            // Sharpness and Noise Reduction leave what's above white as bright.
+            let detailed = floats(render(photo) { $0.sharpness = 1; $0.noiseReduction = 1 })
+            for x in xs.dropFirst(2).dropLast(2) where at(was, x, white)[1] > 0.2 { detailOff = max(detailOff, abs(at(detailed, x, white)[1] / at(was, x, white)[1] - 1)) }
+        }
+        guard made > 0 else { return print("  • an HDR photo with a gain map couldn't be made or isn't decoded as HDR here: its light not checked") }
+        check(made == 3 && cut < 0.03, String(format: "Brightness, and Highlights turned up, leave what's brighter than white in an HDR photo as bright (%d photos made, headroom%@; at most %.1f%% off)", made, headrooms, cut * 100))
+        // (A hundredth of white. On macOS 15 a made ramp is read less evenly, 2% from point to point against 1% on macOS 27, and at
+        // -100, where a part 1.9 times white comes out at 0.6, that shows as 0.006: nothing to see, and not there on macOS 27.)
+        check(raisedBy < 0.01 && notDown > 0.3 && backward < 0.01,
+              String(format: "Highlights turned down brings what's brighter than white down and nothing up (at most %.1f%% above where it was; at -100 the brightest is %.0f%% lower; brighter stays brighter along a ramp: %.3f back at most, the photo as read %.3f, uneven by %.1f%%; ", raisedBy * 100, notDown * 100, backward, ownBackward, ownRough * 100) + backwardAt + ")")
+        // (How exactly a gain map gives a photo back is the system's: 4% on macOS 27, 8% on macOS 15. What's asked is that an edited one is no worse by much.)
+        check(past < 0.02 && savedOff < plainOff + 0.04 && plainOff < 0.10,
+              String(format: "light changes take nothing past the photo's own headroom (%.1f%% past, at most), and saved as HEIC or JPEG it's what was shown (grays %.1f%% off at worst, where the photo unchanged is %.1f%% off; its strong colors above white, unchanged, up to %.0f%%)", past * 100, savedOff * 100, plainOff * 100, colorOff * 100))
+        check(vignetteOff < plainOff + 0.04, String(format: "a vignette over the picture saved without it is the picture shown with both (%.1f%% off at worst)", vignetteOff * 100))
+        // (Cut to white, the top of the tallest ramp would be 80% off. Sharpness does sharpen an uneven ramp's steps: 2% on macOS 27, 3% on macOS 15.)
+        check(detailOff < 0.06, String(format: "Sharpness and Noise Reduction leave what's brighter than white as bright (%.1f%% off at most)", detailOff * 100))
+
+        // A photo stored on its side is turned as it's opened, through Core Image: it has to keep its headroom, or
+        // nothing holds it under it (most photos taken upright are stored that way).
+        check(!turnedOnes.isEmpty && turnedOnes.allSatisfy { abs($0.own - $0.turned) < 0.01 && $0.stillHDR },
+              "an HDR photo turned upright as it's opened keeps its headroom (" + turnedOnes.map { String(format: "%.2f turned %.2f", $0.own, $0.turned) }.joined(separator: ", ") + ")")
+
+        // An ordinary picture renders as it did: these filters on their own, as before December 2026.
+        var same = 0, looked = 0, worst = 0
+        var pushed: [(name: String, was: [Int], now: [Int])] = []
+        for (name, space) in [("srgb", sRGB), ("p3", p3)] {
+            let sw = 256, sh = 96
+            var px = [UInt8](repeating: 255, count: sw * sh * 4)
+            // Ramps of gray, red, green, blue, and two mixed colors, to the space's strongest.
+            let bands: [[Double]] = [[1, 1, 1], [1, 0, 0], [0, 1, 0], [0, 0, 1], [1, 0.6, 0.1], [0.2, 0.9, 1]]
+            for y in 0..<sh { for x in 0..<sw { for k in 0..<3 { px[(y * sw + x) * 4 + k] = UInt8((bands[y * 6 / sh][k] * Double(x)).rounded()) } } }
+            guard let provider = CGDataProvider(data: Data(px) as CFData),
+                  let image = CGImage(width: sw, height: sh, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: sw * 4, space: space, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                      provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { continue }
+            let url = out.appendingPathComponent("light-\(name).png")
+            guard (try? ImageWriter.writeAsIs(image, to: url, format: .png, quality: 1)) != nil, let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true) else { continue }
+            func bytes(_ image: CGImage?) -> [UInt8] {
+                var p = [UInt8](repeating: 0, count: sw * sh * 4)
+                guard let image, image.width == sw, image.height == sh else { return p }
+                ImageDecoder.ciContext.render(CIImage(cgImage: image), toBitmap: &p, rowBytes: sw * 4, bounds: CGRect(x: 0, y: 0, width: sw, height: sh), format: .RGBA8, colorSpace: space)
+                return p
+            }
+            func curve(_ b: Double, _ hi: Double) -> [String: Any] {
+                func clamp(_ v: Double) -> Double { min(max(v, 0), 1) }
+                return ["inputPoint0": CIVector(x: 0, y: 0), "inputPoint1": CIVector(x: 0.25, y: clamp(0.25 + b * 0.8)), "inputPoint2": CIVector(x: 0.5, y: clamp(0.5 + b)),
+                        "inputPoint3": CIVector(x: 0.75, y: clamp(0.75 + b * 0.7 + hi)), "inputPoint4": CIVector(x: 1, y: 1)]
+            }
+            let base = CIImage(cgImage: d.cgImage)
+            let cases: [((inout EditState) -> Void, CIImage)] = [
+                ({ $0.brightness = 0.5 }, base.applyingFilter("CIToneCurve", parameters: curve(0.06, 0))),
+                ({ $0.brightness = -0.7 }, base.applyingFilter("CIToneCurve", parameters: curve(-0.084, 0))),
+                ({ $0.highlights = 0.5 }, base.applyingFilter("CIToneCurve", parameters: curve(0, 0.05))),
+                ({ $0.highlights = -0.3 }, base.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputHighlightAmount": 0.7, "inputShadowAmount": 0.0])),
+                ({ $0.highlights = -1; $0.shadows = 0.4 }, base.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputHighlightAmount": 0.0, "inputShadowAmount": 0.4])),
+                ({ $0.filter = .dramatic }, base.applyingFilter("CIHighlightShadowAdjust", parameters: ["inputHighlightAmount": 0.7, "inputShadowAmount": 0.25])
+                    .applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 0.85, kCIInputContrastKey: 1.22, kCIInputBrightnessKey: -0.02])),
+            ]
+            if name == "srgb" {
+                for (label, amount) in [("-50", 0.5), ("-100", 0.0)] {
+                    let was = bytes(EditRenderer.shared.createCGImage(base.applyingFilter("CIExposureAdjust", parameters: [kCIInputEVKey: 1.0])
+                        .applyingFilter("CIHighlightShadowAdjust", parameters: ["inputHighlightAmount": amount, "inputShadowAmount": 0.0]), like: d))
+                    let now = bytes(render(d) { $0.exposure = 1; $0.highlights = amount - 1 })
+                    func gray(_ p: [UInt8]) -> [Int] { [153, 204, 255].map { Int(p[(8 * sw + $0) * 4 + 1]) } }
+                    pushed.append((label, gray(was), gray(now)))
+                }
+            }
+            for (change, expected) in cases {
+                looked += 1
+                let a = bytes(render(d, change)), b = bytes(EditRenderer.shared.createCGImage(expected, like: d))
+                let far = zip(a, b).map { abs(Int($0) - Int($1)) }.max() ?? 255
+                worst = max(worst, far)
+                if far <= 1 { same += 1 }
+            }
+        }
+        check(looked == 12 && same == looked, "an ordinary picture, sRGB or Display P3 with its strongest colors, renders as before with Brightness, Highlights, Shadows and the Dramatic filter (\(same) of \(looked) the same; \(worst) of 255 apart at worst)")
+        // What does differ in an ordinary picture: where Exposure has pushed it past white before Highlights gets
+        // to it. Up to half way down it shows as before (white). All the way down, the filter alone brought what was
+        // a little past white under it and left the brightest white; now all of it comes down, in order.
+        check(pushed.count == 2 && pushed.allSatisfy { $0.now[0] <= $0.now[1] && $0.now[1] <= $0.now[2] } && pushed[0].now == pushed[0].was
+              && pushed[1].was[2] >= 254 && pushed[1].now[2] < 250 && pushed[1].now[1] < pushed[1].now[2],
+              "in an ordinary picture, where Exposure has pushed parts past white, Highlights at -50 shows as before and at -100 brings the brightest back under white too, in order (a gray ramp a stop up, at 60%, 80% and 100% of it: " +
+              pushed.map { "at \($0.name) it was \($0.was.map(String.init).joined(separator: " ")), now \($0.now.map(String.init).joined(separator: " "))" }.joined(separator: "; ") + ")")
+    }
+
+    /// Sharpness and Noise Reduction, on pictures made here: with noise that's known, Noise Reduction leaves
+    /// less of it at every setting (Core Image's filter with its own sharpening left more) and a good part of it
+    /// gone; grain as seen with the picture fitted to a window is reduced in a large picture as in a small one;
+    /// Sharpness shows as much in a picture twice as large, seen fitted; and what shows while a slider is
+    /// dragged (the picture made small first) is what shows when it's let go. (`AOK_SELFTEST_ONLY=detail` runs
+    /// just these.)
+    private static func detailChecks(out: URL) async {
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        let w = 1024, h = 768
+        // A picture with flat parts, slopes, edges and fine texture: soft at its edges, as a photo is.
+        var scene = CIImage(color: CIColor(red: 0.45, green: 0.5, blue: 0.55)).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+        if let slope = CIFilter(name: "CILinearGradient", parameters: ["inputPoint0": CIVector(x: 0, y: 0), "inputColor0": CIColor(red: 0.15, green: 0.2, blue: 0.3),
+                                                                      "inputPoint1": CIVector(x: CGFloat(w), y: CGFloat(h)), "inputColor1": CIColor(red: 0.85, green: 0.8, blue: 0.7)])?.outputImage {
+            scene = slope.cropped(to: scene.extent)
+        }
+        for (i, r) in [CGRect(x: 80, y: 90, width: 260, height: 200), CGRect(x: 420, y: 60, width: 180, height: 300), CGRect(x: 680, y: 140, width: 250, height: 160), CGRect(x: 120, y: 420, width: 330, height: 250)].enumerated() {
+            let colors = [CIColor(red: 0.85, green: 0.3, blue: 0.2), CIColor(red: 0.1, green: 0.1, blue: 0.12), CIColor(red: 0.95, green: 0.95, blue: 0.9), CIColor(red: 0.2, green: 0.55, blue: 0.3)]
+            scene = CIImage(color: colors[i]).cropped(to: r).composited(over: scene)
+        }
+        if let checks = CIFilter(name: "CICheckerboardGenerator", parameters: ["inputCenter": CIVector(x: 0, y: 0), "inputColor0": CIColor(red: 0.62, green: 0.6, blue: 0.5), "inputColor1": CIColor(red: 0.4, green: 0.42, blue: 0.5),
+                                                                              "inputWidth": 6, "inputSharpness": 1])?.outputImage {
+            scene = checks.cropped(to: CGRect(x: 560, y: 400, width: 380, height: 300)).composited(over: scene)
+        }
+        scene = scene.clampedToExtent().applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: 0.8]).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))
+        func bytes(_ ci: CIImage, _ bw: Int, _ bh: Int) -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: bw * bh * 4)
+            ImageDecoder.ciContext.render(ci, toBitmap: &px, rowBytes: bw * 4, bounds: CGRect(x: 0, y: 0, width: bw, height: bh), format: .RGBA8, colorSpace: sRGB)
+            return px
+        }
+        func picture(_ px: [UInt8], _ pw: Int, _ ph: Int) -> CGImage? {
+            CGDataProvider(data: Data(px) as CFData).flatMap {
+                CGImage(width: pw, height: ph, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: pw * 4, space: sRGB, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                        provider: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+            }
+        }
+        /// A picture through a file, as the app reads one.
+        func decoded(_ image: CGImage?, _ name: String) -> DecodedImage? {
+            let url = out.appendingPathComponent("detail-\(name).png")
+            guard let image, (try? ImageWriter.writeAsIs(image, to: url, format: .png, quality: 1)) != nil else { return nil }
+            return try? ImageDecoder.decode(url: url, page: 0, allowHDR: true)
+        }
+        /// `image` made `times` as large (soft, as a large photo is at its pixels). The same picture at any `times`,
+        /// as seen: enlarged pixel by pixel instead, one eight times the size isn't one four times the size made
+        /// twice as large, and the same sharpening shows a third less in it.
+        func enlarged(_ image: CGImage, _ times: Int) -> CGImage? {
+            let ci = CIImage(cgImage: image).clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: Double(times), kCIInputAspectRatioKey: 1])
+            return ImageDecoder.ciContext.createCGImage(ci, from: CGRect(x: 0, y: 0, width: image.width * times, height: image.height * times), format: .RGBA8, colorSpace: sRGB)
+        }
+        /// A picture as seen fitted: made `1/times` as large.
+        func fitted(_ image: CGImage?, _ times: Int) -> [UInt8] {
+            guard let image else { return [UInt8](repeating: 0, count: w * h * 4) }
+            let ci = times == 1 ? CIImage(cgImage: image) : CIImage(cgImage: image).applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: 1 / Double(times), kCIInputAspectRatioKey: 1])
+            return bytes(ci, w, h)
+        }
+        func rms(_ a: [UInt8], _ b: [UInt8]) -> Double {
+            var s = 0.0
+            for i in 0..<(w * h) { for k in 0..<3 { let d = Double(a[i * 4 + k]) - Double(b[i * 4 + k]); s += d * d } }
+            return (s / Double(w * h * 3)).squareRoot()
+        }
+        func edges(_ a: [UInt8], _ w: Int = w, _ h: Int = h) -> Double {
+            var sum = 0.0
+            for y in 0..<(h - 1) { for x in 0..<(w - 1) { let i = (y * w + x) * 4 + 1; sum += abs(Double(a[i + 4]) - Double(a[i])) + abs(Double(a[i + w * 4]) - Double(a[i])) } }
+            return sum / Double((w - 1) * (h - 1))
+        }
+        func render(_ d: DecodedImage?, proxy: Bool = false, _ change: (inout EditState) -> Void) -> CGImage? {
+            guard let d else { return nil }
+            var e = EditState(); change(&e)
+            return EditRenderer.shared.renderSync(d, edits: e, maxDimension: proxy ? ViewerModel.proxyDimension : nil)?.image
+        }
+        let clean = bytes(scene, w, h)
+        guard let cleanImage = picture(clean, w, h), let cleanPhoto = decoded(cleanImage, "clean") else { return check(false, "a picture to test detail on") }
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func gauss() -> Double {
+            func u() -> Double { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Double(seed >> 11) / Double(1 << 53) }
+            return (-2 * log(max(u(), 1e-12))).squareRoot() * cos(2 * .pi * u())
+        }
+        // 1. Noise that's known.
+        var more = 0.0, left: [Double] = [], grain = "", noisyImages: [Double: CGImage] = [:]
+        for sigma in [6.0, 14.0] {
+            var noisy = clean
+            for i in 0..<(w * h) { for k in 0..<3 { noisy[i * 4 + k] = UInt8(max(0, min(255, (Double(clean[i * 4 + k]) + sigma * gauss()).rounded()))) } }
+            guard let image = picture(noisy, w, h), let d = decoded(image, "noisy-\(Int(sigma))") else { continue }
+            noisyImages[sigma] = image
+            let before = rms(clean, fitted(d.cgImage, 1))
+            var best = 10.0
+            for amount in [0.25, 0.5, 1.0] {
+                let after = rms(clean, fitted(render(d) { $0.noiseReduction = amount }, 1))
+                more = max(more, after / before - 1); best = min(best, after / before)
+                grain += String(format: " %.0f at %.0f: %.2f→%.2f;", sigma, amount * 100, before, after)
+            }
+            left.append(best)
+        }
+        check(left.count == 2 && more < 0.02 && left.allSatisfy { $0 < 0.6 },
+              "Noise Reduction leaves less of a known noise at every setting, and under six tenths of it at its best (noise of 6 and 14 of 255, off the clean picture before and after:\(grain))")
+        // 2. A clean picture keeps its edges.
+        let smoothed = fitted(render(cleanPhoto) { $0.noiseReduction = 0.5 }, 1)
+        check(rms(clean, smoothed) < 2.5 && edges(smoothed) / edges(clean) > 0.8,
+              String(format: "at 50 it changes a clean picture little and keeps its edges (%.2f of 255 off; edges %.0f%% as strong)", rms(clean, smoothed), edges(smoothed) / edges(clean) * 100))
+        // 3. Grain in a picture four times the size (16 times the pixels), as seen fitted: reduced as in the small one.
+        var large = "", largeLeft = 10.0, dragged = 10.0
+        if let noisy = noisyImages[14.0], let big = enlarged(noisy, 4), let d = decoded(big, "noisy-large") {
+            let before = rms(clean, fitted(d.cgImage, 4))
+            for amount in [0.5, 1.0] {
+                let after = rms(clean, fitted(render(d) { $0.noiseReduction = amount }, 4))
+                largeLeft = min(largeLeft, after / before)
+                large += String(format: " at %.0f: %.2f→%.2f;", amount * 100, before, after)
+                // What shows while the slider is dragged (the picture made small first) against that: both fitted.
+                if amount == 0.5, let small = render(d, proxy: true, { $0.noiseReduction = amount }) {
+                    let shown = bytes(CIImage(cgImage: small).applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: Double(w) / Double(small.width), kCIInputAspectRatioKey: 1]), w, h)
+                    dragged = abs(rms(clean, shown) - after) / before
+                    large += String(format: " (while dragging %.2f);", rms(clean, shown))
+                }
+            }
+        }
+        check(largeLeft < 0.75 && dragged < 0.2,
+              "grain in a picture four times the size is reduced as seen fitted to a window (under three quarters left:\(large)), and what shows while the slider is dragged is what's left when it's let go (\(String(format: "%.0f%%", dragged * 100)) of the grain apart)")
+        // 4. Sharpness, in a picture four times the size and in one eight times, each seen fitted to a window
+        //    twice the small picture's size (as a 12 or 48 megapixel photo is on a screen: a few of its pixels to one).
+        var gains: [Double] = [], draggedGain = 0.0
+        let sw = w * 2, sh = h * 2
+        func seen(_ image: CGImage?) -> [UInt8] {
+            guard let image else { return [UInt8](repeating: 0, count: sw * sh * 4) }
+            return bytes(CIImage(cgImage: image).applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: Double(sw) / Double(image.width), kCIInputAspectRatioKey: 1]), sw, sh)
+        }
+        /// How strong a picture's edges are: by the square of each step, so that its few real edges count and the
+        /// rounding of its smooth slopes (most of its steps, and sharpened too) doesn't.
+        func steps(_ a: [UInt8]) -> Double {
+            var sum = 0.0
+            for y in 0..<(sh - 1) { for x in 0..<(sw - 1) { let i = (y * sw + x) * 4 + 1, dx = Double(a[i + 4]) - Double(a[i]), dy = Double(a[i + sw * 4]) - Double(a[i]); sum += dx * dx + dy * dy } }
+            return sum.squareRoot()
+        }
+        for times in [4, 8] {
+            guard let big = enlarged(cleanImage, times), let d = decoded(big, "soft-\(times)") else { continue }
+            gains.append(steps(seen(render(d) { $0.sharpness = 0.5 })) / steps(seen(d.cgImage)))
+            // (While dragging: the picture made small first. An edit that can't be seen stands in for none.)
+            if times == 8, let a = render(d, proxy: true, { $0.exposure = 0.006 }), let b = render(d, proxy: true, { $0.sharpness = 0.5 }) {
+                draggedGain = steps(seen(b)) / steps(seen(a))
+            }
+        }
+        // (The small picture drawn while dragging is sharpened at the very pixels it's seen at here, the large one
+        // at finer ones, of which the finest are lost when it's fitted: so dragging shows up to half as much again,
+        // at this size. Sized in the picture's own pixels, as it was, dragging showed four times what was left.)
+        check(gains.count == 2 && gains[0] > 1.04 && abs(gains[1] - gains[0]) < 0.25 * (gains[0] - 1) && abs(draggedGain - gains[1]) < 0.6 * (gains[1] - 1),
+              String(format: "Sharpness at 50 shows as much in a picture twice as large again, seen fitted (edges ×%.3f and ×%.3f), and while the slider is dragged (×%.3f)", gains.first ?? 0, gains.last ?? 0, draggedGain))
+    }
+
+    /// A lab, not a check (`AOK_SELFTEST_ONLY=hdr AOK_HDR_LAB=1`): what saving does to an HDR picture's light.
+    /// Gray ramps up to several times white, written as a phone writes them (a gain map), read as the viewer
+    /// reads them, with light changes, saved as HEIC and JPEG and read again: at points along the ramp, the
+    /// light the picture has as edited beside what the saved file gives back. `AOK_HDR_PHOTO=<photo>` does the
+    /// same for a real photo, by how bright each pixel is as edited.
+    private static func hdrSaveLab(out: URL) async {
+        guard let wide = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3), let p3 = CGColorSpace(name: CGColorSpace.displayP3),
+              let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return }
+        var looks: [(String, (inout EditState) -> Void)] = [
+            ("as it is", { _ in }),
+            ("Auto", { $0.autoEnhance = true }),
+            ("Exposure +0.3, Highlights -30", { $0.exposure = 0.3; $0.highlights = -0.3 }),
+            ("Exposure +1", { $0.exposure = 1 }),
+            ("Exposure -1", { $0.exposure = -1 }),
+            ("Highlights -30", { $0.highlights = -0.3 }),
+            ("Highlights -100", { $0.highlights = -1 }),
+            ("Highlights +50", { $0.highlights = 0.5 }),
+            ("Brightness +50", { $0.brightness = 0.5 }),
+            ("Brightness -50", { $0.brightness = -0.5 }),
+            ("Contrast +50", { $0.contrast = 0.5 }),
+            ("Contrast -50", { $0.contrast = -0.5 }),
+            ("Shadows +50", { $0.shadows = 0.5 }),
+            ("Shadows -50", { $0.shadows = -0.5 }),
+            ("Saturation +50", { $0.saturation = 0.5 }),
+            ("Vibrance +50", { $0.vibrance = 0.5 }),
+            ("Warmer", { $0.temperature = 0.5 }),
+            ("Tint +50", { $0.tint = 0.5 }),
+            ("Sharpness 100", { $0.sharpness = 1 }),
+            ("Noise Reduction 100", { $0.noiseReduction = 1 }),
+            ("Vignette 50", { $0.vignette = 0.5 }),
+            ("Oranges' brightness +50", { $0[mix: .orange, .brightness] = 0.5 }),
+        ]
+        for preset in FilterPreset.allCases where preset != .none { looks.append(("filter \(preset)", { $0.filter = preset })) }
+        if let only = ProcessInfo.processInfo.environment["AOK_HDR_LOOKS"] { looks = looks.filter { only.split(separator: ",").contains(Substring($0.0)) } }
+        func floats(_ image: CGImage, scale: CGFloat = 1) -> (px: [Float], w: Int, h: Int) {
+            let ci = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+            let w = max(1, Int(ci.extent.width)), h = max(1, Int(ci.extent.height))
+            var p = [Float](repeating: 0, count: w * h * 4)
+            ImageDecoder.ciContext.render(ci, toBitmap: &p, rowBytes: w * 16, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBAf, colorSpace: linear)
+            return (p, w, h)
+        }
+        func saved(_ image: CGImage, _ format: ExportFormat, _ name: String) -> DecodedImage? {
+            let url = out.appendingPathComponent(name + "." + (format == .heic ? "heic" : "jpg"))
+            try? FileManager.default.removeItem(at: url)
+            guard (try? ImageWriter.write(image, to: url, format: format, quality: 0.92, sourceProperties: [:], metadata: .removeAll)) != nil else { return nil }
+            return try? ImageDecoder.decode(url: url, page: 0, allowHDR: true)
+        }
+        func kind(_ image: CGImage) -> String {
+            String(format: "%d-bit %@, headroom %.2f", image.bitsPerComponent, (image.colorSpace?.name as String?) ?? "unnamed space", image.contentHeadroom)
+        }
+        if let path = ProcessInfo.processInfo.environment["AOK_HDR_PHOTO"] {
+            guard let photo = try? ImageDecoder.decode(url: URL(fileURLWithPath: path), page: 0, allowHDR: true) else { return print("  (lab: couldn't read the photo)") }
+            print("  lab: the photo as read: \(photo.cgImage.width)×\(photo.cgImage.height), \(kind(photo.cgImage))")
+            let edges: [Double] = [0, 0.02, 0.05, 0.1, 0.2, 0.35, 0.5, 0.7, 0.9, 1.0, 1.25, 1.6, 2, 2.5, 3.2, 4, 5, 6.5, 8, 11, 16, 1000]
+            let s = min(1, 1500 / CGFloat(max(photo.cgImage.width, photo.cgImage.height)))
+            for (name, change) in looks {
+                var e = EditState(); change(&e)
+                guard let shown = EditRenderer.shared.renderSync(photo, edits: e, maxDimension: nil)?.image else { continue }
+                let a = floats(shown, scale: s)
+                var lums = (0..<(a.w * a.h)).map { 0.2126 * Double(a.px[$0 * 4]) + 0.7152 * Double(a.px[$0 * 4 + 1]) + 0.0722 * Double(a.px[$0 * 4 + 2]) }
+                lums.sort()
+                let over = Double(lums.count - (lums.firstIndex { $0 > 1.02 } ?? lums.count)) / Double(max(lums.count, 1)) * 100
+                print(String(format: "  lab: %@: as edited %@; brighter than white %.1f%% of it; its brightest (the 99.9th hundredth) %.2f×, the very brightest %.2f×", name, kind(shown), over, lums[min(lums.count - 1, lums.count * 999 / 1000)], lums.last ?? 0))
+                if ProcessInfo.processInfo.environment["AOK_HDR_SAVE"] == nil { continue }
+                for format in [ExportFormat.heic, .jpeg] {
+                    guard let copy = saved(shown, format, "photo-lab") else { print("    \(format): not saved"); continue }
+                    let b = floats(copy.cgImage, scale: s)
+                    guard a.w == b.w, a.h == b.h else { print("    \(format): another size"); continue }
+                    var n = [Double](repeating: 0, count: edges.count - 1), sa = n, sb = n, sdr = 0.0
+                    for i in 0..<(a.w * a.h) {
+                        func y(_ p: [Float]) -> Double { 0.2126 * Double(p[i * 4]) + 0.7152 * Double(p[i * 4 + 1]) + 0.0722 * Double(p[i * 4 + 2]) }
+                        let ya = y(a.px), yb = y(b.px)
+                        guard let bin = edges.indices.dropLast().last(where: { ya >= edges[$0] }) else { continue }
+                        n[bin] += 1; sa[bin] += ya; sb[bin] += yb
+                        sdr += abs(pow(max(0, min(ya, 1)), 1 / 2.2) - pow(max(0, min(yb, 1)), 1 / 2.2)) * 255
+                    }
+                    let total = n.reduce(0, +)
+                    let rows = n.indices.filter { n[$0] > 0 }.map { String(format: "%.2f→%.2f (%.1f%%)", sa[$0] / n[$0], sb[$0] / n[$0], n[$0] / total * 100) }
+                    print(String(format: "    %@ as read %@; on an SDR screen %.2f of 255 apart on average; by brightness as edited → as saved (share): ", "\(format)", kind(copy.cgImage), sdr / max(total, 1)) + rows.joined(separator: ", "))
+                }
+            }
+            return
+        }
+        let w = 512, h = 64
+        for peak in [2.0, 3.4, 6.0] {
+            var px = [Float](repeating: 1, count: w * h * 4)
+            for y in 0..<h { for x in 0..<w { for k in 0..<3 { px[(y * w + x) * 4 + k] = Float(x) / Float(w - 1) * Float(peak) } } }
+            let hdrImage = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: wide)
+            let sdr = hdrImage.applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+            let url = out.appendingPathComponent("ramp-\(peak).heic")
+            guard (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: sdr, to: url, format: .RGBA8, colorSpace: p3, options: [.hdrImage: hdrImage])) != nil,
+                  let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true) else { print("  (lab: no ramp to \(peak))"); continue }
+            print("  lab: a ramp to \(peak)× white, as read: \(kind(photo.cgImage))\(photo.isHDR ? "" : " (not HDR)")")
+            // Where along the ramp to look: these many times white in the file.
+            let marks = [0.1, 0.25, 0.5, 0.75, 0.9, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 3.4, 4.0, 5.0, 6.0].filter { $0 <= peak }
+            func along(_ image: CGImage) -> [Double] {
+                let f = floats(image)
+                return marks.map { Double(f.px[((h / 2) * w + Int(($0 / peak * Double(w - 1)).rounded())) * 4]) }
+            }
+            func row(_ v: [Double]) -> String { v.map { String(format: "%5.2f", $0) }.joined(separator: " ") }
+            print("    in the file:      " + row(marks))
+            for (name, change) in looks {
+                var e = EditState(); change(&e)
+                guard let shown = EditRenderer.shared.renderSync(photo, edits: e, maxDimension: nil)?.image else { continue }
+                print("    \(name): as edited (\(kind(shown)))")
+                print("      as edited:      " + row(along(shown)))
+                if ProcessInfo.processInfo.environment["AOK_HDR_SAVE"] == nil { continue }
+                for format in [ExportFormat.heic, .jpeg] {
+                    guard let copy = saved(shown, format, "ramp-lab") else { print("      \(format): not saved"); continue }
+                    print("      saved as \(format == .heic ? "HEIC" : "JPEG"): " + row(along(copy.cgImage)) + "   (\(kind(copy.cgImage)))")
+                }
+            }
+        }
+    }
+
+    /// A lab, not a check (`AOK_SELFTEST_ONLY=hdr AOK_DETAIL_LAB=<a picture>`): what Sharpness and Noise Reduction
+    /// change. The picture with each at several settings beside the picture without, as it's seen fitted to a
+    /// window (1600 pixels) and at 100% (its middle): how far apart on average and at the 95th hundredth, of
+    /// 255, and how much stronger its edges are (the mean step between neighbors). Then the same picture with
+    /// noise added (known, so what's left of it can be counted). `AOK_DETAIL_OUT=<folder>` keeps crops to look at.
+    private static func detailLab(_ source: URL, out: URL) async {
+        guard let photo = try? ImageDecoder.decode(url: source, page: 0, allowHDR: true) else { return print("  (lab: couldn't read the picture)") }
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        let keep = ProcessInfo.processInfo.environment["AOK_DETAIL_OUT"].map { URL(fileURLWithPath: $0) }
+        if let keep { try? FileManager.default.createDirectory(at: keep, withIntermediateDirectories: true) }
+        /// Gray levels (0...255, as seen: sRGB) of a part of a picture, `side` pixels at most.
+        func seen(_ image: CGImage, fit: Bool, side: Int = 1600) -> (g: [Float], w: Int, h: Int) {
+            var ci = CIImage(cgImage: image)
+            if fit {
+                let s = min(1, CGFloat(side) / max(ci.extent.width, ci.extent.height))
+                if s < 1 { ci = ci.applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: s, kCIInputAspectRatioKey: 1]) }
+            } else {
+                let w = min(CGFloat(side), ci.extent.width), h = min(CGFloat(side) * 0.75, ci.extent.height)
+                ci = ci.cropped(to: CGRect(x: ((ci.extent.width - w) / 2).rounded(), y: ((ci.extent.height - h) / 2).rounded(), width: w, height: h))
+            }
+            let r = ci.extent.integral, w = Int(r.width), h = Int(r.height)
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            ImageDecoder.ciContext.render(ci, toBitmap: &px, rowBytes: w * 4, bounds: r, format: .RGBA8, colorSpace: sRGB)
+            return ((0..<(w * h)).map { 0.2126 * Float(px[$0 * 4]) + 0.7152 * Float(px[$0 * 4 + 1]) + 0.0722 * Float(px[$0 * 4 + 2]) }, w, h)
+        }
+        func edges(_ a: (g: [Float], w: Int, h: Int)) -> Double {
+            var sum = 0.0
+            for y in 0..<(a.h - 1) { for x in 0..<(a.w - 1) { let i = y * a.w + x; sum += Double(abs(a.g[i + 1] - a.g[i]) + abs(a.g[i + a.w] - a.g[i])) } }
+            return sum / Double(max(1, (a.w - 1) * (a.h - 1)))
+        }
+        func apart(_ a: (g: [Float], w: Int, h: Int), _ b: (g: [Float], w: Int, h: Int)) -> String {
+            guard a.w == b.w, a.h == b.h else { return "another size" }
+            var d = zip(a.g, b.g).map { abs($0 - $1) }
+            let mean = d.reduce(0, +) / Float(max(d.count, 1))
+            d.sort()
+            return String(format: "%.2f on average, %.1f at the 95th hundredth, edges ×%.2f", mean, d[d.count * 95 / 100], edges(b) / max(edges(a), 1e-9))
+        }
+        func rms(_ a: (g: [Float], w: Int, h: Int), _ b: (g: [Float], w: Int, h: Int)) -> Double {
+            guard a.w == b.w, a.h == b.h else { return -1 }
+            return (zip(a.g, b.g).reduce(0.0) { $0 + Double(($1.0 - $1.1) * ($1.0 - $1.1)) } / Double(max(a.g.count, 1))).squareRoot()
+        }
+        func rendered(_ d: DecodedImage, proxy: Bool = false, _ change: (inout EditState) -> Void) -> CGImage? {
+            var e = EditState(); change(&e)
+            return e.isIdentity ? d.cgImage : EditRenderer.shared.renderSync(d, edits: e, maxDimension: proxy ? ViewerModel.proxyDimension : nil)?.image
+        }
+        func crop(_ image: CGImage?, _ name: String) {
+            guard let keep, let image else { return }
+            let w = min(900, image.width), h = min(600, image.height)
+            guard let part = image.cropping(to: CGRect(x: (image.width - w) / 2, y: (image.height - h) / 2, width: w, height: h)) else { return }
+            try? ImageWriter.writeAsIs(part, to: keep.appendingPathComponent(name + ".png"), format: .png, quality: 1)
+        }
+        print("  lab: \(photo.cgImage.width)×\(photo.cgImage.height)\(photo.isHDR ? " HDR" : "")")
+        guard let plain = rendered(photo, { _ in }) else { return }
+        crop(plain, "plain")
+        let plainFit = seen(plain, fit: true), plainFull = seen(plain, fit: false)
+        let plainProxy = rendered(photo, proxy: true) { $0.exposure = 0.006 }.map { seen($0, fit: true) }
+        for (name, change) in [("Sharpness 25", { $0.sharpness = 0.25 }), ("Sharpness 50", { $0.sharpness = 0.5 }), ("Sharpness 100", { $0.sharpness = 1 }),
+                               ("Noise Reduction 25", { $0.noiseReduction = 0.25 }), ("Noise Reduction 50", { $0.noiseReduction = 0.5 }), ("Noise Reduction 100", { $0.noiseReduction = 1 })] as [(String, (inout EditState) -> Void)] {
+            guard let with = rendered(photo, change) else { continue }
+            crop(with, name.replacingOccurrences(of: " ", with: "-"))
+            var line = "  lab: \(name): fitted to a window \(apart(plainFit, seen(with, fit: true))); at 100% \(apart(plainFull, seen(with, fit: false)))"
+            // (The preview while a slider is dragged: the picture made small first. An edit that can't be seen stands in for none.)
+            if let plainProxy, let small = rendered(photo, proxy: true, { $0.exposure = 0.006; change(&$0) }) { line += "; while dragging \(apart(plainProxy, seen(small, fit: true)))" }
+            print(line)
+        }
+        // Noise that's known: the picture at half size (clean), with noise added to each channel of each pixel.
+        let half = CIImage(cgImage: plain).applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: 0.5, kCIInputAspectRatioKey: 1])
+        let r = half.extent.integral, w = Int(r.width), h = Int(r.height)
+        var clean = [UInt8](repeating: 0, count: w * h * 4)
+        ImageDecoder.ciContext.render(half, toBitmap: &clean, rowBytes: w * 4, bounds: r, format: .RGBA8, colorSpace: sRGB)
+        func picture(_ px: [UInt8]) -> CGImage? {
+            px.withUnsafeBytes { CGDataProvider(data: Data($0) as CFData) }.flatMap {
+                CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: sRGB,
+                        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue), provider: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+            }
+        }
+        guard let cleanImage = picture(clean) else { return }
+        let cleanFit = seen(cleanImage, fit: true), cleanFull = seen(cleanImage, fit: false)
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        func gauss() -> Float {
+            func u() -> Float { seed = seed &* 6364136223846793005 &+ 1442695040888963407; return Float(seed >> 40) / Float(1 << 24) }
+            return (-2 * log(max(u(), 1e-7))).squareRoot() * cos(2 * .pi * u())
+        }
+        for sigma in [6.0, 14.0] as [Float] {
+            var noisy = clean
+            for i in 0..<(w * h) { for k in 0..<3 { noisy[i * 4 + k] = UInt8(max(0, min(255, (Float(clean[i * 4 + k]) + sigma * gauss()).rounded()))) } }
+            let url = out.appendingPathComponent("noisy-\(Int(sigma)).png")
+            guard let image = picture(noisy), (try? ImageWriter.writeAsIs(image, to: url, format: .png, quality: 1)) != nil,
+                  let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true) else { continue }
+            crop(d.cgImage, "noisy-\(Int(sigma))")
+            var line = String(format: "  lab: noise of %.0f added (%d×%d): off the clean picture by %.2f fitted, %.2f at 100%%", sigma, w, h, rms(cleanFit, seen(d.cgImage, fit: true)), rms(cleanFull, seen(d.cgImage, fit: false)))
+            for amount in [0.25, 0.5, 1.0] {
+                guard let with = rendered(d, { $0.noiseReduction = amount }) else { continue }
+                crop(with, "noisy-\(Int(sigma))-nr-\(Int(amount * 100))")
+                line += String(format: "; Noise Reduction %.0f: %.2f fitted, %.2f at 100%%", amount * 100, rms(cleanFit, seen(with, fit: true)), rms(cleanFull, seen(with, fit: false)))
+            }
+            print(line)
+        }
+    }
+
     /// Remove Shadows: a shadow over a textured picture (made here, so what's under it is known) is found from a
     /// click and lifted to what's under it, with no line where its edge was and nothing changed outside it; a
     /// shallow one over a busier picture is lifted when painted over, roughly; a click where there's no shadow, or
@@ -5019,7 +5594,18 @@ enum SelfTest {
         }
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "hdr" {
             print("\n[HDR pictures]")
+            if let path = ProcessInfo.processInfo.environment["AOK_DETAIL_LAB"] {
+                await detailLab(URL(fileURLWithPath: path), out: out)
+                try? FileManager.default.removeItem(at: AppStorageLocation.support)
+                exit(0)
+            }
+            if ProcessInfo.processInfo.environment["AOK_HDR_LAB"] != nil {
+                await hdrSaveLab(out: out)
+                try? FileManager.default.removeItem(at: AppStorageLocation.support)
+                exit(0)
+            }
             await hdrBufferChecks(out: out)
+            await hdrLightChecks(out: out)
             print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
@@ -5058,8 +5644,11 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
-        if ["clone", "wb", "colors", "newimage", "tags", "combine", "stitch", "local", "presets", "fullscreen", "smartcrop"].contains(ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"]) {
-            if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "smartcrop" {
+        if ["clone", "wb", "colors", "newimage", "tags", "combine", "stitch", "local", "presets", "fullscreen", "smartcrop", "detail"].contains(ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"]) {
+            if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "detail" {
+                print("\n[Sharpness and Noise Reduction]")
+                await detailChecks(out: out)
+            } else if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "smartcrop" {
                 print("\n[Smart Crop]")
                 await smartCropChecks(folder: folder)
             } else if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "colors" {
@@ -6226,6 +6815,9 @@ enum SelfTest {
         await shadowChecks(out: out)
         print("\n[HDR pictures]")
         await hdrBufferChecks(out: out)
+        await hdrLightChecks(out: out)
+        print("\n[Sharpness and Noise Reduction]")
+        await detailChecks(out: out)
         print("\n[New Image]")
         await newImageChecks(out: out)
         print("\n[Ratings, captions, Copy Edits]")
