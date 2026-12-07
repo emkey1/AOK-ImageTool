@@ -43,7 +43,9 @@ extension ViewerModel {
 
     /// Done in Remove Objects (or Change Objects, Clone & Heal, or Remove Shadows: `operation`) with `removals`
     /// made: saved as "<name> (Retouched)" ("(Changed)", "(Shadows Removed)"), stacked on the original (which stays
-    /// as it was), or, with its copies turned off, kept as an edit of the image to save.
+    /// as it was), or, with its copies turned off, kept as an edit of the image to save. The copy of a picture
+    /// that's been cropped or straightened is the whole picture, with that as the copy's own edit: the crop can
+    /// still be changed, and what was painted stays (see `EditState.copyParts`).
     func finishRemovingObjects(_ removals: [Removal], url: URL, decoded d: DecodedImage, operation: CopyOperation = .removeObjects) {
         let changed = operation == .changeObjects, shadows = operation == .removeShadows
         guard !removals.isEmpty, d.url == url else { return }
@@ -58,7 +60,7 @@ extension ViewerModel {
                 self?.saveCopy(of: url, decoded: d, edits: e, label: changed ? "Changed" : shadows ? "Shadows Removed" : "Retouched", undoName: operation.title, defaultFormat: .heic,
                                working: shadows ? "Saving the copy without shadows…" : "Saving the \(kind) copy…",
                                systemImage: changed ? "paintbrush" : shadows ? "sun.max" : operation == .cloneHeal ? "bandage" : "eraser",
-                               failure: failure) { $0 }
+                               failure: failure, keepingShape: true) { $0 }
             }
             guard result.needsExtendFill else { return save(result) }
             // An extended photo: its extension continues the retouched picture, so it's made again first.

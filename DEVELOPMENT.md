@@ -559,6 +559,41 @@ since Crop's own Extend button uses it): it and `beginExtend` now go by `canBegi
 key went by `canEdit` already. The toolbar's Previous and Next, the Viewer/Grid switch and a click on another
 picture still close an open tool the same way (not changed).
 
+*A tool's copy keeps its crop.* What the user had actually done: "I cropped an image, used clone and heal, changed my
+mind and cropped the image again, and the clone and heal had been reset." Done's copy was the picture as cropped just
+then, so re-cropping meant going back to the original, which has no heals. `saveCopy(keepingShape:)` (passed by
+`finishRemovingObjects` and `finishAdjustingObjects`) now splits the edits with `EditState.copyParts`: `baked`
+(removals, light and color, detail, look, objects' own adjustments) goes into the copy's pixels at the picture's whole
+size, and `shape` (document fix, turns, flips, straighten, tilts, crop, and the vignette, which is laid on the final
+frame) becomes the copy's own pending edits. Everything baked is per-pixel or tied to the image as decoded, so the two
+parts render the same as the edits did in one (checked for each kind of shape and look in the clone and local
+self-test groups). `copyParts` is nil, and the copy is saved as it shows, for a turn or flip alone (nothing to lose),
+a crop past the image (Extend's fill belongs to its frame), a cutout or a background; `saveCopy` also skips it for a
+photo from Photos (the copy leaves for the library). With a tool's copies off no copy is saved at all: the work stays
+an edit of the picture, beside its crop. The copy's edits are set in `insertItem(_:select:edits:)` before it is listed (so it is never shown uncropped,
+nor filtered out by "Edited Images"), then stored in `PendingEdits` and mirrored to another window on the folder
+(`mirrorEdits` accepts a file of its folder that it doesn't list yet); if another folder is showing by the time the
+copy is written, `copySaved` leaves its crop in `PendingEdits` for when its folder is opened again. Undo of the copy
+keeps its edits for Redo (`takeBackCopy` → `putBackCopy`); that path trashes a file, so it's checked by hand, not in
+the self-test.
+
+To replay Done on a real photo: `AOK_SELFTEST_ONLY=clone AOK_CLONE_PHOTO=<photo>` (with `AOK_CLONE_LOOK=shape`,
+`light`, `vignette` or `all`, and `AOK_CLONE_OUT=<folder>` to keep the pictures) crops and straightens a copy of the
+photo in the test's own folder, heals a patch, saves the copy both ways (whole with its shape kept, and as cropped,
+the way it was) and says how far each is from what the tool showed, and from the other. Measure HDR pictures in light
+(Core Image to extended linear sRGB), as the lab's second line does: drawn into an 8-bit sRGB context, CoreGraphics
+tone-maps each by its color space, and a copy looked 7 of 255 off on average that is 0.6 off. On a 48 MP HDR HEIC and
+a 1024-pixel HDR JPEG (December 2026), in 64-pixel cells, of 255:
+- crop and straightening alone, or with a vignette, or with Exposure and Highlights changed: the two ways of saving
+  are 0.1 to 0.3 apart on average, 4 at worst;
+- Exposure and Highlights changed and a vignette over it: 0.7 (HEIC) and 1.5 (JPEG) on average, 20 at worst, in blown
+  highlights alone. Light changes push highlights past what the file holds (11× white in the tool's picture, 3.4× in
+  the file); saved as cropped, the vignette darkened them before they were cut off at that, and saved whole it darkens
+  them after, so they come out up to half a stop darker under the vignette;
+- not from this change, and the same both ways of saving: with Exposure and Highlights changed, a saved HDR copy isn't
+  what the tool showed (1.3 on average on the HEIC, 5.0 on the JPEG, 16 to 44 at worst), where it's 0.6 with the light
+  left alone. The file can't hold what the light changes make of the highlights. Not looked into further.
+
 `-extendTest -change <image> <out.png> <x> <y> "<instruction>"` runs it headlessly
 (`MASK_OUT` saves the selection), and `-extendTest -interpret "<instruction>"…` shows how instructions are read.
 

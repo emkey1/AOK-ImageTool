@@ -396,6 +396,157 @@ enum SelfTest {
 
     /// Clone & Heal: a point marked on the image as shown lands where masks do; Copy copies; Heal keeps what's
     /// copied's detail in the color around where it goes. (`AOK_SELFTEST_ONLY=clone` runs just these.)
+    /// See `AOK_CLONE_PHOTO` in `cloneHealChecks`. `AOK_CLONE_LOOK` chooses the edits beside the crop and
+    /// straightening: `shape` (none), `light`, `vignette` or `all` (the default). Both ways of saving the copy are
+    /// run, the whole picture with its shape kept beside it and (as before December 2026) the picture as cropped, so a
+    /// difference can be told from what writing and reading the file back does to any copy.
+    private static func replayCopyOfCroppedPhoto(_ source: URL, out: URL) async {
+        let fm = FileManager.default
+        let folder = out.appendingPathComponent("clone-photo")
+        try? fm.removeItem(at: folder)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let file = folder.appendingPathComponent("Photo." + source.pathExtension).standardizedFileURL
+        guard (try? fm.copyItem(at: source, to: file)) != nil else { return print("  (lab: couldn't copy the photo)") }
+        let model = ViewerModel()
+        model.stacksEnabled = true
+        model.openFolder(folder, selecting: file)
+        func open(_ url: URL) async -> DecodedImage? {
+            model.select(url)
+            for _ in 0..<300 where model.decoded?.url != url { try? await Task.sleep(for: .milliseconds(100)) }
+            return model.decoded?.url == url ? model.decoded : nil
+        }
+        guard let d = await open(file) else { return print("  (lab: couldn't open the photo)") }
+        let w = CGFloat(d.cgImage.width), h = CGFloat(d.cgImage.height)
+        let look = ProcessInfo.processInfo.environment["AOK_CLONE_LOOK"] ?? "all"
+        var e = EditState()
+        e.crop = CGRect(x: 0.2, y: 0.15, width: 0.55, height: 0.7); e.straighten = 2.5
+        if look == "light" || look == "all" { e.exposure = 0.3; e.highlights = -0.3 }
+        if look == "vignette" || look == "all" { e.vignette = 0.3 }
+        model.setEditsDictionary(file, e)
+        let side = min(w, h) / 12, frame = CGRect(x: 0, y: 0, width: w, height: h)
+        let mask = CIImage(color: .white).cropped(to: CGRect(x: w * 0.45, y: h * 0.45, width: side, height: side))
+            .applyingFilter("CIGaussianBlur", parameters: [kCIInputRadiusKey: side / 10])
+            .composited(over: CIImage(color: .black).cropped(to: frame)).cropped(to: frame)
+        guard let dab = try? await ObjectRemover.clone(d, after: [], mask: mask, offset: CGVector(dx: w / 10, dy: 0), heal: true) else { return print("  (lab: no dab)") }
+        var whole = e
+        whole.removals = [dab]
+        let asOne = EditRenderer.shared.renderSync(d, edits: whole, maxDimension: nil)?.image
+        let plain = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image
+        func shownCopy(_ save: () -> Void) async -> (DecodedImage, EditState?, CGImage)? {
+            let had = Set((try? fm.contentsOfDirectory(atPath: folder.path)) ?? [])
+            save()
+            for _ in 0..<1200 {
+                let now = Set((try? fm.contentsOfDirectory(atPath: folder.path)) ?? []).subtracting(had)
+                if let name = now.first, let c = model.decoded, c.url.lastPathComponent == name { break }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+            guard let c = model.decoded, c.url != file, !had.contains(c.url.lastPathComponent) else { return nil }
+            let kept = model.edits[c.url]
+            guard let image = EditRenderer.shared.renderSync(c, edits: kept ?? EditState(), maxDimension: nil)?.image else { return nil }
+            return (c, kept, image)
+        }
+        let kept = await shownCopy { model.finishRemovingObjects([dab], url: file, decoded: d, operation: .cloneHeal) }
+        guard let again = await open(file) else { return print("  (lab: couldn't open the photo again)") }
+        let baked = await shownCopy {
+            model.saveCopy(of: file, decoded: again, edits: whole, label: "As Cropped", undoName: "Clone & Heal", defaultFormat: .heic,
+                           working: "Saving…", systemImage: "bandage", failure: "Couldn't save") { $0 }
+        }
+        func bytes(_ image: CGImage) -> [UInt8] {
+            var p = [UInt8](repeating: 0, count: image.width * image.height * 4)
+            let ctx = CGContext(data: &p, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: image.width * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            return p
+        }
+        // Cell by cell (64 pixels square), how far any channel's mean is apart: at worst, and on average.
+        func apart(_ a: CGImage?, _ b: CGImage?) -> String {
+            guard let a, let b, abs(a.width - b.width) <= 2, abs(a.height - b.height) <= 2 else { return "not the same size" }
+            let (pa, pb) = (bytes(a), bytes(b)), cw = min(a.width, b.width), ch = min(a.height, b.height)
+            var worst = 0.0, total = 0.0, cells = 0.0
+            for cy in stride(from: 8, to: ch - 72, by: 64) {
+                for cx in stride(from: 8, to: cw - 72, by: 64) {
+                    var far = 0.0
+                    for k in 0..<3 {
+                        var sa = 0, sb = 0
+                        for y in cy..<(cy + 64) { for x in cx..<(cx + 64) { sa += Int(pa[(y * a.width + x) * 4 + k]); sb += Int(pb[(y * b.width + x) * 4 + k]) } }
+                        far = max(far, abs(Double(sa - sb)) / 4096)
+                    }
+                    worst = max(worst, far); total += far; cells += 1
+                }
+            }
+            return String(format: "%.2f at worst, %.2f on average", worst, total / max(cells, 1))
+        }
+        // The same, in light: each picture taken to linear sRGB (extended, so highlights past white keep their
+        // values) at a quarter of its size, and compared as an SDR screen would show it (white and above as white),
+        // with how far the highlights past white are apart, in stops, beside it. (Drawn into an 8-bit sRGB context, as
+        // `apart` does, an HDR picture is tone-mapped by CoreGraphics according to its color space.)
+        func light(_ image: CGImage) -> (px: [Float], w: Int, h: Int)? {
+            let small = CIImage(cgImage: image).transformed(by: CGAffineTransform(scaleX: 0.25, y: 0.25))
+            let w = Int(small.extent.width), h = Int(small.extent.height)
+            guard w > 0, h > 0, let space = CGColorSpace(name: CGColorSpace.extendedLinearSRGB) else { return nil }
+            var px = [Float](repeating: 0, count: w * h * 4)
+            px.withUnsafeMutableBytes {
+                EditRenderer.shared.context.render(small, toBitmap: $0.baseAddress!, rowBytes: w * 16, bounds: CGRect(x: small.extent.minX, y: small.extent.minY, width: CGFloat(w), height: CGFloat(h)),
+                                                   format: .RGBAf, colorSpace: space)
+            }
+            return (px, w, h)
+        }
+        func apartInLight(_ a: CGImage?, _ b: CGImage?) -> String {
+            guard let a, let b, let la = light(a), let lb = light(b), abs(la.w - lb.w) <= 1, abs(la.h - lb.h) <= 1 else { return "not the same size" }
+            let cw = min(la.w, lb.w), ch = min(la.h, lb.h)
+            var worst = 0.0, total = 0.0, cells = 0.0, brightest = 0.0, stops = 0.0, at = "", over = 0.0
+            for cy in stride(from: 2, to: ch - 18, by: 16) {
+                for cx in stride(from: 2, to: cw - 18, by: 16) {
+                    var far = 0.0, peakA = 0.0, peakB = 0.0, ma = [0.0, 0.0, 0.0], mb = [0.0, 0.0, 0.0]
+                    for k in 0..<3 {
+                        var sa = 0.0, sb = 0.0, ra = 0.0, rb = 0.0
+                        for y in cy..<(cy + 16) {
+                            for x in cx..<(cx + 16) {
+                                let va = Double(la.px[(y * la.w + x) * 4 + k]), vb = Double(lb.px[(y * lb.w + x) * 4 + k])
+                                sa += pow(max(0, min(va, 1)), 1 / 2.2); sb += pow(max(0, min(vb, 1)), 1 / 2.2)
+                                ra += max(va, 0); rb += max(vb, 0)
+                            }
+                        }
+                        far = max(far, abs(sa - sb) / 256 * 255)
+                        peakA = max(peakA, ra / 256); peakB = max(peakB, rb / 256)
+                        ma[k] = ra / 256; mb[k] = rb / 256
+                    }
+                    if far > worst {
+                        at = String(format: "at %d,%d of %d×%d from the top left: %.2f %.2f %.2f against %.2f %.2f %.2f in linear light", cx * 4, cy * 4, cw * 4, ch * 4, ma[0], ma[1], ma[2], mb[0], mb[1], mb[2])
+                    }
+                    if far > 8 { over += 1 }
+                    worst = max(worst, far); total += far; cells += 1
+                    brightest = max(brightest, peakA, peakB)
+                    if peakA > 1.1 || peakB > 1.1 { stops = max(stops, abs(log2(max(peakA, 0.01) / max(peakB, 0.01)))) }
+                }
+            }
+            return String(format: "%.2f at worst, %.2f on average, %.0f of %.0f cells over 8 (highlights to %.1f× white, %.2f stops apart at most; the worst %@)", worst, total / max(cells, 1), over, cells, brightest, stops, at)
+        }
+        func kind(_ image: CGImage?) -> String {
+            guard let image else { return "none" }
+            return "\(image.bitsPerComponent)-bit \((image.colorSpace?.name as String?) ?? "unnamed space")"
+        }
+        func says(_ c: (DecodedImage, EditState?, CGImage)?) -> String {
+            guard let c else { return "none" }
+            return "“\(c.0.url.lastPathComponent)” \(c.0.cgImage.width)×\(c.0.cgImage.height)\(c.0.isHDR ? " HDR" : ""), shown \(c.2.width)×\(c.2.height), crop kept: \(c.1?.crop != nil), removals kept: \(c.1?.removals?.count ?? 0)"
+        }
+        print("  lab (\(look)): \(source.pathExtension) \(Int(w))×\(Int(h))\(d.isHDR ? " HDR" : ""); the tool showed \(asOne.map { "\($0.width)×\($0.height)" } ?? "nothing")")
+        print("  lab: saved whole: \(says(kept))")
+        print("  lab: saved as cropped: \(says(baked))")
+        print("  lab: of 255, in 64-pixel cells: whole vs the tool \(apart(kept?.2, asOne)); as cropped vs the tool \(apart(baked?.2, asOne)); whole vs as cropped \(apart(kept?.2, baked?.2)); the heal itself \(apart(plain, asOne))")
+        print("  lab: in light, as an SDR screen shows it: whole vs the tool \(apartInLight(kept?.2, asOne)); as cropped vs the tool \(apartInLight(baked?.2, asOne)); whole vs as cropped \(apartInLight(kept?.2, baked?.2))")
+        print("  lab: the photo as read is \(kind(d.cgImage)); the tool's picture \(kind(asOne)); the whole copy as read \(kind(kept?.0.cgImage)), as shown \(kind(kept?.2)); the cropped copy as read \(kind(baked?.0.cgImage)), as shown \(kind(baked?.2))")
+        if let keep = ProcessInfo.processInfo.environment["AOK_CLONE_OUT"] {
+            let to = URL(fileURLWithPath: keep)
+            try? fm.createDirectory(at: to, withIntermediateDirectories: true)
+            for (name, image) in [("as-the-tool-showed", asOne), ("saved-whole-as-shown", kept?.2), ("saved-as-cropped", baked?.2)] {
+                if let image { try? ImageWriter.writeAsIs(image, to: to.appendingPathComponent(name + ".png"), format: .png, quality: 1) }
+            }
+        }
+        for url in [kept?.0.url, baked?.0.url, file].compactMap({ $0 }) { model.setEditsDictionary(url, nil) }
+        try? fm.removeItem(at: folder)
+    }
+
     private static func cloneHealChecks(out: URL) async {
         // Points map as masks do, however the image is turned and flipped.
         let size = CGSize(width: 400, height: 300)
@@ -564,6 +715,131 @@ enum SelfTest {
             let cropping = model.activeTool == .crop
             model.toggleCrop()
             check(offeredNow && cropping && model.activeTool == nil && model.canToggleCrop, "with no other tool open it opens Crop, and closes it")
+            // December 2026: "I cropped an image, used clone and heal, changed my mind and cropped the image again, and
+            // the clone and heal had been reset." Done's copy was the picture as cropped just then, so the rest of
+            // the picture was only in the original, which has no heals. The copy is now the whole picture retouched,
+            // with the crop as its own edit: crop it again, wider too, and the heal is still there.
+            model.stacksEnabled = true
+            var cropped = EditState()
+            cropped.crop = CGRect(x: 0.5, y: 0.2, width: 0.45, height: 0.6)   // most of the blue half
+            cropped.exposure = 0.3
+            model.setEditsDictionary(file, cropped)
+            let copy = folder.appendingPathComponent("Cloth (Retouched).png").standardizedFileURL
+            if let d = model.decoded, d.url == file, Prefs.makesCopy(.cloneHeal),
+               let dab = try? await ObjectRemover.clone(d, after: [], mask: mask, offset: CGVector(dx: -200, dy: 0), heal: false) {
+                var whole = cropped
+                whole.removals = [dab]
+                let before = EditRenderer.shared.renderSync(d, edits: whole, maxDimension: nil)?.image
+                // (With only edited pictures showing, and a second window on the folder: the copy's crop is there
+                // before it's listed, in both.)
+                let other = ViewerModel()
+                other.openFolder(folder, selecting: file)
+                model.flagFilter = .edited
+                model.finishRemovingObjects([dab], url: file, decoded: d, operation: .cloneHeal)
+                for _ in 0..<300 where !fm.fileExists(atPath: copy.path) || model.decoded?.url != copy { try? await Task.sleep(for: .milliseconds(100)) }
+                let kept = model.edits[copy], c = model.decoded?.url == copy ? model.decoded : nil
+                check(c.map { $0.cgImage.width == w && $0.cgImage.height == h } ?? false && ImageStacks.source(of: copy) == "Cloth.png"
+                      && kept?.crop == cropped.crop && kept?.exposure == 0 && kept?.removals == nil && model.edits[file] == cropped,
+                      "Done on a cropped picture saves the whole picture retouched (\(c.map { "\($0.cgImage.width)×\($0.cgImage.height)" } ?? "none")), stacked, with the crop as the copy's own edit; the original stays as it was")
+                check(model.currentURL == copy && kept != nil && other.edits[copy] == kept && PendingEdits.shared.restore(in: folder, recursive: false, restrictedTo: nil)[copy] == kept,
+                      "it's shown though only edited pictures are showing, a second window on the folder has its crop too, and so will the next launch")
+                model.flagFilter = .all
+                func far(_ a: CGImage?, _ b: CGImage?, _ r: CGRect) -> Double {
+                    guard let a, let b, a.width == b.width, a.height == b.height else { return 999 }
+                    return zip(stats(a, r).mean, stats(b, r).mean).map { abs($0 - $1) }.max() ?? 999
+                }
+                // As shown, the copy is what the tool showed: the crop is 180 by 180, the dab at 70 to 130 across in it.
+                let after = c.flatMap { EditRenderer.shared.renderSync($0, edits: kept ?? EditState(), maxDimension: nil)?.image }
+                let same = max(far(before, after, CGRect(x: 85, y: 75, width: 30, height: 30)), far(before, after, CGRect(x: 10, y: 10, width: 40, height: 160)))
+                check(same < 2, String(format: "and shows as it did in the tool: cropped, the light as it was set (%.1f of 255 apart)", same))
+                // Cropped again, wider (the whole height, from 160 across): the dab is there, orange on the blue.
+                var wider = kept ?? EditState()
+                wider.crop = CGRect(x: 0.4, y: 0, width: 0.6, height: 1)
+                if let c, let wide = EditRenderer.shared.renderSync(c, edits: wider, maxDimension: nil)?.image, wide.width == 240, wide.height == h {
+                    let onDab = stats(wide, CGRect(x: 125, y: 135, width: 30, height: 30)).mean, onBlue = stats(wide, CGRect(x: 60, y: 135, width: 30, height: 30)).mean
+                    check(onDab[0] - onBlue[0] > 100, String(format: "cropped again, wider, the copy still has what was painted (red %.0f on the dab, %.0f on the blue beside it)", onDab[0], onBlue[0]))
+                } else {
+                    check(false, "the retouched copy cropped again, wider")
+                }
+                // Another folder opened while the copy was being saved: its crop waits for it with the unsaved edits,
+                // and is there when its folder is opened again.
+                let elsewhere = out.appendingPathComponent("clone-elsewhere")
+                try? fm.createDirectory(at: elsewhere, withIntermediateDirectories: true)
+                let second = folder.appendingPathComponent("Cloth (Retouched) 2.png").standardizedFileURL
+                model.select(file)
+                for _ in 0..<100 where model.decoded?.url != file { try? await Task.sleep(for: .milliseconds(50)) }
+                if let again = model.decoded, again.url == file {
+                    model.finishRemovingObjects([dab], url: file, decoded: again, operation: .cloneHeal)
+                    model.openFolder(elsewhere, selecting: nil)
+                    for _ in 0..<300 where !fm.fileExists(atPath: second.path) { try? await Task.sleep(for: .milliseconds(100)) }
+                    for _ in 0..<50 where PendingEdits.shared.restore(in: folder, recursive: false, restrictedTo: nil)[second] == nil { try? await Task.sleep(for: .milliseconds(100)) }
+                    let waiting = PendingEdits.shared.restore(in: folder, recursive: false, restrictedTo: nil)[second]
+                    let size = (try? ImageDecoder.decode(url: second, page: 0, allowHDR: false)).map { "\($0.cgImage.width)×\($0.cgImage.height)" } ?? "none"
+                    model.openFolder(folder, selecting: second)
+                    check(size == "\(w)×\(h)" && waiting?.crop == cropped.crop && model.edits[second]?.crop == cropped.crop,
+                          "saved after another folder was opened, the copy (\(size)) has its crop when its folder is opened again")
+                } else {
+                    check(false, "open the cropped picture again")
+                }
+            } else {
+                check(false, "a dab to keep on a cropped picture")
+            }
+            // The two parts of such a copy (`EditState.copyParts`) show the same as the edits did in one, whatever the
+            // shape: straightened, turned and flipped, tilted, squared up, with a vignette. Means over a grid of
+            // 40-pixel cells (straightening after sharpening, or before, differs in the grain alone).
+            var shapes: [(String, EditState)] = []
+            var one = EditState()
+            one.crop = CGRect(x: 0.2, y: 0.2, width: 0.6, height: 0.6); one.straighten = 4; one.sharpness = 0.5; one.vignette = 0.5; one.exposure = -0.4
+            shapes.append(("straightened", one))
+            one = EditState()
+            one.quarterTurns = 1; one.flipHorizontal = true; one.crop = CGRect(x: 0.1, y: 0.3, width: 0.7, height: 0.5); one.contrast = 0.3; one.saturation = -0.5
+            shapes.append(("turned and flipped", one))
+            one = EditState()
+            one.verticalTilt = 10; one.horizontalTilt = -6; one.crop = CGRect(x: 0.25, y: 0.25, width: 0.5, height: 0.5); one.temperature = 0.4
+            shapes.append(("tilted", one))
+            one = EditState()
+            one.perspective = Quad(topLeft: CGPoint(x: 0.1, y: 0.08), topRight: CGPoint(x: 0.92, y: 0.12), bottomRight: CGPoint(x: 0.95, y: 0.9), bottomLeft: CGPoint(x: 0.06, y: 0.93))
+            one.crop = CGRect(x: 0.1, y: 0.1, width: 0.8, height: 0.8); one.vignette = 0.3; one.brightness = 0.1
+            shapes.append(("squared up", one))
+            one = EditState()
+            one.straighten = -3; one.exposure = 0.2
+            shapes.append(("straightened, no crop", one))
+            one = EditState()
+            one.crop = CGRect(x: 0.15, y: 0.1, width: 0.7, height: 0.75); one.straighten = 2; one.highlights = -0.6; one.shadows = 0.6; one.vibrance = 0.5
+            one.tint = 0.3; one.noiseReduction = 0.5; one.filter = .chrome; one.filterIntensity = 0.7; one.autoEnhance = true
+            one[mix: .orange, .saturation] = -0.6; one[mix: .blue, .brightness] = 0.4; one[mix: .blue, .hue] = 0.3
+            shapes.append(("with every kind of look", one))
+            var apart: [String] = []
+            for (name, e) in shapes {
+                guard let parts = e.copyParts, let whole = EditRenderer.shared.renderSync(picture, edits: parts.baked, maxDimension: nil)?.image,
+                      whole.width == w, whole.height == h, parts.shape.exposure == 0, parts.baked.crop == nil, parts.baked.vignette == 0,
+                      let asOne = EditRenderer.shared.renderSync(picture, edits: e, maxDimension: nil)?.image else { apart.append("\(name) (no parts)"); continue }
+                let saved = DecodedImage(url: out.appendingPathComponent("whole-\(name).png"), cgImage: whole, isHDR: false, isAnimated: false,
+                                         pageCount: 1, pageIndex: 0, typeIdentifier: nil, properties: [:], sourceOrientation: .up, isVector: false)
+                guard let inTwo = EditRenderer.shared.renderSync(saved, edits: parts.shape, maxDimension: nil)?.image,
+                      abs(inTwo.width - asOne.width) <= 1, abs(inTwo.height - asOne.height) <= 1 else { apart.append("\(name) (size)"); continue }
+                var worst = 0.0
+                let cw = min(inTwo.width, asOne.width), ch = min(inTwo.height, asOne.height)
+                for y in stride(from: 4, to: ch - 44, by: 40) {
+                    for x in stride(from: 4, to: cw - 44, by: 40) {
+                        let r = CGRect(x: x, y: y, width: 40, height: 40)
+                        // (`stats` counts rows from the bottom of each picture: the two may differ by a row.)
+                        worst = max(worst, zip(stats(asOne, r).mean, stats(inTwo, r).mean).map { abs($0 - $1) }.max() ?? 999)
+                    }
+                }
+                if worst > 4 { apart.append(String(format: "%@ (%.1f of 255)", name, worst)) }
+            }
+            var turnedOnly = EditState(); turnedOnly.quarterTurns = 1; turnedOnly.exposure = 0.5
+            var extended = EditState(); extended.crop = CGRect(x: -0.1, y: 0, width: 1.2, height: 1)
+            check(apart.isEmpty && turnedOnly.copyParts == nil && extended.copyParts == nil && EditState().copyParts == nil,
+                  "saved whole with its shape kept beside it, a picture shows as it did, however it was shaped" + (apart.isEmpty ? "" : ": not \(apart.joined(separator: ", "))")
+                  + "; a turn alone, or a picture extended, is saved as it shows")
+            // A lab, not a check: `AOK_CLONE_PHOTO=<a photo>` replays Done on a real photo, read as the app reads it
+            // (HDR too), cropped and straightened with a heal in it, and says how far the saved copy, shown with the
+            // shape it kept, is from what the tool showed. `AOK_CLONE_OUT=<folder>` keeps both pictures to look at.
+            if let path = ProcessInfo.processInfo.environment["AOK_CLONE_PHOTO"] {
+                await replayCopyOfCroppedPhoto(URL(fileURLWithPath: path), out: out)
+            }
         } catch {
             check(false, "a picture to open Clone & Heal on: \(error.localizedDescription)")
         }
@@ -974,12 +1250,49 @@ enum SelfTest {
                       "the copy has the object adjusted (\(shade(100, 100)) → \(green(100, 100))) and the rest as it was")
             }
 
+            // On a picture that's been cropped and straightened, Done's copy is the whole picture with the object
+            // adjusted in it, and that shape is the copy's own edit, to change later (as a retouched copy's is: see
+            // the clone checks, and `EditState.copyParts`). Shown, it's what the tool showed.
+            if await open(photo), let d = model.decoded {
+                var shapedAs = EditState()
+                shapedAs.crop = CGRect(x: 0.1, y: 0.1, width: 0.7, height: 0.8); shapedAs.straighten = 3; shapedAs.contrast = 0.2; shapedAs.vignette = 0.4
+                model.setEditsDictionary(photo, shapedAs)
+                adjustObject(exposure: 1)
+                let working = model.currentEdits
+                let asOne = EditRenderer.shared.renderSync(d, edits: working, maxDimension: nil)?.image
+                model.finishAdjustingObjects()
+                for _ in 0..<300 where model.currentURL == photo || model.decoded?.url != model.currentURL { try? await Task.sleep(for: .milliseconds(100)) }
+                let second = model.decoded, kept = second.flatMap { model.edits[$0.url] }
+                let inTwo = second.flatMap { EditRenderer.shared.renderSync($0, edits: kept ?? EditState(), maxDimension: nil)?.image }
+                var worst = 999.0
+                if let asOne, let inTwo, abs(asOne.width - inTwo.width) <= 1, abs(asOne.height - inTwo.height) <= 1 {
+                    let (a, b) = (rgba(asOne), rgba(inTwo))
+                    worst = 0
+                    for cy in stride(from: 4, to: min(asOne.height, inTwo.height) - 44, by: 40) {
+                        for cx in stride(from: 4, to: min(asOne.width, inTwo.width) - 44, by: 40) {
+                            var sa = 0, sb = 0
+                            for y in cy..<(cy + 40) { for x in cx..<(cx + 40) { sa += Int(a[(y * asOne.width + x) * 4 + 1]); sb += Int(b[(y * inTwo.width + x) * 4 + 1]) } }
+                            worst = max(worst, abs(Double(sa - sb)) / 1600)
+                        }
+                    }
+                }
+                check(working.localAdjustments?.first?.exposure == 1 && second?.url.lastPathComponent == "Gray (Adjusted) 2.png"
+                      && second?.cgImage.width == w && second?.cgImage.height == h
+                      && kept?.crop == shapedAs.crop && kept?.straighten == 3 && kept?.vignette == 0.4 && kept?.contrast == 0 && kept?.localAdjustments == nil
+                      && model.edits[photo] == shapedAs && worst < 4,
+                      String(format: "Done on a cropped, straightened picture saves the whole picture adjusted (%@), its shape the copy's own edit; shown, it's as the tool showed it (%.1f of 255 apart)",
+                             second.map { "\($0.cgImage.width)×\($0.cgImage.height)" } ?? "none", worst))
+                model.setEditsDictionary(photo, nil)
+            } else {
+                check(false, "open a picture to adjust an object on, cropped")
+            }
+
             Prefs.setBool(false, CopyOperation.adjustObjects.key)
             if await open(photo) {
                 adjustObject(exposure: 0.5)
                 model.finishAdjustingObjects()
                 check(model.edits[photo]?.localAdjustments?.first?.exposure == 0.5 && model.activeTool == nil
-                      && !fm.fileExists(atPath: folder.appendingPathComponent("Gray (Adjusted) 2.png").path),
+                      && !fm.fileExists(atPath: folder.appendingPathComponent("Gray (Adjusted) 3.png").path),
                       "with its copies off, Done keeps the adjustments as an edit of the picture")
                 model.beginAdjustingObjects()
                 check(model.activeTool == .adjustObjects && model.currentAdjustTarget?.id == model.edits[photo]?.localAdjustments?.first?.id,

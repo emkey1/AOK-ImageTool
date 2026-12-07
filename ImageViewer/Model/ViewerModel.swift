@@ -1361,15 +1361,29 @@ final class ViewerModel {
     }
 
     /// Adds a file this window made (a copy, an export) to the list, if it belongs in it.
-    func insertItem(_ item: ImageItem, select: Bool) {
-        guard let folderURL else { return }
-        let parent = item.url.deletingLastPathComponent().standardizedFileURL
-        guard parent == folderURL || (includeSubfolders && parent.path.hasPrefix(folderURL.path + "/")) else { return }
+    /// A file just made here joins the list. `edits`: the edits it starts with (a tool's copy of a cropped picture
+    /// is the whole picture, with the crop its own edit: see `saveCopy`), there before it's listed, so it's never
+    /// shown without them, nor left out when only edited pictures are showing.
+    func insertItem(_ item: ImageItem, select: Bool, edits starting: EditState? = nil) {
+        guard isInFolder(item.url) else { return }
+        let starting = starting.flatMap { $0.isIdentity ? nil : $0 }
+        if let starting { edits[item.url] = starting }
         if restrictedTo != nil { restrictedTo?.insert(item.url.standardizedFileURL) }
         allItems.removeAll { $0.url == item.url }
         allItems.append(item)
         applySortAndFilter(selecting: select ? item.url : nil)
         intelligence.itemsDidChange()
+        guard let starting else { return }
+        // (Now that it's listed: kept for the next launch, and told to another window on this folder.)
+        setEditsDictionary(item.url, starting)
+        window?.isDocumentEdited = hasUnsavedEdits
+    }
+
+    /// In the folder this window is on (or under it, with subfolders shown).
+    private func isInFolder(_ url: URL) -> Bool {
+        guard let folderURL else { return false }
+        let parent = url.deletingLastPathComponent().standardizedFileURL
+        return parent == folderURL || (includeSubfolders && parent.path.hasPrefix(folderURL.path + "/"))
     }
 
     func replaceURL(_ old: URL, with newItem: ImageItem) {
@@ -1410,8 +1424,12 @@ final class ViewerModel {
 
     /// Another window changed `url`'s edits: they change here too, if this window has the image (two windows
     /// on one folder show the same edits, so saving in one doesn't leave them in the other).
+    ///
+    /// Also for a file of this folder that isn't listed here yet: a copy the other window has just made, whose
+    /// edits (its crop: see `saveCopy`) arrive before the folder is read again.
     private func mirrorEdits(_ state: EditState?, for url: URL) {
-        guard edits[url] != state, edits[url] != nil || allItems.contains(where: { $0.url == url }) else { return }
+        guard edits[url] != state, edits[url] != nil || allItems.contains(where: { $0.url == url })
+                || (state != nil && restrictedTo == nil && isInFolder(url)) else { return }
         let wasEdited = edits[url] != nil
         edits[url] = state
         if flagFilter == .edited, wasEdited != (state != nil) { applySortAndFilter(selecting: currentURL) }

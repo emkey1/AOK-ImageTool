@@ -6,15 +6,21 @@ extension ViewerModel {
     /// set not to make copies (Settings ▸ Editing ▸ Copies), the result takes the image's place instead. `then`
     /// gets the file made (the copy, or the image replaced) once it's saved and listed (not for a photo from
     /// Photos, whose copy goes to the library). Edit ▸ Undo `undoName` takes the copy away again.
-    func saveCopy(of url: URL, decoded d: DecodedImage, edits e: EditState, label: String, undoName: String, defaultFormat: ExportFormat,
+    ///
+    /// `keepingShape` (a tool's Done): a picture that's been cropped or straightened is saved whole, and its shape
+    /// becomes the copy's own edits, to change later (see `EditState.copyParts`). Not for a photo from Photos,
+    /// whose copy leaves for the library and has to be finished.
+    func saveCopy(of url: URL, decoded d: DecodedImage, edits: EditState, label: String, undoName: String, defaultFormat: ExportFormat,
                   working: String, systemImage: String, failure: String, operation: CopyOperation? = nil, replaced: String = "",
-                  then: ((URL) -> Void)? = nil, transform: @escaping @Sendable (CGImage) async throws -> CGImage) {
+                  keepingShape: Bool = false, then: ((URL) -> Void)? = nil, transform: @escaping @Sendable (CGImage) async throws -> CGImage) {
         // (A photo from the Photos library always gets a copy, added to Photos.)
         if let operation, !Prefs.makesCopy(operation), PhotosLibrary.shared.photo(for: url) == nil,
-           let format = inPlaceFormat(for: d, edits: e) {
-            return replace(url, decoded: d, edits: e, format: format, label: label, operation: operation, working: working,
+           let format = inPlaceFormat(for: d, edits: edits) {
+            return replace(url, decoded: d, edits: edits, format: format, label: label, operation: operation, working: working,
                            systemImage: systemImage, failure: failure, replaced: replaced, then: then, transform: transform)
         }
+        let parts = keepingShape && !PhotosRoundTrip.isFromPhotos(url) ? edits.copyParts : nil
+        let e = parts?.baked ?? edits, shape = parts?.shape
         var format = SupportedFormats.writableFormat(for: d.contentType).flatMap { [.jpeg, .heic, .avif, .png, .tiff].contains($0) ? $0 : nil }
             ?? defaultFormat
         if e.hasTransparency && !format.supportsAlpha { format = .png }   // a cutout keeps its transparency
@@ -35,7 +41,7 @@ extension ViewerModel {
                     Self.copyWritten(dest, picture: made, from: url)
                     return dest
                 }.value
-                try await finishCopy(dest, from: url, undoName: undoName)
+                try await finishCopy(dest, from: url, undoName: undoName, shape: shape)
                 if !PhotosRoundTrip.isFromPhotos(url) { then?(dest.standardizedFileURL) }
             } catch {
                 dismissToast()
@@ -97,7 +103,7 @@ extension ViewerModel {
 
     /// A copy of `original` has been written at `dest`: it's shown (stacked on the original), or, for a photo
     /// from Photos, added to the Photos library as a new photo (which Undo can't take back out).
-    func finishCopy(_ dest: URL, from original: URL, undoName: String) async throws {
+    func finishCopy(_ dest: URL, from original: URL, undoName: String, shape: EditState? = nil) async throws {
         if PhotosRoundTrip.isFromPhotos(original) {
             do {
                 try await PhotosRoundTrip.add(dest)
@@ -108,14 +114,21 @@ extension ViewerModel {
             showToast("Added “\(dest.lastPathComponent)” to Photos", systemImage: "photo.on.rectangle")
             return
         }
-        copySaved(dest, from: original, undoName: undoName)
+        copySaved(dest, from: original, undoName: undoName, shape: shape)
     }
 
     /// A copy of `original` is saved at `dest`: it's shown straight away if you're still on the original with
-    /// no tool open; otherwise the toast offers to show it. Undo (`undoName`) takes it away again.
-    func copySaved(_ dest: URL, from original: URL, undoName: String? = nil) {
+    /// no tool open; otherwise the toast offers to show it. Undo (`undoName`) takes it away again. `shape` is
+    /// the copy's own edits from the start (the crop of a picture saved whole: see `saveCopy`).
+    func copySaved(_ dest: URL, from original: URL, undoName: String? = nil, shape: EditState? = nil) {
         let stillHere = currentURL == original && activeTool == nil
-        if let item = FolderScanner.item(for: dest) { insertItem(item, select: stillHere) }
+        if let item = FolderScanner.item(for: dest) {
+            insertItem(item, select: stillHere, edits: shape)
+            // (Another folder is showing by now: the copy's crop waits for it there, as unsaved edits do.)
+            if let shape, !shape.isIdentity, !allItems.contains(where: { $0.url == item.url }), !PhotosLibrary.isWorkingFile(item.url) {
+                PendingEdits.shared.set(shape, for: item.url, modificationDate: item.modificationDate)
+            }
+        }
         let copy = dest.standardizedFileURL
         if let undoName { registerCopyUndo(copy, from: original.standardizedFileURL, name: undoName) }
         // The newest copy is what its stack shows from now on (unless a picture in it is the one being viewed).
@@ -155,24 +168,26 @@ extension ViewerModel {
         }
         // (Its stack shows the original again, in its place.)
         if let root = stackOf[copy] { stackFront[root] = original }
+        // (The copy's edits go with it, and come back with it: the crop of a picture saved whole is among them.)
+        let kept = edits[copy] ?? edits[copy.standardizedFileURL]
         removeItems([copy])
         if currentURL != original { select(original) }
         if let trashed = result as URL?, let undoManager {
             undoManager.registerUndo(withTarget: self) { model in
-                model.putBackCopy(copy, from: trashed, original: original, name: name)
+                model.putBackCopy(copy, from: trashed, original: original, name: name, edits: kept)
             }
             undoManager.setActionName(name)
         }
         showToast("Moved “\(copy.lastPathComponent)” to the Trash", systemImage: "trash")
     }
 
-    private func putBackCopy(_ copy: URL, from trashed: URL, original: URL, name: String) {
+    private func putBackCopy(_ copy: URL, from trashed: URL, original: URL, name: String, edits kept: EditState? = nil) {
         do {
             try FileManager.default.moveItem(at: trashed, to: copy)
         } catch {
             return showError("Couldn't put back “\(copy.lastPathComponent)”", error)
         }
-        if let item = FolderScanner.item(for: copy) { insertItem(item, select: true) }
+        if let item = FolderScanner.item(for: copy) { insertItem(item, select: true, edits: kept) }
         registerCopyUndo(copy, from: original, name: name)
         showToast("Put back “\(copy.lastPathComponent)”", systemImage: "arrow.uturn.forward")
     }

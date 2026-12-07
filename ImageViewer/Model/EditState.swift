@@ -496,6 +496,36 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
         ownParts = own
     }
 
+    /// For the copy a tool's Done saves (a retouched or adjusted copy), when the picture has been cropped,
+    /// straightened, tilted or squared up: `baked` is what goes into the copy's pixels, everything but the shape,
+    /// so the copy is the whole picture; `shape` (the crop, turns, straightening, tilt and document fix, and the
+    /// vignette, which is laid on the final frame) becomes the copy's own edits, still to be changed. Before
+    /// December 2026 the copy was the picture as cropped just then: "I cropped an image, used clone and heal,
+    /// changed my mind and cropped the image again, and the clone and heal had been reset", because the rest of
+    /// the picture was only in the original, which has no heals.
+    ///
+    /// Nil when there's nothing to keep changeable (a turn or flip alone loses nothing, and is baked in), and
+    /// for what belongs to the frame it was made in: an Extend fill, a cutout, a background.
+    var copyParts: (baked: EditState, shape: EditState)? {
+        let s = shown
+        guard s.crop != nil || s.straighten != 0 || s.isTilted || s.perspective != nil else { return nil }
+        guard !cropExtendsBeyondImage, cutout == nil, background == nil else { return nil }
+        var baked = self
+        baked.resetGeometry()
+        baked.vignette = 0
+        var shape = EditState()
+        shape.perspective = perspective
+        shape.quarterTurns = quarterTurns
+        shape.flipHorizontal = flipHorizontal
+        shape.flipVertical = flipVertical
+        shape.straighten = straighten
+        shape.verticalTilt = verticalTilt
+        shape.horizontalTilt = horizontalTilt
+        shape.crop = crop
+        shape.vignette = vignette
+        return (baked, shape)
+    }
+
     mutating func resetGeometry() {
         quarterTurns = 0
         flipHorizontal = false
