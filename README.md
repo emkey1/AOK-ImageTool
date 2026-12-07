@@ -55,7 +55,7 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   it, match its lighting, add a soft shadow, and erase any of the old background that came along.
 - **Stitch pictures:** join overlapping photos taken from one spot into one wide or tall picture. They're lined up and
   leveled for you; keep it flat, so straight lines stay straight, or wrap a wide view; crop the ragged edges, or fill
-  them as Extend does.
+  them as Extend does, inside a frame you can draw in.
 - **Change objects:** click a shirt and say “blue”, or “a red plaid flannel shirt”: colors change in place keeping
   their shading, anything more is painted in by the generative model, on your Mac.
 - **Copies that stack.** Black & White (with darkroom filters and toning), Colorize, Fix Blur, Upscale with AI (animated

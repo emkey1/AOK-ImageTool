@@ -3493,6 +3493,105 @@ enum SelfTest {
                 } else {
                     check(false, "a filled stitched picture at full size")
                 }
+
+                // Fill's frame: the part of the stitched picture that's kept. Dragged by its edges and corners,
+                // it stays on the picture and no smaller than a tenth of it; an edge let go near the picture's
+                // own is on it; the inside moves it.
+                let whole = StitchFrame.whole
+                func near(_ a: CGRect, _ x: Double, _ y: Double, _ w: Double, _ h: Double) -> Bool {
+                    abs(a.minX - x) < 1e-9 && abs(a.minY - y) < 1e-9 && abs(a.width - w) < 1e-9 && abs(a.height - h) < 1e-9
+                }
+                let inner = CGRect(x: 0.2, y: 0.2, width: 0.5, height: 0.5)
+                check(near(StitchFrame.dragged(whole, .left, by: CGSize(width: 0.3, height: 0.4)), 0.3, 0, 0.7, 1)
+                        && near(StitchFrame.dragged(whole, .bottomRight, by: CGSize(width: -0.95, height: -0.95)), 0, 0, 0.1, 0.1)
+                        && near(StitchFrame.dragged(whole, .topLeft, by: CGSize(width: 2, height: 2)), 0.9, 0.9, 0.1, 0.1)
+                        && near(StitchFrame.dragged(inner, .inside, by: CGSize(width: 0.9, height: -0.9)), 0.5, 0, 0.5, 0.5)
+                        && near(StitchFrame.dragged(inner, .left, by: CGSize(width: -0.195, height: 0)), 0, 0.2, 0.7, 0.5)
+                        && near(StitchFrame.dragged(inner, .top, by: CGSize(width: 0.3, height: -0.1)), 0.2, 0.1, 0.5, 0.6)
+                        && StitchFrame.dragged(StitchFrame.dragged(whole, .right, by: CGSize(width: -0.4, height: 0)), .right, by: CGSize(width: 0.395, height: 0)) == whole
+                        && StitchFrame.holds(inner, inner.insetBy(dx: 0.05, dy: 0)) && !StitchFrame.holds(inner, inner.offsetBy(dx: 0.01, dy: 0))
+                        && StitchFrame.holds(whole, inner) && !StitchFrame.holds(inner, whole),
+                      "Fill's frame drags by its edges, corners and inside: on the picture, a tenth of it at least, back on the picture's edge when let go near it")
+
+                // Part of a stitched picture is those pixels, placed where they were; how much of a frame is
+                // covered is counted exactly.
+                let f = CGRect(x: 0.0, y: 0.0, width: 0.55, height: 1.0), g = CGRect(x: 0.02, y: 0.03, width: 0.4, height: 0.97)
+                let fp = Stitch.pixels(of: f, width: canvas.image.width, height: canvas.image.height)
+                if let part = Stitch.part(of: canvas, frame: f), let cover = Stitch.Cover(canvas.image) {
+                    let a = bytes(part.image), b = bytes(canvas.image)
+                    var same = part.image.width == fp.width && part.image.height == fp.height, opaque = 0
+                    if same {
+                        for y in 0..<fp.height {
+                            for x in 0..<fp.width {
+                                let i = (y * fp.width + x) * 4, j = ((y + fp.y) * canvas.image.width + x + fp.x) * 4
+                                if a[i + 3] == 255 { opaque += 1 }
+                                if a[i] != b[j] || a[i + 1] != b[j + 1] || a[i + 2] != b[j + 2] || a[i + 3] != b[j + 3] { same = false }
+                            }
+                        }
+                    }
+                    let exact = Double(opaque) / Double(max(fp.width * fp.height, 1))
+                    let all = Double((0..<(canvas.image.width * canvas.image.height)).reduce(0) { $0 + (b[$1 * 4 + 3] == 255 ? 1 : 0) }) / Double(canvas.image.width * canvas.image.height)
+                    check(same && abs((part.origin.x - canvas.origin.x) * canvas.scale - Double(fp.x)) < 1e-6 && abs(part.origin.y - canvas.origin.y) < 1e-9
+                            && part.scale == canvas.scale && abs(part.coverage - exact) < 1e-9 && abs(cover.coverage(of: f) - exact) < 1e-9
+                            && abs(cover.coverage(of: nil) - all) < 1e-9 && exact < 0.999 && cover.coverage(of: CGRect(x: 0.4, y: 0.4, width: 0.2, height: 0.2)) == 1
+                            && Stitch.part(of: canvas, frame: whole)?.image.width == canvas.image.width,
+                          String(format: "a frame's part of a stitched picture is those pixels where they were, and how much of it is covered is counted (%.1f%%, %.1f%% of the whole)",
+                                 exact * 100, all * 100))
+                } else {
+                    check(false, "part of a stitched picture")
+                }
+                check(Stitch.fillSide(for: nil, width: 1800, height: 900) == Stitch.fillSide
+                        && Stitch.fillSide(for: CGRect(x: 0.25, y: 0, width: 0.5, height: 1), width: 1800, height: 900) == 2 * Stitch.fillSide
+                        && Stitch.fillSide(for: CGRect(x: 0, y: 0, width: 0.1, height: 0.1), width: 1800, height: 900) == 3 * Stitch.fillSide,
+                      "a frame is filled at the size a whole picture would be: the stitched picture is made bigger for it, up to three times")
+
+                // A frame filled and saved at full size, as the sheet does: the frame's pixels, none bare, the
+                // pictures in it as they were. And a filling made for a frame holds for a frame drawn in within
+                // it: it lies where it did (enlarged without the texture step, the two are the same picture).
+                if let smallPart = Stitch.part(of: small, frame: f), let fullPart = Stitch.part(of: full, frame: f), let within = Stitch.part(of: full, frame: g) {
+                    let framed = try await Stitch.fill(smallPart, method: .match, prompt: "", seed: 3)
+                    let want = Stitch.pixels(of: f, width: full.image.width, height: full.image.height), wantWithin = Stitch.pixels(of: g, width: full.image.width, height: full.image.height)
+                    if let made = Stitch.finished(fullPart, edges: .fill, filling: framed), let plainWide = Stitch.finished(fullPart, edges: .fill, filling: framed, texture: false),
+                       let plainWithin = Stitch.finished(within, edges: .fill, filling: framed, texture: false), let texturedWithin = Stitch.finished(within, edges: .fill, filling: framed) {
+                        writeJPEG(made, to: out.appendingPathComponent("stitched-framed.jpg"))
+                        let px = bytes(made), top = bytes(fullPart.image)
+                        var bare = 0, dark = 0, open = 0
+                        for i in 0..<(made.width * made.height) {
+                            if px[i * 4 + 3] != 255 { bare += 1 }
+                            if top[i * 4 + 3] != 255 { open += 1; if px[i * 4] < 6 && px[i * 4 + 1] < 6 && px[i * 4 + 2] < 6 { dark += 1 } }
+                        }
+                        let pw = fullPart.image.width, ph = fullPart.image.height
+                        let kept = difference(made, fullPart.image, where: { x, y in
+                            x > 8 && y > 8 && x < pw - 8 && y < ph - 8 && top[((y - 8) * pw + x) * 4 + 3] == 255 && top[((y + 8) * pw + x) * 4 + 3] == 255
+                                && top[(y * pw + x - 8) * 4 + 3] == 255 && top[(y * pw + x + 8) * 4 + 3] == 255
+                        })
+                        check(made.width == want.width && made.height == want.height && open > made.width * made.height / 50 && bare == 0 && dark < open / 20 && kept.mean < 0.5,
+                              String(format: "a frame of a stitched picture is filled and kept at full size (%d × %d of %d × %d, %.0f%% of it filled; the pictures off by %.2f levels)",
+                                     made.width, made.height, full.image.width, full.image.height, 100 * Double(open) / Double(made.width * made.height), kept.mean))
+                        // The same place in both: the frame within, against that part of the wider one.
+                        let a = bytes(plainWithin), b = bytes(plainWide), t = bytes(texturedWithin)
+                        let ox = wantWithin.x - want.x, oy = wantWithin.y - want.y
+                        var sum = 0.0, n = 0, filledIn = 0, bareWithin = 0
+                        if plainWithin.width == wantWithin.width, plainWithin.height == wantWithin.height {
+                            for y in 0..<wantWithin.height {
+                                for x in 0..<wantWithin.width {
+                                    let i = (y * wantWithin.width + x) * 4, j = ((y + oy) * plainWide.width + x + ox) * 4
+                                    if t[i + 3] != 255 { bareWithin += 1 }
+                                    if top[j + 3] != 255 { filledIn += 1 }
+                                    for c in 0..<3 { sum += abs(Double(a[i + c]) - Double(b[j + c])) }
+                                    n += 3
+                                }
+                            }
+                        }
+                        check(n > 0 && filledIn > wantWithin.width * wantWithin.height / 100 && bareWithin == 0 && sum / Double(max(n, 1)) < 0.5,
+                              String(format: "a filling made for a frame holds for a frame drawn in within it, lying where it did (off by %.2f levels over %d pixels, %d of them filled in)",
+                                     sum / Double(max(n, 1)), n / 3, filledIn))
+                    } else {
+                        check(false, "a frame of a stitched picture filled")
+                    }
+                } else {
+                    check(false, "parts of a stitched picture to fill")
+                }
             } catch {
                 check(false, "filling a stitched picture: \(error.localizedDescription)")
             }
@@ -3565,6 +3664,36 @@ enum SelfTest {
             check(fm.fileExists(atPath: copy.path) && ImageStacks.source(of: copy) == "View 1.jpg" && width > w * 5 / 4
                     && abs(Double(width) / Double(max(height, 1)) - shown) < 0.05 * shown,
                   "Save makes “View 1 (Stitched)” (\(width) × \(height)), stacked with the first picture\(model.alert.map { " (\($0.title): \($0.message))" } ?? "")")
+
+            // Saved with Fill and a frame: the frame's part of the whole stitched picture, with what the pictures
+            // don't cover in it filled.
+            let frame = CGRect(x: 0.1, y: 0, width: 0.75, height: 1)
+            if let size = Stitch.size(for: pictures, layout: layout, look: look), let part = Stitch.part(of: preview, frame: frame) {
+                let filling = try await Stitch.fill(part, method: .match, prompt: "", seed: 5)
+                let before = Set((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+                model.saveStitched(urls, decoded: opened[0].decoded, layout: layout, look: look, edges: .fill, filling: filling, frame: frame, fit: fit, space: pictures[0].space)
+                var made: URL?
+                for _ in 0..<200 where made == nil {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    made = Set((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).subtracting(before).first { $0.contains("Stitched") && !$0.hasPrefix(".") }.map { dir.appendingPathComponent($0) }
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+                let want = Stitch.pixels(of: frame, width: Int((size.size.width * size.fit).rounded(.up)), height: Int((size.size.height * size.fit).rounded(.up)))
+                if let made, let image = CGImageSourceCreateWithURL(made as CFURL, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }) {
+                    // (Its corners, which no picture covers, aren't left black.)
+                    let px = bytes(image)
+                    var dark = 0, corners = 0
+                    for (cx, cy) in [(0, 0), (image.width - 12, 0), (0, image.height - 12), (image.width - 12, image.height - 12)] {
+                        for y in cy..<(cy + 12) { for x in cx..<(cx + 12) { corners += 1; let i = (y * image.width + x) * 4; if px[i] < 6 && px[i + 1] < 6 && px[i + 2] < 6 { dark += 1 } } }
+                    }
+                    check(abs(image.width - want.width) <= 1 && abs(image.height - want.height) <= 1 && part.coverage < 0.99 && dark < corners / 10,
+                          "Save with Fill and a frame keeps the frame's part, filled (\(image.width) × \(image.height), wanted \(want.width) × \(want.height); \(Int((1 - part.coverage) * 100))% of it was uncovered)\(model.alert.map { " (\($0.title): \($0.message))" } ?? "")")
+                } else {
+                    check(false, "Save with Fill and a frame makes a picture\(model.alert.map { " (\($0.title): \($0.message))" } ?? "")")
+                }
+            } else {
+                check(false, "a frame of the views to save")
+            }
         } catch {
             check(false, "stitching from files: \(error.localizedDescription)")
         }

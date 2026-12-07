@@ -1117,6 +1117,18 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
    Extend's two passes (from masks rather than a rectangle), seam-blends it to the pictures, and `Stitch.filled` puts
    the full-size stitched picture back over it. The pictures are kept to within a few pixels of their edges
    (`Stitch.bandFraction`; Extend's wide redrawn band showed along a stitch's long edges).
+   *Fill's frame* (`StitchFrame`, the sheet's `StitchFrameOverlay`): the part of the stitched picture that's kept,
+   0...1 of it each way, nil for all of it; dragged by its sides, corners and inside (`StitchFrame.dragged`: on the
+   picture, a tenth of it at least, an edge let go within 1.2% of the picture's own on it). `Stitch.part(of:frame:)`
+   is that part as a stitched picture of its own (the pixels copied, `origin` moved, `covered` and `coverage` its
+   own), so a filling is made for it and laid on it as on a whole one: the sheet renders the view bigger for a frame
+   (`Stitch.fillSide(for:)`: the frame's long side 2,048 px, the view at most three times that), cuts the part out,
+   and fills that; `saveStitched(frame:)` cuts the same part out of the full-size render. A filling carries where
+   it lies in the view (`scale`, `origin`), so one made for a frame holds for any frame within it
+   (`iv_detail_finish`'s `left`, `up`), and the sheet keeps it then (`filledFrame`, `StitchFrame.holds`); for any
+   other frame it's dropped. How much of a frame is covered (whether there's anything to fill) is counted from sums
+   over the preview (`Stitch.Cover`). With nothing to fill the frame is saved by Crop's path, on the part. Crop
+   itself has no frame of the user's: its rectangle is the largest covered one.
 9. **Texture for what's filled in** (`StitchDetail.c`, `Stitch.Detail`). A generated filling is about 1,000 px across
    under pictures of 4,000 or more, so enlarged it's smooth beside them, and the model's asphalt or grass is a speckle
    of its own. So filled-in places take the pictures' fine texture. A grid of points is laid over the filling (at its

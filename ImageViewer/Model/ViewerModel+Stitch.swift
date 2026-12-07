@@ -18,9 +18,10 @@ extension ViewerModel {
 
     /// Saves the stitched picture as a copy of the first of `urls` (“Name (Stitched)”, stacked with it). The
     /// pictures are opened again at full size (times `fit`, when that would make the stitched picture too big)
-    /// and laid out as the sheet had them (`layout`, which is of these pictures in this order).
+    /// and laid out as the sheet had them (`layout`, which is of these pictures in this order). `frame`: the
+    /// part of the stitched picture to keep (0...1 of it each way, from the top left), nil for all of it.
     func saveStitched(_ urls: [URL], decoded d: DecodedImage, layout: Stitch.Layout, look: Stitch.Look, edges: StitchEdges,
-                      filling: Stitch.Filling?, fit: Double, space: CGColorSpace) {
+                      filling: Stitch.Filling?, frame: CGRect? = nil, fit: Double, space: CGColorSpace) {
         guard let first = urls.first else { return }
         let all = urls.map { ($0, edits[$0] ?? .identity) }
         saveCopy(of: first, decoded: d, edits: edits[first] ?? .identity, label: "Stitched", undoName: "Stitch", defaultFormat: .heic,
@@ -39,7 +40,11 @@ extension ViewerModel {
                     pictures.append(try await Stitch.open(url, edits: e, fit: fit, space: space).picture)
                 }
             }
-            let stitched = try Stitch.render(pictures, layout: layout, look: look, sharp: true)
+            var stitched = try Stitch.render(pictures, layout: layout, look: look, sharp: true)
+            if let frame {
+                guard let part = Stitch.part(of: stitched, frame: frame) else { throw ImageWriteError.finalizeFailed }
+                stitched = part
+            }
             guard let made = Stitch.finished(stitched, edges: edges, filling: filling) else { throw ImageWriteError.finalizeFailed }
             return made
         }

@@ -38,6 +38,13 @@ struct StitchSheet: View {
     @State private var previewFor: Stitch.Look?
     @State private var filling: Stitch.Filling?
     @State private var filled: CGImage?
+    /// With Fill: the part of the stitched picture that's kept (0...1 of it each way, from its top left), set by
+    /// dragging the frame on it; nil: all of it.
+    @State private var frame: CGRect?
+    /// The frame the filling was made for. (A frame drawn in within it keeps the filling.)
+    @State private var filledFrame: CGRect?
+    /// How much of any part of the preview the pictures cover.
+    @State private var cover: Stitch.Cover?
     @State private var fullSize: CGSize?
     @State private var seed: UInt64 = 1
     @State private var working: String?
@@ -102,6 +109,11 @@ struct StitchSheet: View {
         .task { await start() }
         .onChange(of: look) { render() }
         .onChange(of: edges) { fillWhenInstalled = false }
+        .onChange(of: frame) {
+            // (A filling holds for a frame drawn in within the one it was made for, and no other.)
+            if filling != nil, !StitchFrame.holds(filledFrame ?? StitchFrame.whole, frame ?? StitchFrame.whole) { dropFilling() }
+            fillWhenInstalled = false
+        }
         .onChange(of: ModelDownloads.shared.installCount) {
             guard fillWhenInstalled, GenerativeModel.isInstalled else { return }
             fillWhenInstalled = false
@@ -130,7 +142,16 @@ struct StitchSheet: View {
     private var canSave: Bool {
         guard working == nil, let preview, previewFor == look else { return false }
         // (With nothing uncovered there's nothing to fill: it's saved as it is.)
-        return edges == .fill ? filling != nil || preview.coverage > 0.9995 : preview.covered != nil
+        return edges == .fill ? filling != nil || nothingToFill : preview.covered != nil
+    }
+
+    /// The part of the stitched picture that's kept, when that's not all of it: Fill's frame.
+    private var keptFrame: CGRect? { edges == .fill ? frame : nil }
+
+    /// Whether the pictures cover all that Fill keeps.
+    private var nothingToFill: Bool {
+        guard let preview else { return false }
+        return (keptFrame.flatMap { cover?.coverage(of: $0) } ?? preview.coverage) > 0.9995
     }
 
     /// What's said under the picture when nothing's wrong: which pictures were left out, and what was trimmed.
@@ -153,7 +174,11 @@ struct StitchSheet: View {
     /// How big the saved picture will be.
     private var savedSize: CGSize? {
         guard let preview, let fullSize, previewFor == look else { return nil }
-        guard edges == .crop else { return fullSize }
+        guard edges == .crop else {
+            guard let frame else { return fullSize }
+            let kept = Stitch.pixels(of: frame, width: Int(fullSize.width), height: Int(fullSize.height))
+            return CGSize(width: kept.width, height: kept.height)
+        }
         guard let covered = preview.covered else { return nil }
         let s = fullSize.width / CGFloat(max(preview.image.width, 1))
         return CGSize(width: (covered.width * s).rounded(), height: (covered.height * s).rounded())
@@ -266,6 +291,11 @@ struct StitchSheet: View {
             if let shape = Stitch.Shape(rawValue: choice) { look.shape = shape }
             if let chosen = ExtendMethod(rawValue: choice) { method = chosen }
             if choice == "fill" { edges = .fill }
+            // (`frame=0.1:0.2:0.8:0.6`: Fill's frame, as left, top, width, height.)
+            if parts.count == 2, parts[0] == "frame" {
+                let v = parts[1].split(separator: ":").compactMap { Double($0) }
+                if v.count == 4 { frame = CGRect(x: v[0], y: v[1], width: v[2], height: v[3]) }
+            }
             if parts.count == 2, let value = Double(parts[1]) {
                 switch parts[0] {
                 case "level": look.level = value
@@ -308,6 +338,8 @@ struct StitchSheet: View {
         preview = nil
         previewFor = nil
         fullSize = nil
+        cover = nil
+        frame = nil
         dropFilling()
     }
 
@@ -340,11 +372,12 @@ struct StitchSheet: View {
             try? await Task.sleep(for: .milliseconds(40))
             guard !Task.isCancelled else { return }
             let made = await Task.detached(priority: .userInitiated) {
-                (try? Stitch.render(pictures, layout: layout, look: look, maxSide: Self.previewSide),
-                 Stitch.size(for: pictures, layout: layout, look: look))
+                let small = try? Stitch.render(pictures, layout: layout, look: look, maxSide: Self.previewSide)
+                return (small, Stitch.size(for: pictures, layout: layout, look: look), small.flatMap { Stitch.Cover($0.image) })
             }.value
             guard !Task.isCancelled else { return }
             preview = made.0
+            cover = made.2
             previewFor = look
             fullSize = made.1.map { CGSize(width: ($0.size.width * $0.fit).rounded(.up), height: ($0.size.height * $0.fit).rounded(.up)) }
             if made.0 == nil, error == nil { error = StitchError.failed.localizedDescription }
@@ -363,8 +396,17 @@ struct StitchSheet: View {
                     let shown = CGSize(width: size.width * fit, height: size.height * fit)
                     ZStack(alignment: .topLeading) {
                         Checkerboard().opacity(0.25)
-                        Image(decorative: edges == .fill ? (filled ?? preview.image) : preview.image, scale: 1).resizable()
-                        if edges == .crop, let covered = preview.covered {
+                        Image(decorative: preview.image, scale: 1).resizable()
+                        if edges == .fill {
+                            if let filled {
+                                // (The filling's own part of the picture: all of it, or the frame it was made for.)
+                                let part = Stitch.pixels(of: filledFrame ?? StitchFrame.whole, width: preview.image.width, height: preview.image.height)
+                                Image(decorative: filled, scale: 1).resizable()
+                                    .frame(width: CGFloat(part.width) * fit, height: CGFloat(part.height) * fit)
+                                    .offset(x: CGFloat(part.x) * fit, y: CGFloat(part.y) * fit)
+                            }
+                            StitchFrameOverlay(frame: $frame, size: shown, enabled: working == nil && previewFor == look)
+                        } else if let covered = preview.covered {
                             // What's cropped away is dimmed; what's kept is outlined.
                             let kept = CGRect(x: covered.minX * fit, y: covered.minY * fit, width: covered.width * fit, height: covered.height * fit)
                             Path { path in
@@ -430,7 +472,7 @@ struct StitchSheet: View {
                 }
                 .pickerStyle(.segmented)
                 .fixedSize()
-                .help("Crop keeps the largest part the pictures cover. Fill keeps everything, and fills what they don't cover.")
+                .help("Crop keeps the largest part the pictures cover. Fill keeps everything, or the part you frame (drag the frame's edges or corners on the picture), and fills what the pictures don't cover there.")
                 if edges == .fill {
                     Picker("With", selection: $method) {
                         // (Generate only where its model can run: on Apple silicon.)
@@ -439,10 +481,14 @@ struct StitchSheet: View {
                     .fixedSize()
                     .help("Match Photo copies texture from the pictures. Generate draws what's missing with the model on this Mac, as Extend does.")
                     Button(filling == nil ? "Fill" : "Try Another") { fill() }
-                        .disabled(working != nil || preview == nil || previewFor != look || (preview?.coverage ?? 1) > 0.9995
+                        .disabled(working != nil || preview == nil || previewFor != look || nothingToFill
                                   || (method == .generate && ModelDownloadNote.isFetching(.generativeFill)))
                         .help(filling == nil ? "Fill what the pictures don't cover" : "Fill it again, differently")
-                    if let preview, preview.coverage > 0.9995 {
+                    if frame != nil {
+                        Button("Whole Picture") { frame = nil }
+                            .help("Keep everything again: put the frame back on the picture's edges")
+                    }
+                    if preview != nil, nothingToFill {
                         Text("Nothing to fill").foregroundStyle(.secondary)
                     }
                 }
@@ -475,18 +521,21 @@ struct StitchSheet: View {
     private func dropFilling() {
         filling = nil
         filled = nil
+        filledFrame = nil
     }
 
-    /// Fills what the pictures don't cover, on a canvas the size Extend fills at; shown on the preview.
+    /// Fills what the pictures don't cover (in the frame, if there's one), on a canvas the size Extend fills at;
+    /// shown on the preview.
     private func fill() {
-        guard let layout, let first = entries.first else { return }
+        guard let layout, let first = entries.first, let preview else { return }
         if method == .generate, !GenerativeModel.isInstalled {
             // (Offered for download, on top of this sheet; filled once it's here.)
             fillWhenInstalled = true
             return model.offerDownload(.generativeFill) { }
         }
         if filling != nil { seed = UInt64.random(in: 1...UInt64.max) }
-        let pictures = entries.map(\.picture), look = look, method = method, seed = seed
+        let pictures = entries.map(\.picture), look = look, method = method, seed = seed, frame = keptFrame
+        let side = Stitch.fillSide(for: frame, width: preview.image.width, height: preview.image.height)
         let edits = model.edits[first.url] ?? .identity, decoded = first.decoded
         let flag = CancelFlag(), meter = Meter()
         cancel = flag
@@ -508,19 +557,28 @@ struct StitchSheet: View {
             }
             do {
                 let made = try await Task.detached(priority: .userInitiated) { () async throws -> (Stitch.Filling, CGImage?) in
-                    let canvas = try Stitch.render(pictures, layout: layout, look: look, maxSide: Stitch.fillSide)
+                    var canvas = try Stitch.render(pictures, layout: layout, look: look, maxSide: side)
+                    if let frame {
+                        guard let part = Stitch.part(of: canvas, frame: frame) else { throw StitchError.failed }
+                        canvas = part
+                    }
                     // (Generate is told the setting, as Extend's is; never the subject.)
                     let setting = method == .generate ? await ExtendRenderer.settingDescription(decoded, edits: edits) : nil
                     let filling = try await Stitch.fill(canvas, method: method, prompt: GenerativeExtend.prompt(nil, setting: setting), seed: seed) { fraction in
                         meter.fraction = fraction
                         return flag.isSet
                     }
-                    let small = try Stitch.render(pictures, layout: layout, look: look, maxSide: Self.previewSide)
+                    var small = try Stitch.render(pictures, layout: layout, look: look, maxSide: Self.previewSide)
+                    if let frame {
+                        guard let part = Stitch.part(of: small, frame: frame) else { throw StitchError.failed }
+                        small = part
+                    }
                     return (filling, Stitch.filled(small, with: filling))
                 }.value
-                guard self.look == look, self.method == method else { return }
+                guard self.look == look, self.method == method, keptFrame == frame else { return }
                 filling = made.0
                 filled = made.1
+                filledFrame = frame
             } catch StitchError.cancelled {
                 return
             } catch {
@@ -537,8 +595,113 @@ struct StitchSheet: View {
         let pictures = kept.map(\.picture)
         let fit = Stitch.size(for: pictures, layout: joined, look: look)?.fit ?? 1
         let filling = edges == .fill ? filling : nil
+        // (A frame the pictures cover all of has nothing to fill, and is saved as it is.)
         model.saveStitched(kept.map(\.url), decoded: first.decoded, layout: joined, look: look, edges: filling == nil ? .crop : .fill, filling: filling,
-                           fit: fit, space: first.picture.space)
+                           frame: keptFrame, fit: fit, space: first.picture.space)
         dismiss()
+    }
+}
+
+/// Fill's frame on the stitched picture: what's outside it is dimmed, and its edges and corners drag (the
+/// inside moves it, once it's smaller than the picture).
+private struct StitchFrameOverlay: View {
+    /// 0...1 of the picture each way, from its top left; nil: all of it.
+    @Binding var frame: CGRect?
+    /// The picture as it shows.
+    let size: CGSize
+    let enabled: Bool
+    @State private var start: CGRect?
+
+    var body: some View {
+        let unit = frame ?? StitchFrame.whole
+        let kept = CGRect(x: unit.minX * size.width, y: unit.minY * size.height, width: unit.width * size.width, height: unit.height * size.height)
+        ZStack(alignment: .topLeading) {
+            Path { path in
+                path.addRect(CGRect(origin: .zero, size: size))
+                path.addRect(kept)
+            }
+            .fill(Color.black.opacity(0.55), style: FillStyle(eoFill: true))
+            .allowsHitTesting(false)
+            Rectangle().strokeBorder(.white.opacity(0.9), lineWidth: 1)
+                .frame(width: kept.width, height: kept.height)
+                .offset(x: kept.minX, y: kept.minY)
+                .allowsHitTesting(false)
+            // What to take hold of: a corner piece at each corner and a bar in the middle of each side, drawn
+            // just inside the frame (it starts on the picture's own edges, where outside doesn't show).
+            marks(kept).stroke(.white, style: StrokeStyle(lineWidth: 3, lineCap: .square)).shadow(color: .black.opacity(0.5), radius: 1)
+                .allowsHitTesting(false)
+            if enabled {
+                ForEach(StitchFrame.Handle.allCases) { handle in
+                    let spot = Self.spot(handle, on: kept)
+                    Color.clear.contentShape(Rectangle())
+                        .frame(width: spot.width, height: spot.height)
+                        .offset(x: spot.minX, y: spot.minY)
+                        .pointerStyle(Self.pointer(handle, moving: start != nil, whole: frame == nil))
+                        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .named("stitchFrame"))
+                            .onChanged { drag in
+                                let from = start ?? unit
+                                start = from
+                                let moved = StitchFrame.dragged(from, handle, by: CGSize(width: drag.translation.width / max(size.width, 1),
+                                                                                         height: drag.translation.height / max(size.height, 1)))
+                                frame = moved == StitchFrame.whole ? nil : moved
+                            }
+                            .onEnded { _ in start = nil })
+                }
+            }
+        }
+        .frame(width: size.width, height: size.height, alignment: .topLeading)
+        .coordinateSpace(.named("stitchFrame"))
+    }
+
+    /// Where a handle is taken hold of: a strip along each side, a square at each corner (over the strips' ends),
+    /// and the inside.
+    private static func spot(_ handle: StitchFrame.Handle, on kept: CGRect) -> CGRect {
+        let inside: CGFloat = 10, outside: CGFloat = 6, t = inside + outside, corner: CGFloat = 22
+        switch handle {
+        case .inside: return kept.insetBy(dx: min(inside, kept.width / 4), dy: min(inside, kept.height / 4))
+        case .top: return CGRect(x: kept.minX + corner, y: kept.minY - outside, width: max(kept.width - 2 * corner, 1), height: t)
+        case .bottom: return CGRect(x: kept.minX + corner, y: kept.maxY - inside, width: max(kept.width - 2 * corner, 1), height: t)
+        case .left: return CGRect(x: kept.minX - outside, y: kept.minY + corner, width: t, height: max(kept.height - 2 * corner, 1))
+        case .right: return CGRect(x: kept.maxX - inside, y: kept.minY + corner, width: t, height: max(kept.height - 2 * corner, 1))
+        case .topLeft: return CGRect(x: kept.minX - outside, y: kept.minY - outside, width: corner + outside, height: corner + outside)
+        case .topRight: return CGRect(x: kept.maxX - corner, y: kept.minY - outside, width: corner + outside, height: corner + outside)
+        case .bottomLeft: return CGRect(x: kept.minX - outside, y: kept.maxY - corner, width: corner + outside, height: corner + outside)
+        case .bottomRight: return CGRect(x: kept.maxX - corner, y: kept.maxY - corner, width: corner + outside, height: corner + outside)
+        }
+    }
+
+    private static func pointer(_ handle: StitchFrame.Handle, moving: Bool, whole: Bool) -> PointerStyle {
+        switch handle {
+        case .inside: whole ? .default : (moving ? .grabActive : .grabIdle)
+        case .top: .frameResize(position: .top)
+        case .bottom: .frameResize(position: .bottom)
+        case .left: .frameResize(position: .leading)
+        case .right: .frameResize(position: .trailing)
+        case .topLeft: .frameResize(position: .topLeading)
+        case .topRight: .frameResize(position: .topTrailing)
+        case .bottomLeft: .frameResize(position: .bottomLeading)
+        case .bottomRight: .frameResize(position: .bottomTrailing)
+        }
+    }
+
+    private func marks(_ kept: CGRect) -> Path {
+        let r = kept.insetBy(dx: 2.5, dy: 2.5), arm = min(16, r.width / 4, r.height / 4), bar = min(22, r.width / 4, r.height / 4)
+        return Path { path in
+            for (x, sx) in [(r.minX, 1.0), (r.maxX, -1.0)] {
+                for (y, sy) in [(r.minY, 1.0), (r.maxY, -1.0)] {
+                    path.move(to: CGPoint(x: x + sx * arm, y: y))
+                    path.addLine(to: CGPoint(x: x, y: y))
+                    path.addLine(to: CGPoint(x: x, y: y + sy * arm))
+                }
+            }
+            for y in [r.minY, r.maxY] {
+                path.move(to: CGPoint(x: r.midX - bar / 2, y: y))
+                path.addLine(to: CGPoint(x: r.midX + bar / 2, y: y))
+            }
+            for x in [r.minX, r.maxX] {
+                path.move(to: CGPoint(x: x, y: r.midY - bar / 2))
+                path.addLine(to: CGPoint(x: x, y: r.midY + bar / 2))
+            }
+        }
     }
 }

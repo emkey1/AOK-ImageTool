@@ -505,6 +505,39 @@ nonisolated enum Stitch {
         let origin: CGPoint
     }
 
+    /// Part of a stitched picture, as a stitched picture of its own (a filling made for it lies on it as it
+    /// does on the whole).
+    static func part(of stitched: Stitched, frame: CGRect) -> Stitched? {
+        let w = stitched.image.width, h = stitched.image.height
+        let r = pixels(of: frame, width: w, height: h)
+        guard r.width >= 2, r.height >= 2 else { return nil }
+        if r.width == w, r.height == h { return stitched }
+        let space = stitched.image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(data: nil, width: r.width, height: r.height, bitsPerComponent: 8, bytesPerRow: r.width * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = ctx.data else { return nil }
+        // (Pixel for pixel: the context counts up from the bottom, the frame down from the top.)
+        ctx.interpolationQuality = .none
+        ctx.setBlendMode(.copy)
+        ctx.draw(stitched.image, in: CGRect(x: -r.x, y: -(h - r.y - r.height), width: w, height: h))
+        let out = data.assumingMemoryBound(to: UInt8.self)
+        var rect = [Int32](repeating: 0, count: 4)
+        let covered = iv_stitch_covered_rect(out, Int32(r.width), Int32(r.height), &rect) != 0
+            ? CGRect(x: Int(rect[0]), y: Int(rect[1]), width: Int(rect[2]), height: Int(rect[3])) : nil
+        var opaque = 0
+        for i in stride(from: 3, to: r.width * r.height * 4, by: 4) where out[i] == 255 { opaque += 1 }
+        guard let image = ctx.makeImage() else { return nil }
+        return Stitched(image: image, covered: covered, coverage: Double(opaque) / Double(r.width * r.height), shape: stitched.shape, trimmed: stitched.trimmed,
+                        scale: stitched.scale, origin: CGPoint(x: stitched.origin.x + Double(r.x) / stitched.scale, y: stitched.origin.y + Double(r.y) / stitched.scale))
+    }
+
+    /// The whole pixels of a picture `width` by `height` that `frame` takes in (`frame`: 0...1 of it each way,
+    /// from the top left).
+    static func pixels(of frame: CGRect, width: Int, height: Int) -> (x: Int, y: Int, width: Int, height: Int) {
+        let x0 = max(0, min(width, Int((frame.minX * CGFloat(width)).rounded()))), x1 = max(0, min(width, Int((frame.maxX * CGFloat(width)).rounded())))
+        let y0 = max(0, min(height, Int((frame.minY * CGFloat(height)).rounded()))), y1 = max(0, min(height, Int((frame.maxY * CGFloat(height)).rounded())))
+        return (x0, y0, x1 - x0, y1 - y0)
+    }
+
     private final class Reporter {
         let report: @Sendable (Double) -> Bool
         init(_ report: @escaping @Sendable (Double) -> Bool) { self.report = report }

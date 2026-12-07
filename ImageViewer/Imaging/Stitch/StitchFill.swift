@@ -17,7 +17,111 @@ nonisolated enum StitchEdges: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
+/// The frame on a stitched picture that's being filled: the part of it that's kept, 0...1 of the picture each
+/// way from its top left.
+nonisolated enum StitchFrame {
+    /// What of the frame is dragged.
+    enum Handle: Int, CaseIterable, Identifiable, Sendable {
+        case topLeft, top, topRight, left, right, bottomLeft, bottom, bottomRight, inside
+
+        var id: Int { rawValue }
+        /// Which of its edges move with it: left, top, right, bottom.
+        var moves: (left: Bool, top: Bool, right: Bool, bottom: Bool) {
+            switch self {
+            case .topLeft: (true, true, false, false)
+            case .top: (false, true, false, false)
+            case .topRight: (false, true, true, false)
+            case .left: (true, false, false, false)
+            case .right: (false, false, true, false)
+            case .bottomLeft: (true, false, false, true)
+            case .bottom: (false, false, false, true)
+            case .bottomRight: (false, false, true, true)
+            case .inside: (true, true, true, true)
+            }
+        }
+    }
+
+    static let whole = CGRect(x: 0, y: 0, width: 1, height: 1)
+    /// The least of the picture a frame keeps, each way.
+    static let least: CGFloat = 0.1
+    /// An edge let go this near the picture's own is on it.
+    static let snap: CGFloat = 0.012
+
+    /// `start` after `handle` has been dragged by `d` (in the picture's widths and heights): within the picture,
+    /// no smaller than `least` each way, an edge near the picture's own on it.
+    static func dragged(_ start: CGRect, _ handle: Handle, by d: CGSize) -> CGRect {
+        var x0 = start.minX, y0 = start.minY, x1 = start.maxX, y1 = start.maxY
+        if handle == .inside {
+            let dx = max(-x0, min(1 - x1, d.width)), dy = max(-y0, min(1 - y1, d.height))
+            x0 += dx; x1 += dx; y0 += dy; y1 += dy
+        } else {
+            let m = handle.moves
+            if m.left { x0 = max(0, min(x1 - least, x0 + d.width)) }
+            if m.right { x1 = min(1, max(x0 + least, x1 + d.width)) }
+            if m.top { y0 = max(0, min(y1 - least, y0 + d.height)) }
+            if m.bottom { y1 = min(1, max(y0 + least, y1 + d.height)) }
+            if m.left, x0 < snap { x0 = 0 }
+            if m.right, x1 > 1 - snap { x1 = 1 }
+            if m.top, y0 < snap { y0 = 0 }
+            if m.bottom, y1 > 1 - snap { y1 = 1 }
+        }
+        return CGRect(x: x0, y: y0, width: x1 - x0, height: y1 - y0)
+    }
+
+    /// Whether `inner` lies within `outer` (to a hair: both come of the same drags).
+    static func holds(_ outer: CGRect, _ inner: CGRect) -> Bool {
+        let e: CGFloat = 1e-6
+        return inner.minX >= outer.minX - e && inner.minY >= outer.minY - e && inner.maxX <= outer.maxX + e && inner.maxY <= outer.maxY + e
+    }
+}
+
 nonisolated extension Stitch {
+    /// How much of any upright part of a stitched picture its pictures cover: sums over it, made once.
+    final class Cover: @unchecked Sendable {
+        let width: Int, height: Int
+        /// (width + 1) * (height + 1): how many covered pixels lie above and to the left of each corner.
+        private let sums: [Int32]
+
+        init?(_ image: CGImage) {
+            let w = image.width, h = image.height
+            guard w > 0, h > 0, let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                                    bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = ctx.data else { return nil }
+            ctx.interpolationQuality = .none
+            ctx.setBlendMode(.copy)
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            let px = data.assumingMemoryBound(to: UInt8.self)
+            var sums = [Int32](repeating: 0, count: (w + 1) * (h + 1))
+            sums.withUnsafeMutableBufferPointer { s in
+                for y in 0..<h {
+                    var row: Int32 = 0
+                    for x in 0..<w {
+                        if px[(y * w + x) * 4 + 3] == 255 { row += 1 }
+                        s[(y + 1) * (w + 1) + x + 1] = s[y * (w + 1) + x + 1] + row
+                    }
+                }
+            }
+            width = w; height = h
+            self.sums = sums
+        }
+
+        /// How much of `frame` (0...1 of the picture each way; nil: all of it) is covered, 0...1.
+        func coverage(of frame: CGRect?) -> Double {
+            let r = Stitch.pixels(of: frame ?? StitchFrame.whole, width: width, height: height)
+            guard r.width > 0, r.height > 0 else { return 0 }
+            let w1 = width + 1, x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height
+            let count = sums[y1 * w1 + x1] - sums[y0 * w1 + x1] - sums[y1 * w1 + x0] + sums[y0 * w1 + x0]
+            return Double(count) / Double(r.width * r.height)
+        }
+    }
+
+    /// How big to make the picture a filling for `frame` is made on (its long side), for a stitched picture
+    /// `width` by `height` at any size: the frame's long side as big as a whole picture's would be, within reason.
+    static func fillSide(for frame: CGRect?, width: Int, height: Int) -> Int {
+        guard let frame else { return fillSide }
+        let long = CGFloat(max(width, height)), part = max(frame.width * CGFloat(width), frame.height * CGFloat(height), 1)
+        return min(3 * fillSide, Int((CGFloat(fillSide) * long / part).rounded(.up)))
+    }
+
     /// How far inside the pictures' edges a generated filling is redrawn for them to fade into, as a fraction
     /// of the filling's shorter side.
     static let bandFraction: CGFloat = 0.004
