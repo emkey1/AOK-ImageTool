@@ -85,18 +85,21 @@ nonisolated final class EditRenderer: @unchecked Sendable {
 
     // MARK: - Public API
 
-    func render(_ decoded: DecodedImage, edits: EditState, maxDimension: CGFloat?, stage: Stage = .full) async -> Output? {
+    /// With `fold`, an HDR picture comes folded into an ordinary one (eight bits, `HighlightFold.space`), for
+    /// the tools that work on such.
+    func render(_ decoded: DecodedImage, edits: EditState, maxDimension: CGFloat?, stage: Stage = .full, fold: HighlightFold? = nil) async -> Output? {
         await Task.detached(priority: .userInitiated) {
-            self.renderSync(decoded, edits: edits, maxDimension: maxDimension, stage: stage)
+            self.renderSync(decoded, edits: edits, maxDimension: maxDimension, stage: stage, fold: fold)
         }.value
     }
 
-    func renderSync(_ decoded: DecodedImage, edits: EditState, maxDimension: CGFloat?, stage: Stage = .full) -> Output? {
+    func renderSync(_ decoded: DecodedImage, edits: EditState, maxDimension: CGFloat?, stage: Stage = .full, fold: HighlightFold? = nil) -> Output? {
         let image = makeImage(decoded, edits: edits, maxDimension: maxDimension, stage: stage)
         let fullSize = maxDimension == nil
             ? image.extent.size
             : makeImage(decoded, edits: edits, maxDimension: nil, stage: stage).extent.size
-        guard let cg = createCGImage(image, like: decoded) else { return nil }
+        let made = fold.map { $0.picture(of: image, context: context) } ?? createCGImage(image, like: decoded)
+        guard let cg = made else { return nil }
         return Output(image: cg, fullSize: fullSize)
     }
 
@@ -211,6 +214,8 @@ nonisolated final class EditRenderer: @unchecked Sendable {
             var under = CIImage(color: .clear).cropped(to: canvas)
             if let fill = e.extendFill, fill.covers(c), let picture = backdropPicture(fill.path) {
                 let target = Self.pixelRect(fill.canvas, in: frame)
+                // An HDR picture's fill is unfolded first, so it's enlarged as light, not as the fold of it.
+                let picture = fill.headroom.map { HighlightFold(headroom: $0).unfolded(picture) } ?? picture
                 // Clamped before scaling, so resampling at the edges never blends in transparency.
                 under = picture.clampedToExtent()
                     .transformed(by: CGAffineTransform(scaleX: target.width / picture.extent.width, y: target.height / picture.extent.height))
@@ -754,10 +759,13 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     }
 
     /// Another picture with the edits' adjustments, e.g. a preview of Extend's fill (which is made from the
-    /// unadjusted geometry stage). `scale` is its size relative to the source image.
-    func adjusted(_ picture: CGImage, like decoded: DecodedImage, edits: EditState, scale: CGFloat) -> CGImage? {
+    /// unadjusted geometry stage). `scale` is its size relative to the source image. With `fold`, the picture
+    /// is a folded one: it's unfolded first and comes back as `decoded` itself would, HDR.
+    func adjusted(_ picture: CGImage, like decoded: DecodedImage, edits: EditState, scale: CGFloat, fold: HighlightFold? = nil) -> CGImage? {
         let rect = CGRect(x: 0, y: 0, width: picture.width, height: picture.height)
-        let img = applyAdjustments(CIImage(cgImage: picture), edits, decoded: decoded, scale: scale)
+        let source = CIImage(cgImage: picture)
+        let img = applyAdjustments(fold?.unfolded(source) ?? source, edits, decoded: decoded, scale: scale)
+        if fold != nil { return createCGImage(img.cropped(to: rect), like: decoded) }
         return context.createCGImage(img, from: rect, format: .RGBA8,
                                      colorSpace: picture.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!)
     }

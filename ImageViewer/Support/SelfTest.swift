@@ -3944,6 +3944,183 @@ enum SelfTest {
         }
     }
 
+    /// Extend on an HDR photo: the photo folded into an ordinary picture comes back as it was, to the step eight
+    /// bits allow, with its colors as they were. (`AOK_SELFTEST_ONLY=extendhdr` runs just these.)
+    private static func extendHDRChecks(out: URL) async {
+        guard let wide = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return check(false, "color spaces") }
+        check(HighlightFold.isAvailable, "the kernels that fold an HDR picture are in the app")
+        let w = 512, h = 64
+        let bandColors: [[Float]] = [[1, 1, 1], [1, 0.25, 0.1], [0.1, 0.35, 1], [1, 0.97, 0.9]]
+        var report = ""
+        var lost = 0.0, low = 0.0, tint = 0.0, top = 255, over = 0, backward = 0
+        for peak in [1.0, 2.0, 3.03, 8.0] {
+            var px = [Float](repeating: 1, count: w * h * 4)
+            for y in 0..<h { for x in 0..<w { for k in 0..<3 { px[(y * w + x) * 4 + k] = bandColors[y * 4 / h][k] * Float(x) / Float(w - 1) * Float(peak) } } }
+            let picture = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: wide)
+            let fold = HighlightFold(headroom: peak)
+            guard let kept = fold.picture(of: picture, context: ImageDecoder.ciContext) else { check(false, "a folded picture"); continue }
+            var folded = [UInt8](repeating: 0, count: w * h * 4)
+            ImageDecoder.ciContext.render(CIImage(cgImage: kept), toBitmap: &folded, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8, colorSpace: HighlightFold.space)
+            var back = [Float](repeating: 0, count: w * h * 4)
+            ImageDecoder.ciContext.render(fold.unfolded(CIImage(cgImage: kept)), toBitmap: &back, rowBytes: w * 16, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBAf, colorSpace: wide)
+            var worst = 0.0
+            for band in 0..<4 {
+                // (CIImage(bitmapData:) has row 0 at the top, as the bitmaps read back do.)
+                let row = band * h / 4 + h / 8
+                var before = -1.0
+                for x in stride(from: 4, to: w, by: 4) {
+                    let i = (row * w + x) * 4
+                    let was = (0..<3).map { Double(px[i + $0]) }, now = (0..<3).map { Double(back[i + $0]) }
+                    let strongest = was.max()!, k = was.firstIndex(of: strongest)!
+                    for c in 0..<3 { top = min(top, 255); over = max(over, Int(folded[i + c])) }
+                    if strongest > HighlightFold.knee {
+                        worst = max(worst, abs(now[k] / strongest - 1))
+                        // Its color: each part's share of the strongest, as it was.
+                        for c in 0..<3 { tint = max(tint, abs(now[c] / now[k] - was[c] / strongest)) }
+                    } else {
+                        low = max(low, (0..<3).map { abs(now[$0] - was[$0]) }.max()!)
+                    }
+                    if now[k] < before - 1e-4 { backward += 1 }
+                    before = now[k]
+                }
+            }
+            lost = max(lost, worst)
+            let last = (h / 8 * w + w - 1) * 4
+            report += String(format: " to %.2f: %.1f%% (white ends at %d of 255, back at %.2f)", peak, worst * 100, Int(folded[last]), back[last])
+            if abs(Double(back[last]) / peak - 1) > 0.04 || (peak > 1.5 && folded[last] < 250) { top = 0 }
+        }
+        check(lost < 0.04 && low < 0.012 && tint < 0.02 && top > 0 && backward == 0,
+              String(format: "an HDR picture folded into eight bits comes back as it was: what's above the knee within %.1f%% of itself, what's under it within %.4f, a color's parts within %.3f of their share, nothing out of order (%d)%@",
+                     lost * 100, low, tint, backward, report))
+
+        // 2. A photo as the app reads one (an ordinary picture with a gain map, decoded as HDR), folded as Extend is
+        //    handed it. (Core Image tone-maps such a photo by itself on the way into an ordinary color space: the
+        //    fold has to be of its light, not of that.)
+        guard let p3 = CGColorSpace(name: CGColorSpace.displayP3) else { return }
+        func floats(_ image: CIImage) -> [Float] {
+            var p = [Float](repeating: 0, count: w * h * 4)
+            ImageDecoder.ciContext.render(image, toBitmap: &p, rowBytes: w * 16, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBAf, colorSpace: wide)
+            return p
+        }
+        var photos = 0, photoOff = 0.0, photoLow = 0.0, photoReport = ""
+        for peak in [2.0, 3.4] {
+            var px = [Float](repeating: 1, count: w * h * 4)
+            for y in 0..<h { for x in 0..<w { for k in 0..<3 { px[(y * w + x) * 4 + k] = bandColors[y * 4 / h][k] * Float(x) / Float(w - 1) * Float(peak) } } }
+            let hdrImage = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: wide)
+            let sdr = hdrImage.applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+            let url = out.appendingPathComponent("fold-\(peak).heic")
+            guard (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: sdr, to: url, format: .RGBA8, colorSpace: p3, options: [.hdrImage: hdrImage])) != nil,
+                  let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true), photo.isHDR, photo.cgImage.width == w,
+                  let fold = HighlightFold(photo), fold.headroom > 1.2 else { continue }
+            guard let folded = EditRenderer.shared.renderSync(photo, edits: EditState(), maxDimension: nil, stage: .geometry, fold: fold)?.image else { check(false, "a photo folded"); continue }
+            photos += 1
+            let was = floats(CIImage(cgImage: photo.cgImage)), now = floats(fold.unfolded(CIImage(cgImage: folded)))
+            var worst = 0.0
+            for band in 0..<4 {
+                for x in stride(from: 8, to: w - 4, by: 8) {
+                    let i = ((band * h / 4 + h / 8) * w + x) * 4
+                    let a = (0..<3).map { Double(was[i + $0]) }, b = (0..<3).map { Double(now[i + $0]) }
+                    let strongest = a.max()!, k = a.firstIndex(of: strongest)!
+                    if strongest > HighlightFold.knee { worst = max(worst, abs(b[k] / strongest - 1)) } else { photoLow = max(photoLow, (0..<3).map { abs(b[$0] - a[$0]) }.max()!) }
+                }
+            }
+            photoOff = max(photoOff, worst)
+            photoReport += String(format: " headroom %.2f: %.1f%% (%d bits, %@)", fold.headroom, worst * 100, folded.bitsPerComponent, (folded.colorSpace?.name as String?) ?? "no name")
+        }
+        check(photos == 2 && photoOff < 0.05 && photoLow < 0.015,
+              String(format: "an HDR photo folded for Extend is the photo's own light under the fold, not a tone-mapped one: unfolded, what's above the knee is within %.1f%% of the photo, what's under it within %.4f (%d photos)%@",
+                     photoOff * 100, photoLow, photos, photoReport))
+
+        // 3. Extend itself, on a photo with a known answer: every row alike, bright and tinted along it, so what
+        //    belongs above it is the same row again. Filled by matching (no model needed), kept and drawn as the
+        //    app does. Made in the photo's own space at eight bits, as it was until December 2026, a color's
+        //    parts each landed on the nearest of 43 steps between gray and white, a different one from the next.
+        let pw = 512, ph = 384
+        var px = [Float](repeating: 1, count: pw * ph * 4)
+        for x in 0..<pw {
+            let t = Float(x) / Float(pw - 1)
+            let strongest = 0.3 + 2.9 * t
+            let color: [Float] = [1 - 0.2 * t, 0.95 - 0.05 * t, 0.86 + 0.14 * t]
+            for y in 0..<ph { for k in 0..<3 { px[(y * pw + x) * 4 + k] = color[k] / color.max()! * strongest } }
+        }
+        let scene = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: pw * 16, size: CGSize(width: pw, height: ph), format: .RGBAf, colorSpace: wide)
+        let clamp: [String: Any] = ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)]
+        struct Extended { var photo: DecodedImage; var edits: EditState; var fill: ExtendRenderer.Fill; var lightOff = 0.0, shareOff = 0.0, shareMean = 0.0 }
+        /// The picture at `url` extended upward by a quarter, and how far the new part is from the rows under it.
+        func extended(_ url: URL) async -> Extended? {
+            guard let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true), photo.cgImage.width == pw else { return nil }
+            var e = EditState()
+            e.crop = CGRect(x: 0, y: -0.25, width: 1, height: 1.25)
+            e.extendSeed = 3
+            guard let made = try? await ExtendRenderer.makeFill(photo, edits: e), let path = try? ExtendFillStore.save(made.fill, folded: made.headroom != nil) else { return nil }
+            e.extendFill = made.extendFill(path)
+            guard let full = EditRenderer.shared.renderSync(photo, edits: e, maxDimension: nil)?.image, full.width == pw, full.height > ph + 80 else { return nil }
+            let fh = full.height, strip = fh - ph
+            var all = [Float](repeating: 0, count: pw * fh * 4)
+            ImageDecoder.ciContext.render(CIImage(cgImage: full), toBitmap: &all, rowBytes: pw * 16, bounds: CGRect(x: 0, y: 0, width: pw, height: fh), format: .RGBAf, colorSpace: wide)
+            func column(_ x: Int, rows: Range<Int>) -> [Double] {
+                var sum = [0.0, 0.0, 0.0]
+                for y in rows { for k in 0..<3 { sum[k] += Double(all[(y * pw + x) * 4 + k]) } }
+                return sum.map { $0 / Double(rows.count) }
+            }
+            var result = Extended(photo: photo, edits: e, fill: made)
+            var n = 0.0
+            for x in stride(from: 24, to: pw - 24, by: 4) {
+                let new = column(x, rows: (strip / 8)..<(strip * 5 / 8)), own = column(x, rows: (strip + 8)..<(strip + 40))
+                let k = own.firstIndex(of: own.max()!)!
+                result.lightOff = max(result.lightOff, abs(new[k] / own[k] - 1))
+                let off = (0..<3).map { abs(new[$0] / new[k] - own[$0] / own[k]) }.max()!
+                result.shareOff = max(result.shareOff, off); result.shareMean += off; n += 1
+            }
+            result.shareMean /= max(n, 1)
+            return result
+        }
+        // The same colors a third as bright, all under white, as an ordinary picture: what this Mac's eight bits
+        // and its HEIC do to a fill by themselves (macOS 15's leave a share six times as far off as macOS 27's).
+        let hdrURL = out.appendingPathComponent("fold-rows.heic"), plainURL = out.appendingPathComponent("fold-rows-plain.heic")
+        let dim = scene.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 0.3, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.3, z: 0, w: 0), "inputBVector": CIVector(x: 0, y: 0, z: 0.3, w: 0)])
+        guard (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: scene.applyingFilter("CIColorClamp", parameters: clamp), to: hdrURL, format: .RGBA8, colorSpace: p3, options: [.hdrImage: scene])) != nil,
+              (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: dim, to: plainURL, format: .RGBA8, colorSpace: p3, options: [:])) != nil,
+              let hdr = await extended(hdrURL), hdr.photo.isHDR, let plain = await extended(plainURL), !plain.photo.isHDR else { return check(false, "an HDR photo extended, and an ordinary one") }
+        let (photo, e, made) = (hdr.photo, hdr.edits, hdr.fill)
+        // (Made the old way on macOS 27, a share was 0.0125 off on average and 0.073 at worst, where an ordinary picture's is 0.001.)
+        check(made.headroom != nil && made.fill.bitsPerComponent == 8 && made.fill.colorSpace?.name == HighlightFold.space.name && plain.fill.headroom == nil
+              && hdr.lightOff < 0.10 && hdr.shareOff < 0.03 && hdr.shareMean < 2 * plain.shareMean + 0.003,
+              String(format: "Extend on an HDR photo whose rows are all alike makes more of the same row: as bright (within %.1f%%, up to 3.2 times white), and the same color, about as an ordinary picture's fill keeps it (a part's share within %.4f at worst and %.4f on average; the same colors under white, as an ordinary picture: %.4f and %.4f); the fill is kept folded, in %@ (headroom %@)",
+                     hdr.lightOff * 100, hdr.shareOff, hdr.shareMean, plain.shareOff, plain.shareMean, (made.fill.colorSpace?.name as String?) ?? "a space with no name", made.headroom.map { String(format: "%.2f", $0) } ?? "none"))
+
+        // 4. What the crop tool shows meanwhile: the generated canvas with the picture's adjustments (here the
+        //    photo folded stands in for it), and the quick fill made of what the tool shows. Both come back as HDR
+        //    pictures as bright as the photo.
+        guard let fold = HighlightFold(photo), let shown = EditRenderer.shared.renderSync(photo, edits: EditState(), maxDimension: nil, stage: .beforeCrop)?.image,
+              let folded = EditRenderer.shared.renderSync(photo, edits: EditState(), maxDimension: nil, stage: .geometry, fold: fold)?.image else { return check(false, "an HDR photo as the crop tool has it") }
+        /// How bright the picture is along the row `down` of the way down it (a share of its height), at the same
+        /// places across whatever its size.
+        func light(_ image: CGImage?, down: Double) -> [Double]? {
+            guard let image, image.width >= 64, image.height >= 64 else { return nil }
+            let iw = image.width, ih = image.height, row = min(ih - 1, Int(down * Double(ih)))
+            var p = [Float](repeating: 0, count: iw * ih * 4)
+            ImageDecoder.ciContext.render(CIImage(cgImage: image), toBitmap: &p, rowBytes: iw * 16, bounds: CGRect(x: 0, y: 0, width: iw, height: ih), format: .RGBAf, colorSpace: wide)
+            return stride(from: 0.06, to: 0.95, by: 0.02).map { f in (0..<3).map { Double(p[(row * iw + Int(f * Double(iw))) * 4 + $0]) }.max()! }
+        }
+        func apart(_ a: [Double]?, _ b: [Double]?) -> Double { a.flatMap { a in b.map { b in zip(a, b).map { abs($0 / max($1, 1e-3) - 1) }.max() ?? 9 } } ?? 9 }
+        let own = light(shown, down: 0.5)
+        let preview = EditRenderer.shared.adjusted(folded, like: photo, edits: EditState(), scale: 1, fold: fold)
+        let quick = try? await ExtendRenderer.previewFill(base: shown, crop: e.crop!, seed: 3, fold: fold).image
+        // (The photo twice the size, as the tool has a large one: the quick fill is then made of it made smaller.)
+        let large = CIImage(cgImage: shown).clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: 2.0, kCIInputAspectRatioKey: 1])
+        let shownLarge = EditRenderer.shared.createCGImage(large.cropped(to: CGRect(x: 0, y: 0, width: pw * 2, height: ph * 2)), like: photo)
+        let quickLarge = shownLarge == nil ? nil : try? await ExtendRenderer.previewFill(base: shownLarge!, crop: e.crop!, seed: 3, fold: fold).image
+        let previewOff = apart(light(preview, down: 0.5), own)
+        // (The canvas is the photo and a quarter of its height above it: the photo's middle is 0.6 of the way down, the new part's 0.1.)
+        let quickOwn = apart(light(quick, down: 0.6), own), quickNew = apart(light(quick, down: 0.1), own)
+        let largeOwn = apart(light(quickLarge, down: 0.6), own), largeNew = apart(light(quickLarge, down: 0.1), own)
+        check(previewOff < 0.05 && quickOwn < 0.05 && quickNew < 0.12 && largeOwn < 0.06 && largeNew < 0.12 && (quickLarge?.width ?? 0) < pw * 2
+              && (preview?.bitsPerComponent ?? 0) > 8 && (quick?.bitsPerComponent ?? 0) > 8 && (quickLarge?.bitsPerComponent ?? 0) > 8,
+              String(format: "the crop tool's previews of an HDR photo's fill are HDR pictures as bright as the photo: the generated canvas within %.1f%%, the quick fill within %.1f%% where the photo is and %.1f%% above it, and of the photo twice the size (made %d wide) within %.1f%% and %.1f%% (%d, %d and %d bits)",
+                     previewOff * 100, quickOwn * 100, quickNew * 100, quickLarge?.width ?? 0, largeOwn * 100, largeNew * 100, preview?.bitsPerComponent ?? 0, quick?.bitsPerComponent ?? 0, quickLarge?.bitsPerComponent ?? 0))
+    }
+
     /// A lab, not a check (`AOK_SELFTEST_ONLY=hdr AOK_HDR_LAB=1`): what saving does to an HDR picture's light.
     /// Gray ramps up to several times white, written as a phone writes them (a gain map), read as the viewer
     /// reads them, with light changes, saved as HEIC and JPEG and read again: at points along the ramp, the
@@ -5622,6 +5799,13 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "extendhdr" {
+            print("\n[Extend on an HDR photo]")
+            await extendHDRChecks(out: out)
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "shadow" {
             print("\n[Remove Shadows]")
             await shadowChecks(out: out)
@@ -6828,6 +7012,7 @@ enum SelfTest {
         print("\n[HDR pictures]")
         await hdrBufferChecks(out: out)
         await hdrLightChecks(out: out)
+        await extendHDRChecks(out: out)
         print("\n[Sharpness and Noise Reduction]")
         await detailChecks(out: out)
         print("\n[New Image]")

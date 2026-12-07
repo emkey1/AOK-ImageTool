@@ -431,6 +431,31 @@ extern "C" { namespace coreimage {
         return premultiply(float4(rgb, px.a));
     }
 
+    // An HDR picture folded into an ordinary one, and unfolded again (see `HighlightFold`): for the tools that
+    // work on eight bits a color, and for the image model, which knows black to white only. A pixel whose
+    // strongest part (in Display P3, where the folded picture is kept) is over `knee` is scaled, its color as it
+    // was, so that part runs up a logarithmic shoulder that reaches 1 at the picture's headroom:
+    //     folded = knee + (1 - knee) * log(1 + a * (part - knee)) / l,   l = log(1 + a * (headroom - knee)),
+    // with `a` such that the shoulder leaves the knee at the slope the picture has under it. Because the whole
+    // color is scaled by one number, eight bits hold its hue and saturation as finely above white as below it;
+    // only how bright it is gets coarser there (a step is about 3% of it, against 1%).
+    //
+    // g0…g2: rows of the matrix from the working space to Display P3 in linear light.
+    float4 highlightsFolded(sample_t s, float3 g0, float3 g1, float3 g2, float knee, float a, float l) {
+        float4 px = unpremultiply(s);
+        float part = max(dot(px.rgb, g0), max(dot(px.rgb, g1), dot(px.rgb, g2)));
+        if (part <= knee) { return s; }
+        float folded = min(1.0, knee + (1.0 - knee) * log(1.0 + a * (part - knee)) / l);
+        return premultiply(float4(px.rgb * (folded / part), px.a));
+    }
+
+    float4 highlightsUnfolded(sample_t s, float3 g0, float3 g1, float3 g2, float knee, float a, float l) {
+        float4 px = unpremultiply(s);
+        float part = max(dot(px.rgb, g0), max(dot(px.rgb, g1), dot(px.rgb, g2)));
+        if (part <= knee) { return s; }
+        float unfolded = knee + (exp((min(part, 1.0) - knee) * l / (1.0 - knee)) - 1.0) / a;
+        return premultiply(float4(px.rgb * (unfolded / part), px.a));
+    }
 
     // Noise Reduction's finer grain (see `EditRenderer.denoised`). `fine` is the picture and `before` a smaller
     // copy of it made this size again: what's between them is the detail only this size shows, grain included.

@@ -146,7 +146,7 @@ extension ViewerModel {
 
     /// Puts a finished fill (or a draft of it) into the image's current edits, if they still want it.
     private func applyExtendFill(_ fill: ExtendRenderer.Fill, url: URL, key: String, isDraft: Bool) async throws {
-        let path = try await Task.detached(priority: .userInitiated) { try ExtendFillStore.save(fill.fill) }.value
+        let path = try await Task.detached(priority: .userInitiated) { try ExtendFillStore.save(fill.fill, folded: fill.headroom != nil) }.value
         guard var current = edits[url], extendKey(current, url: url) == key else { return }
         if isDraft, let existing = current.extendFill, existing.isDraft != true, let c = current.crop, existing.covers(c) { return }
         var made = fill.extendFill(path)

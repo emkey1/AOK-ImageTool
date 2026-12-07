@@ -69,7 +69,7 @@ extension ViewerModel {
                 do {
                     let fill = try await ExtendRenderer.makeFill(d, edits: result)
                     var filled = result
-                    filled.extendFill = fill.extendFill(try ExtendFillStore.save(fill.fill))
+                    filled.extendFill = fill.extendFill(try ExtendFillStore.save(fill.fill, folded: fill.headroom != nil))
                     save(filled)
                 } catch {
                     dismissToast()

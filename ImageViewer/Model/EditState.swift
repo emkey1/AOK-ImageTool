@@ -100,6 +100,10 @@ nonisolated struct ExtendFill: Codable, Equatable, Hashable, Sendable {
     /// For a scanned print, the picture inside its border (normalized, in the image): only that part of the
     /// photo is drawn over the fill, which replaces the border. nil: all of it.
     var content: CGRect?
+    /// For an HDR picture: the fill is a folded picture (`HighlightFold`), whose highlights, up to this many
+    /// times white, are under white in it, and it's unfolded where it's drawn. nil: drawn as it is (an
+    /// ordinary picture's fill, and an HDR picture's from before December 2026, which is in the picture's own space).
+    var headroom: Double?
 
     /// Whether a crop can use this fill (it lies within the canvas the fill covers).
     func covers(_ crop: CGRect) -> Bool {

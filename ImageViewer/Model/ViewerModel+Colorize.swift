@@ -218,7 +218,7 @@ extension ViewerModel {
             do {
                 let fill = try await ExtendRenderer.makeFill(d, edits: e, progress: report)
                 var extended = e
-                extended.extendFill = fill.extendFill(try ExtendFillStore.save(fill.fill))
+                extended.extendFill = fill.extendFill(try ExtendFillStore.save(fill.fill, folded: fill.headroom != nil))
                 saveCopy(of: url, decoded: d, edits: extended, label: "Extended", undoName: "Extend", defaultFormat: .heic,
                          working: "Saving the extended copy…", systemImage: "arrow.up.left.and.arrow.down.right",
                          failure: "Couldn't extend “\(url.lastPathComponent)”") { $0 }

@@ -114,10 +114,12 @@ nonisolated enum ExtendFillStore {
         AppStorageLocation.support.appendingPathComponent("Extensions")
     }
 
-    static func save(_ image: CGImage) throws -> String {
+    /// `folded`: an HDR picture's fill (`ExtendFill.headroom`). Unfolding makes what the file's compression
+    /// leaves in its highlights two to three times as strong, so it's kept at a higher quality.
+    static func save(_ image: CGImage, folded: Bool = false) throws -> String {
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let url = directory.appendingPathComponent(UUID().uuidString).appendingPathExtension("heic")
-        try ImageWriter.writeAsIs(image, to: url, format: .heic, quality: 0.92)
+        try ImageWriter.writeAsIs(image, to: url, format: .heic, quality: folded ? 0.97 : 0.92)
         return url.path
     }
 
@@ -149,8 +151,23 @@ nonisolated enum ExtendRenderer {
         var feather: Double?
         /// See ExtendFill.content.
         var content: CGRect?
+        /// See ExtendFill.headroom.
+        var headroom: Double?
 
-        var extendFill: (_ path: String) -> ExtendFill { { ExtendFill(path: $0, canvas: canvas, feather: feather, content: content) } }
+        var extendFill: (_ path: String) -> ExtendFill {
+            { ExtendFill(path: $0, canvas: canvas, feather: feather, content: content, headroom: headroom) }
+        }
+    }
+
+    /// For the generation cache: a canvas made of the picture folded isn't one made of it as an ordinary picture
+    /// (the same file, read again with HDR switched in Settings).
+    private static func foldKey(_ decoded: DecodedImage) -> String {
+        HighlightFold(decoded).map { "|folded \($0.headroom)" } ?? ""
+    }
+
+    /// What an HDR picture's fill says of its fold (nothing when there was nothing to fold).
+    static func headroom(_ decoded: DecodedImage) -> Double? {
+        HighlightFold(decoded).flatMap { $0.headroom > 1.001 ? $0.headroom : nil }
     }
 
     /// `draft` gets a generated fill's quick first version (the preview's quality) as soon as there is one.
@@ -175,11 +192,12 @@ nonisolated enum ExtendRenderer {
         let fill = try await Task.detached(priority: .userInitiated) {
             try ContentAwareFill.extend(picture.image, width: width, height: height, origin: picture.origin, avoid: avoid, seed: seed, progress: progress)
         }.value
-        return Fill(fill: fill, canvas: crop, content: content)
+        return Fill(fill: fill, canvas: crop, content: content, headroom: headroom(decoded))
     }
 
     /// The image at its current geometry (no adjustments), scaled so that `canvas` (normalized, past 0...1)
-    /// is at most `maxCanvas` pixels on its longest side.
+    /// is at most `maxCanvas` pixels on its longest side. An HDR picture comes folded (`HighlightFold`): the
+    /// fill is made of that, and says so (`Fill.headroom`).
     static func geometryImage(_ decoded: DecodedImage, edits: EditState, canvas: CGRect, maxCanvas: CGFloat) async throws -> CGImage {
         let renderer = EditRenderer.shared
         let full = renderer.makeImage(decoded, edits: edits, maxDimension: nil, stage: .geometry).extent.size
@@ -187,7 +205,7 @@ nonisolated enum ExtendRenderer {
         let scale = min(1, maxCanvas / max(canvasLongest, 1))
         let sourceLongest = max(decoded.pixelSize.width, decoded.pixelSize.height)
         guard let geometry = await renderer.render(decoded, edits: edits, maxDimension: scale < 1 ? sourceLongest * scale : nil,
-                                                   stage: .geometry)?.image else { throw ExtendError.failed }
+                                                   stage: .geometry, fold: HighlightFold(decoded))?.image else { throw ExtendError.failed }
         return geometry
     }
 
@@ -206,7 +224,7 @@ nonisolated enum ExtendRenderer {
     /// tool's preview and the final fill, and the same edits and seed make the same picture again.
     static func generatedCanvas(_ decoded: DecodedImage, edits: EditState, crop: CGRect,
                                 progress: (@Sendable (Double) -> Void)? = nil) async throws -> GenerativeFillCache.Entry {
-        let key = decoded.url.path + "|" + edits.extendSourceKey
+        let key = decoded.url.path + "|" + edits.extendSourceKey + foldKey(decoded)
         return try await GenerativeFillCache.shared.entry(key: key, crop: crop, progress: progress) { report in
             // The source at about twice the working size (short side 512), to draw down from.
             let shortSide = min(crop.width * decoded.pixelSize.width, crop.height * decoded.pixelSize.height)
@@ -253,7 +271,7 @@ nonisolated enum ExtendRenderer {
             let quick = try await Task.detached(priority: .userInitiated) {
                 try GenerativeExtend.finish(coarse, original: original, width: width, height: height, origin: origin)
             }.value
-            draft(Fill(fill: quick, canvas: entry.canvas, content: content))
+            draft(Fill(fill: quick, canvas: entry.canvas, content: content, headroom: headroom(decoded)))
         }
 
         // Second pass at up to twice the working size: detail at the photo's own scale, and a band just inside
@@ -263,7 +281,7 @@ nonisolated enum ExtendRenderer {
         let refineScale = max(1, min(2, CGFloat(min(width, height)) / CGFloat(max(min(coarse.width, coarse.height), 1))))
         // Cached like the first pass, so undo, redo and relaunching don't redo it.
         let setting = await settingFor(decoded, edits: edits)
-        let key = decoded.url.path + "|" + edits.extendSourceKey + "|refined"
+        let key = decoded.url.path + "|" + edits.extendSourceKey + foldKey(decoded) + "|refined"
         let refined = try await GenerativeFillCache.shared.entry(key: key, crop: entry.canvas, progress: { _ = progress?($0) }) { report in
             try await GenerativeExtend.refine(coarse, original: original, width: width, height: height, origin: origin,
                                               prompt: GenerativeExtend.prompt(edits.extendPrompt, setting: setting), seed: edits.extendSeed ?? 1,
@@ -285,7 +303,7 @@ nonisolated enum ExtendRenderer {
         }.value
         _ = progress?(1)
         let feather = band > 0 ? Double(band) / Double(min(geometry.width, geometry.height)) : nil
-        return Fill(fill: fill, canvas: entry.canvas, feather: feather, content: content)
+        return Fill(fill: fill, canvas: entry.canvas, feather: feather, content: content, headroom: headroom(decoded))
     }
 
     /// The crop tool's preview of a generated fill: the generated canvas with the edits' adjustments, like
@@ -297,17 +315,32 @@ nonisolated enum ExtendRenderer {
         let full = EditRenderer.shared.makeImage(decoded, edits: edits, maxDimension: nil, stage: .geometry).extent.size
         let scale = CGFloat(entry.image.width) / max(entry.canvas.width * full.width, 1) * full.width / max(decoded.pixelSize.width, 1)
         let image = await Task.detached(priority: .userInitiated) {
-            EditRenderer.shared.adjusted(entry.image, like: decoded, edits: edits, scale: scale) ?? entry.image
+            EditRenderer.shared.adjusted(entry.image, like: decoded, edits: edits, scale: scale, fold: HighlightFold(decoded)) ?? entry.image
         }.value
         return (image, entry.canvas, content)
     }
 
     /// A quick fill for the crop tool's live preview, made from what the tool shows (`base`, adjustments
-    /// included) at low resolution. Returns the whole canvas (`crop`), original area included.
-    @concurrent static func previewFill(base: CGImage, crop: CGRect, seed: UInt64) async throws -> (image: CGImage, content: CGRect?) {
-        let bw = CGFloat(base.width), bh = CGFloat(base.height)
+    /// included) at low resolution. Returns the whole canvas (`crop`), original area included. An HDR
+    /// picture's (`fold`) is made of the picture folded, like its final fill, and comes back unfolded.
+    @concurrent static func previewFill(base shown: CGImage, crop: CGRect, seed: UInt64, fold: HighlightFold? = nil) async throws -> (image: CGImage, content: CGRect?) {
+        let context = EditRenderer.shared.context
+        let bw = CGFloat(shown.width), bh = CGFloat(shown.height)
         let scale = min(1, previewCanvas / max(crop.width * bw, crop.height * bh, 1))
-        let small = scale < 1 ? await VisionServices.downscaled(base, maxDimension: Int(max(bw, bh) * scale)) : base
+        // (An HDR picture is made small before it's folded: the fold goes by way of half floats, which at a
+        // 48-megapixel photo's own size would be 200 MB for every preview.)
+        var foldedSmall: CGImage?
+        if let fold {
+            var picture = CIImage(cgImage: shown)
+            if scale < 1 {
+                let size = CGRect(x: 0, y: 0, width: (bw * scale).rounded(), height: (bh * scale).rounded())
+                picture = picture.clampedToExtent().applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: scale, kCIInputAspectRatioKey: 1]).cropped(to: size)
+            }
+            foldedSmall = fold.picture(of: picture, context: context)
+        }
+        let folded = foldedSmall != nil
+        let small: CGImage
+        if let foldedSmall { small = foldedSmall } else { small = scale < 1 ? await VisionServices.downscaled(shown, maxDimension: Int(max(bw, bh) * scale)) : shown }
         let sw = CGFloat(small.width), sh = CGFloat(small.height)
         let content = PhotoBorder.content(of: small)
         let picture = PhotoBorder.picture(small, origin: CGPoint(x: -crop.minX * sw, y: -crop.minY * sh), content: content)
@@ -316,6 +349,11 @@ nonisolated enum ExtendRenderer {
         let image = try await Task.detached(priority: .userInitiated) {
             try ContentAwareFill.extend(picture.image, width: width, height: height, origin: picture.origin, avoid: avoid, seed: seed)
         }.value
+        if let fold, folded, let space = shown.colorSpace {
+            let picture = CIImage(cgImage: image)
+            let deep = context.createCGImage(fold.unfolded(picture), from: picture.extent, format: .RGBAh, colorSpace: space)
+            return (deep ?? image, content)
+        }
         return (image, content)
     }
 

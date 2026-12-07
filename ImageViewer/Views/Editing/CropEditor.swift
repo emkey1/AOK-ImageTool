@@ -519,7 +519,7 @@ struct CropEditor: View {
                 }
             }
             // Generate shows only its own result (a copied preview first would look like a bad result).
-            if !generate, let quick = try? await ExtendRenderer.previewFill(base: base, crop: crop, seed: seed) {
+            if !generate, let quick = try? await ExtendRenderer.previewFill(base: base, crop: crop, seed: seed, fold: decoded.flatMap { HighlightFold($0) }) {
                 guard !Task.isCancelled else { return }
                 preview = PreviewFill(canvas: crop, image: quick.image, key: key, generated: false, content: quick.content)
             }

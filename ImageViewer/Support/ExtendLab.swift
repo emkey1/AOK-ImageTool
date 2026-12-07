@@ -4,6 +4,8 @@ import AppKit
 /// `-extendTest <image> <out folder> <x> <y> <width> <height> [match|generate|both] [seed]` (Debug builds):
 /// extends one image to that crop (normalized, past 0...1) through the app's own pipeline and writes the
 /// fill and the final render, for judging fill quality. Uses temporary storage, like the self-test.
+/// `HDR=1` reads the photo as HDR (as the app does with HDR on), `FILL=1` writes the fill as it's kept, and
+/// `PROBE="x,y,w,h;…"` prints the light of areas of the result.
 enum ExtendLab {
     static var isRequested: Bool { ProcessInfo.processInfo.arguments.contains("-extendTest") }
 
@@ -632,10 +634,14 @@ enum ExtendLab {
         let seed = i + 8 < args.count ? UInt64(args[i + 8]) ?? 1 : 1
         try? FileManager.default.createDirectory(at: out, withIntermediateDirectories: true)
         let tag = ProcessInfo.processInfo.environment["TAG"].map { "-" + $0 } ?? ""
-        guard let decoded = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false) else {
+        // HDR=1 decodes the photo as the app does with HDR on, and FILL=1 writes the fill as it's kept, too.
+        let env = ProcessInfo.processInfo.environment
+        guard let decoded = try? ImageDecoder.decode(url: url, page: 0, allowHDR: env["HDR"] == "1") else {
             print("can't decode \(url.path)")
             exit(1)
         }
+        print("decoded:", decoded.cgImage.width, decoded.cgImage.height, decoded.cgImage.bitsPerComponent, "bits, HDR", decoded.isHDR,
+              "headroom", decoded.cgImage.contentHeadroom, decoded.cgImage.colorSpace?.name ?? "?" as CFString)
         let methods: [ExtendMethod] = which == "both" ? [.match, .generate] : [ExtendMethod(rawValue: which) ?? .match]
         let name = url.deletingPathExtension().lastPathComponent
         if methods.contains(.generate) {
@@ -651,8 +657,29 @@ enum ExtendLab {
             let t0 = Date()
             do {
                 let made = try await ExtendRenderer.makeFill(decoded, edits: e)
-                e.extendFill = made.extendFill(try ExtendFillStore.save(made.fill))
+                e.extendFill = made.extendFill(try ExtendFillStore.save(made.fill, folded: made.headroom != nil))
+                if env["FILL"] == "1" {
+                    print("fill:", made.fill.width, made.fill.height, made.fill.bitsPerComponent, "bits", made.fill.colorSpace?.name ?? "?" as CFString)
+                    try ImageWriter.writeAsIs(made.fill, to: out.appendingPathComponent("\(name)-\(method.rawValue)-\(seed)\(tag)-fill.png"), format: .png, quality: 1)
+                }
                 guard let full = EditRenderer.shared.renderSync(decoded, edits: e, maxDimension: nil)?.image else { throw ExtendError.failed }
+                // PROBE="x,y,w,h;…" (normalized, top left, of the result): each area's mean color in linear
+                // Display P3 (1 = white), and its brightest part.
+                for area in (env["PROBE"] ?? "").split(separator: ";") {
+                    let v = area.split(separator: ",").compactMap { Double($0) }
+                    guard v.count == 4 else { continue }
+                    let ci = CIImage(cgImage: full), ext = ci.extent
+                    let rect = CGRect(x: v[0] * ext.width, y: (1 - v[1] - v[3]) * ext.height, width: v[2] * ext.width, height: v[3] * ext.height)
+                    var mean = [Float](repeating: 0, count: 4), most = mean
+                    let linear = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)
+                    for (filter, into) in [("CIAreaAverage", 0), ("CIAreaMaximum", 1)] {
+                        let one = ci.applyingFilter(filter, parameters: [kCIInputExtentKey: CIVector(cgRect: rect)])
+                        var px = [Float](repeating: 0, count: 4)
+                        ImageDecoder.ciContext.render(one, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: linear)
+                        if into == 0 { mean = px } else { most = px }
+                    }
+                    print(String(format: "probe %@: mean %.3f %.3f %.3f  most %.3f %.3f %.3f", String(area), mean[0], mean[1], mean[2], most[0], most[1], most[2]))
+                }
                 let file = out.appendingPathComponent("\(name)-\(method.rawValue)-\(seed)\(tag).png")
                 try ImageWriter.write(full, to: file, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                 print(String(format: "%@: %d×%d in %.1f s → %@", method.rawValue, full.width, full.height, Date().timeIntervalSince(t0), file.path))
