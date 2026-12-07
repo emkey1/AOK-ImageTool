@@ -51,6 +51,10 @@ nonisolated enum Stitch {
         fileprivate let low: UnsafeMutablePointer<Float>
         fileprivate let lowWidth: Int
         fileprivate let lowHeight: Int
+        /// The same, far smaller: how light and what color each part of it is, and nothing else.
+        fileprivate let base: UnsafeMutablePointer<Float>
+        fileprivate let baseWidth: Int
+        fileprivate let baseHeight: Int
 
         fileprivate var pixels: UnsafePointer<UInt8> { UnsafePointer(context.data!.assumingMemoryBound(to: UInt8.self)) }
         /// How many of its pixels to one of the full-size picture's.
@@ -78,9 +82,16 @@ nonisolated enum Stitch {
             lowHeight = max(8, Int((256 * Double(h) / long).rounded()))
             low = .allocate(capacity: lowWidth * lowHeight * 3)
             iv_stitch_low(ctx.data!.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h), low, Int32(lowWidth), Int32(lowHeight))
+            baseWidth = max(4, Int((24 * Double(w) / long).rounded()))
+            baseHeight = max(4, Int((24 * Double(h) / long).rounded()))
+            base = .allocate(capacity: baseWidth * baseHeight * 3)
+            iv_stitch_low(ctx.data!.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h), base, Int32(baseWidth), Int32(baseHeight))
         }
 
-        deinit { low.deallocate() }
+        deinit {
+            low.deallocate()
+            base.deallocate()
+        }
 
         /// Its corners (in its own pixels, each already divided by `shrink` so they're the full-size picture's).
         fileprivate func features(side: Int) -> (features: [iv_feature], shrink: Double) {
@@ -130,6 +141,9 @@ nonisolated enum Stitch {
         /// down and ahead. Level when `isLevel`: the cameras' own level, worked out from how they were turned.
         var upright: simd_double3x3
         var isLevel: Bool
+        /// Which picture shows where they overlap (nil: none were worked out, and the pictures cross-fade). Of
+        /// the joined pictures, in their order.
+        var seams: Seams?
 
         var joined: [Int] { onto.indices.filter { onto[$0] != nil } }
 
@@ -143,6 +157,50 @@ nonisolated enum Stitch {
             return (only, keep)
         }
     }
+
+    /// Which picture shows where they overlap: each place is given to one of them, along lines that run where
+    /// the pictures look alike (see `iv_stitch_seams_make`). Worked out once, from the pictures as they were
+    /// lined up, so that the sheet's preview and the picture saved at full size are cut alike.
+    final class Seams: @unchecked Sendable {
+        fileprivate let made: UnsafeMutablePointer<iv_stitch_seams>
+
+        /// A grid cell is about this part of the middle picture's long side.
+        static let cellsAcross = 288.0
+        static let maxCells = 400_000
+
+        /// How much a cell leans to the picture it's nearer the middle of: little, beside what the pictures
+        /// differ by where they disagree, so it only decides where they agree.
+        static let lean: Float = 0.25
+        /// How far (cells) broad shapes take to give way from one picture to the next.
+        static let soften: Float = 7
+
+        fileprivate init?(_ sources: [iv_stitch_source], order: [Int], scale: Double) {
+            guard sources.count > 1, order.count == sources.count,
+                  let made = iv_stitch_seams_make(sources, Int32(sources.count), order.map { Int32($0) }, scale, Int32(Self.maxCells),
+                                                  Self.lean, Self.soften) else { return nil }
+            self.made = made
+        }
+
+        deinit { iv_stitch_seams_free(made) }
+
+        /// The grid, each cell as the number of the picture it's given to (for looking at).
+        var owners: (width: Int, height: Int, cells: [UInt8]) {
+            let w = Int(made.pointee.width), h = Int(made.pointee.height), n = Int(made.pointee.count)
+            var cells = [UInt8](repeating: 255, count: w * h)
+            for k in 0..<n {
+                for i in 0..<(w * h) where made.pointee.own[k * w * h + i] == 255 { cells[i] = UInt8(k) }
+            }
+            return (w, h, cells)
+        }
+    }
+
+    /// Two pictures show the same things when at least this many of their corners agree on how one lies on the
+    /// other, beyond those that agree by chance (`iv_stitch_align` counts both). Among 1,800 pairs of photos of
+    /// different places not one had the eight agreeing pairs it takes to begin with; chance alone gave up to 17
+    /// more on a second look (3 as a rule), and pairs of photos of one place from 9 to 2,000 beyond that. Until
+    /// 1.10.1 twenty of the first pairs had to agree, and a tenth of all that were paired, which left out
+    /// pictures that share only a strip, or only what's far away.
+    static let leastAgreeing = 20
 
     private struct Link {
         var a: Int, b: Int
@@ -158,9 +216,23 @@ nonisolated enum Stitch {
     static func layout(of pictures: [Picture], seed: UInt64 = 1, progress: (@Sendable (Double) -> Bool)? = nil) throws -> Layout {
         let n = pictures.count
         guard n >= 2 else { throw StitchError.tooFew }
-        var corners: [(features: [iv_feature], shrink: Double)] = []
+        // Each picture's corners, at the size it's lined up at and, for comparing with a picture taken with a
+        // wider lens, at the smaller sizes that show things as large as that one does (corners are recognized
+        // only at about the same size; what the lenses were is in the files).
+        var found: [[Int: (features: [iv_feature], shrink: Double)]] = Array(repeating: [:], count: n)
+        func long(_ p: Picture) -> Int { min(workingSide, max(p.width, p.height)) }
+        /// How many of a picture's pixels to a radian, at the size it's lined up at.
+        func fineness(_ p: Picture) -> Double? {
+            p.focal.map { $0 * Double(long(p)) / Double(max(p.fullSize.width, p.fullSize.height, 1)) }
+        }
+        func corners(_ i: Int, side: Int) -> (features: [iv_feature], shrink: Double) {
+            if let made = found[i][side] { return made }
+            let made = pictures[i].features(side: side)
+            found[i][side] = made
+            return made
+        }
         for (i, p) in pictures.enumerated() {
-            corners.append(p.features(side: workingSide))
+            _ = corners(i, side: long(p))
             if progress?(0.6 * Double(i + 1) / Double(n)) == true { throw StitchError.cancelled }
         }
         // Every pair that shows the same things.
@@ -170,20 +242,29 @@ nonisolated enum Stitch {
         for a in 0..<n {
             for b in (a + 1)..<n {
                 tried += 1
-                var h = [Double](repeating: 0, count: 9), matched: Int32 = 0, gain = 1.0
-                let agreeing = iv_stitch_align(corners[a].features, Int32(corners[a].features.count), corners[b].features, Int32(corners[b].features.count),
-                                               2.5, seed &+ UInt64(a * 131 + b), &h, &matched, &gain)
+                var sideA = long(pictures[a]), sideB = long(pictures[b])
+                if let fa = fineness(pictures[a]), let fb = fineness(pictures[b]) {
+                    // (Rounded, so that pictures from the same few lenses share the same few sizes.)
+                    if fa > fb * 1.15 { sideA = max(480, Int((Double(sideA) * fb / fa / 40).rounded()) * 40) }
+                    if fb > fa * 1.15 { sideB = max(480, Int((Double(sideB) * fa / fb / 40).rounded()) * 40) }
+                }
+                let ca = corners(a, side: sideA), cb = corners(b, side: sideB)
+                var h = [Double](repeating: 0, count: 9), matched: Int32 = 0, first: Int32 = 0, chance: Int32 = 0, gain = 1.0
+                let agreeing = iv_stitch_align(ca.features, Int32(ca.features.count), cb.features, Int32(cb.features.count),
+                                               2.5, seed &+ UInt64(a * 131 + b), &h, &matched, &first, &chance, &gain)
+                // (How many agree beyond those that would of any two pictures.)
+                let sure = Int(agreeing) - Int(chance)
                 #if DEBUG
                 if ProcessInfo.processInfo.environment["AOK_STITCH_TRACE"] != nil {
-                    print("  pictures \(a) and \(b): \(corners[a].features.count) and \(corners[b].features.count) corners, \(matched) paired, \(agreeing) agree, gain \(gain), h \(h)")
+                    print("  pictures \(a) and \(b): \(ca.features.count) and \(cb.features.count) corners (at \(sideA) and \(sideB)), \(matched) paired, \(first) agree, \(agreeing) looking again (\(chance) by chance), gain \(gain)")
                 }
                 #endif
-                if agreeing >= 20, Double(agreeing) >= 0.1 * Double(matched) {
+                if sure >= Self.leastAgreeing {
                     // From the sizes they were compared at to full size.
-                    let sa = corners[a].shrink, sb = corners[b].shrink
+                    let sa = ca.shrink, sb = cb.shrink
                     let full = normalized(diagonal(1 / sa) * matrix(h) * diagonal(sb))
                     if plausible(full, from: pictures[b].fullSize, onto: pictures[a].fullSize) {
-                        links.append(Link(a: a, b: b, h: full, agreeing: Int(agreeing), gain: gain))
+                        links.append(Link(a: a, b: b, h: full, agreeing: sure, gain: gain))
                     }
                 }
                 if progress?(0.6 + 0.4 * Double(tried) / Double(pairs)) == true { throw StitchError.cancelled }
@@ -201,8 +282,11 @@ nonisolated enum Stitch {
             group[max(ra, rb)] = min(ra, rb)
             tree.append(link)
         }
-        let sizes = Dictionary(grouping: 0..<n, by: root).mapValues(\.count)
-        let chosen = sizes.max { ($0.value, -$0.key) < ($1.value, -$1.key) }!.key
+        // (Of two sets as big, the one whose pictures agree on more; then the one that comes first.)
+        var sizes: [Int: (pictures: Int, agreeing: Int)] = [:]
+        for i in 0..<n { sizes[root(i), default: (0, 0)].pictures += 1 }
+        for link in tree { sizes[root(link.a), default: (0, 0)].agreeing += link.agreeing }
+        let chosen = sizes.max { ($0.value.pictures, $0.value.agreeing, -$0.key) < ($1.value.pictures, $1.value.agreeing, -$1.key) }!.key
         let members = (0..<n).filter { root($0) == chosen }
         tree = tree.filter { root($0.a) == chosen }
         var neighbors = [[(to: Int, link: Link)]](repeating: [], count: n)
@@ -254,6 +338,17 @@ nonisolated enum Stitch {
                             center: SIMD2(ref.fullSize.width / 2, ref.fullSize.height / 2), knowsLens: !known.isEmpty,
                             upright: matrix_identity_double3x3, isLevel: false)
         if layout.knowsLens { (layout.upright, layout.isLevel) = upright(pictures, layout: layout) }
+        // The seams, the middle picture laid down first and the others in the order they hang on it.
+        let joined = layout.joined
+        let order = walk(from: reference).order.compactMap { joined.firstIndex(of: $0) }
+        layout.seams = withExtendedLifetime(pictures) {
+            Seams(sources(pictures, layout: layout, look: Look()), order: order,
+                  scale: Seams.cellsAcross * focal / max(ref.fullSize.width, ref.fullSize.height, 1))
+        }
+        #if DEBUG
+        // (For comparing in the lab switch: the pictures cross-faded over all they share, as until 1.10.1.)
+        if ProcessInfo.processInfo.environment["AOK_STITCH_SEAMS"] == "0" { layout.seams = nil }
+        #endif
         return layout
     }
 
@@ -449,13 +544,17 @@ nonisolated enum Stitch {
         guard let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: width * 4, space: pictures[0].space,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = ctx.data else { throw StitchError.failed }
         let out = data.assumingMemoryBound(to: UInt8.self)
-        var view = iv_stitch_view(projection: shape.projection, scale: scale, left: unit[0] * scale, top: unit[1] * scale)
+        // (The seams were worked out in the view as it is before the user turns it.)
+        let t = turned(look)
+        var view = iv_stitch_view(projection: shape.projection, scale: scale, left: unit[0] * scale, top: unit[1] * scale,
+                                  seams: layout.seams.map { UnsafePointer($0.made) },
+                                  toSeams: (t[0][0], t[1][0], t[2][0], t[0][1], t[1][1], t[2][1], t[0][2], t[1][2], t[2][2]))
         let reporter = progress.map(Reporter.init)
         let callback: iv_fill_progress? = reporter == nil ? nil : { context, fraction in
             guard let context else { return 0 }
             return Unmanaged<Reporter>.fromOpaque(context).takeUnretainedValue().report(fraction) ? 1 : 0
         }
-        let status = withExtendedLifetime(pictures) {
+        let status = withExtendedLifetime((pictures, layout.seams)) {
             iv_stitch_render(sources, Int32(sources.count), &view, out, Int32(width), Int32(height), sharp ? 1 : 0,
                              callback, reporter.map { Unmanaged.passUnretained($0).toOpaque() })
         }
@@ -486,13 +585,14 @@ nonisolated enum Stitch {
             let m = diagonal(p.scale) * onto.inverse * k * view
             return iv_stitch_source(rgba: p.pixels, width: Int32(p.width), height: Int32(p.height), low: UnsafePointer(p.low),
                                     lowWidth: Int32(p.lowWidth), lowHeight: Int32(p.lowHeight),
+                                    base: UnsafePointer(p.base), baseWidth: Int32(p.baseWidth), baseHeight: Int32(p.baseHeight),
                                     toSource: (m[0][0], m[1][0], m[2][0], m[0][1], m[1][1], m[2][1], m[0][2], m[1][2], m[2][2]),
                                     gain: layout.gains[i])
         }
     }
 
     /// The user's turning of the view: to the right, up, and the picture clockwise.
-    private static func turned(_ look: Look) -> simd_double3x3 {
+    static func turned(_ look: Look) -> simd_double3x3 {
         let y = look.turn * .pi / 180, p = look.tilt * .pi / 180, r = -look.level * .pi / 180
         let ry = simd_double3x3(rows: [SIMD3(cos(y), 0, sin(y)), SIMD3(0, 1, 0), SIMD3(-sin(y), 0, cos(y))])
         let rx = simd_double3x3(rows: [SIMD3(1, 0, 0), SIMD3(0, cos(p), -sin(p)), SIMD3(0, sin(p), cos(p))])

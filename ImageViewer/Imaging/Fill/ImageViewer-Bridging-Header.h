@@ -5,4 +5,5 @@
 #include "Heal.h"
 #include "Shadow.h"
 #include "../Stitch/Stitch.h"
+#include "../Stitch/StitchCut.h"
 #include "../Stitch/StitchDetail.h"

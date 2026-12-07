@@ -1,4 +1,5 @@
 #include "Stitch.h"
+#include "StitchCut.h"
 
 #include <dispatch/dispatch.h>
 #include <math.h>
@@ -12,9 +13,12 @@
 // what's around them, a corner in one is paired with the corner most like it in the other, and the homography
 // that most pairs agree on is taken (RANSAC: wrong pairs are common, and agree on nothing).
 //
-// The pictures are then looked at from one view, each through its own homography, and blended in two bands:
-// broad light and color cross-fade over the whole overlap, which hides differences in exposure; detail comes
-// from one picture at a time, which keeps it sharp and keeps things that moved from showing twice.
+// The pictures are then looked at from one view, each through its own homography. Where they overlap, each
+// place is given to one of them, along seams that run where the pictures look alike (the cheapest cut through
+// what they share, StitchCut.c): pictures taken by hand never quite agree about what's near the camera, and
+// whatever they disagree about shows twice if they're mixed. They're blended in three bands: how light and what
+// color they are cross-fades over the whole overlap, which hides differences in exposure; broad shapes give way
+// from one picture to the next over a short stretch at the seam, and detail over a shorter one.
 
 // MARK: - Small things
 
@@ -303,14 +307,116 @@ static int agreeing(const double *h, const double *from, const double *to, int n
     return count;
 }
 
+/// More pairs, once it's roughly known how b lies on a (`h`): each corner of b with the corner of a most like it
+/// among those within `reach` pixels of where it should be, if they're alike at all (no more than `most` bits
+/// apart) and clearly more alike than it is to any other corner of a within `wide` pixels of there, each corner
+/// of a taken once. Looking only where a match can be finds the many that are each other's likeness but weren't
+/// clearly each other's nearest in the whole picture. Fills `pa` and `pb` (two doubles a
+/// pair) and `pairA`, `pairB`, all with room for the smaller of the two counts; returns how many.
+static int pairs_near(const iv_feature *a, int na, const iv_feature *b, int nb, const double *h, double reach, double wide, int most,
+                      double *pa, double *pb, int *pairA, int *pairB) {
+    enum { CELL = 48 };
+    float right = 0, bottom = 0;
+    for (int i = 0; i < na; i++) {
+        if (a[i].x > right) right = a[i].x;
+        if (a[i].y > bottom) bottom = a[i].y;
+    }
+    int cols = (int)(right / CELL) + 1, rows = (int)(bottom / CELL) + 1, count = 0;
+    int *start = calloc((size_t)cols * rows + 1, sizeof(int)), *sorted = malloc(sizeof(int) * (size_t)na);
+    int *taker = malloc(sizeof(int) * (size_t)na), *apart = malloc(sizeof(int) * (size_t)na);
+    if (!start || !sorted || !taker || !apart) goto done;
+    for (int i = 0; i < na; i++) start[(int)(a[i].y / CELL) * cols + (int)(a[i].x / CELL) + 1]++;
+    for (int c = 0; c < cols * rows; c++) start[c + 1] += start[c];
+    for (int i = 0; i < na; i++) { taker[i] = -1; apart[i] = 1 << 20; }
+    {
+        int *filled = calloc((size_t)cols * rows, sizeof(int));
+        if (!filled) goto done;
+        for (int i = 0; i < na; i++) {
+            int c = (int)(a[i].y / CELL) * cols + (int)(a[i].x / CELL);
+            sorted[start[c] + filled[c]++] = i;
+        }
+        free(filled);
+    }
+    for (int j = 0; j < nb; j++) {
+        double u, v;
+        if (!project(h, b[j].x, b[j].y, &u, &v)) continue;
+        if (u < -reach || v < -reach || u > right + reach || v > bottom + reach) continue;
+        int c0 = clampi((int)((u - wide) / CELL), 0, cols - 1), c1 = clampi((int)((u + wide) / CELL), 0, cols - 1);
+        int r0 = clampi((int)((v - wide) / CELL), 0, rows - 1), r1 = clampi((int)((v + wide) / CELL), 0, rows - 1);
+        int best = -1, bestApart = most + 1;
+        for (int r = r0; r <= r1; r++) {
+            for (int c = c0; c <= c1; c++) {
+                for (int k = start[r * cols + c]; k < start[r * cols + c + 1]; k++) {
+                    int i = sorted[k];
+                    double dx = a[i].x - u, dy = a[i].y - v;
+                    if (dx * dx + dy * dy > reach * reach) continue;
+                    int d = distance(a + i, b + j);
+                    if (d < bestApart) { bestApart = d; best = i; }
+                }
+            }
+        }
+        if (best >= 0) {
+            // Is it clearly more like this one than like any other corner around there? (Where everything looks
+            // alike, as on water or leaves, some corner always lies where it should and is alike enough.)
+            int second = 1 << 20;
+            for (int r = r0; r <= r1; r++) {
+                for (int c = c0; c <= c1; c++) {
+                    for (int k = start[r * cols + c]; k < start[r * cols + c + 1]; k++) {
+                        int i = sorted[k];
+                        double dx = a[i].x - u, dy = a[i].y - v, ex = a[i].x - a[best].x, ey = a[i].y - a[best].y;
+                        if (dx * dx + dy * dy > wide * wide || ex * ex + ey * ey < 9) continue;
+                        int d = distance(a + i, b + j);
+                        if (d < second) second = d;
+                    }
+                }
+            }
+            if (bestApart >= 0.86 * second) best = -1;
+        }
+        if (best >= 0 && bestApart < apart[best]) { taker[best] = j; apart[best] = bestApart; }
+    }
+    for (int i = 0; i < na; i++) {
+        if (taker[i] < 0) continue;
+        pa[count * 2] = a[i].x; pa[count * 2 + 1] = a[i].y;
+        pb[count * 2] = b[taker[i]].x; pb[count * 2 + 1] = b[taker[i]].y;
+        pairA[count] = i; pairB[count] = taker[i];
+        count++;
+    }
+
+done:
+    free(start); free(sorted); free(taker); free(apart);
+    return count;
+}
+
 static int compare_doubles(const void *a, const void *b) {
     double x = *(const double *)a, y = *(const double *)b;
     return x < y ? -1 : (x > y ? 1 : 0);
 }
 
+/// Now that it's roughly known how b lies on a, more pairs (`pairs_near`), and the homography fitted to all that
+/// agree; again for as long as that finds more (what agreed at first may all lie in one corner of what the two
+/// share, and each fit reaches a little farther from it). Returns how many agree, listed in `best`.
+static int look_again(const iv_feature *a, int na, const iv_feature *b, int nb, double candidate[9], double tolerance,
+                      double *pa, double *pb, int *pairA, int *pairB, int *best, int *pairs) {
+    int count = 0;
+    for (int pass = 0, before = 0; pass < 6; pass++) {
+        double refit[9];
+        *pairs = pairs_near(a, na, b, nb, candidate, pass == 0 ? 3 * tolerance : 2 * tolerance, 12 * tolerance, 76, pa, pb, pairA, pairB);
+        count = agreeing(candidate, pb, pa, *pairs, tolerance, best);
+        if (count < 8) return count;
+        if (pass >= 2 && count <= before) break;
+        before = count;
+        if (!fit(pb, pa, best, count, refit)) break;
+        memcpy(candidate, refit, 9 * sizeof(double));
+        count = agreeing(candidate, pb, pa, *pairs, tolerance, best);
+    }
+    return count;
+}
+
 int iv_stitch_align(const iv_feature *a, int na, const iv_feature *b, int nb, double tolerance, uint64_t seed,
-                    double h[9], int *matched, double *gain) {
+                    double h[9], int *matched, int *first, int *chance, double *gain) {
     if (matched) *matched = 0;
+    if (first) *first = 0;
+    if (chance) *chance = 0;
     if (gain) *gain = 1;
     if (!a || !b || na < 12 || nb < 12) return 0;
     int *ab = malloc(sizeof(int) * (size_t)na * 3), *ba = malloc(sizeof(int) * (size_t)nb * 3);
@@ -328,8 +434,18 @@ int iv_stitch_align(const iv_feature *a, int na, const iv_feature *b, int nb, do
     for (int i = 0; i < na && m < limit; i++) {
         int j = ab[i], d1 = ab[na + i], d2 = ab[2 * na + i];
         if (j < 0 || d1 > 70 || d1 >= 0.86 * d2 || ba[j] != i) continue;
-        pa[m * 2] = a[i].x; pa[m * 2 + 1] = a[i].y; pb[m * 2] = b[j].x; pb[m * 2 + 1] = b[j].y;
-        pairA[m] = i; pairB[m] = j;
+        // (Kept in order of how clearly they're each other's nearest, the clearest first.)
+        double clear = (double)d1 / (d2 > 0 ? d2 : 1);
+        int at = m;
+        while (at > 0 && ratios[at - 1] > clear) {
+            ratios[at] = ratios[at - 1];
+            pa[at * 2] = pa[at * 2 - 2]; pa[at * 2 + 1] = pa[at * 2 - 1]; pb[at * 2] = pb[at * 2 - 2]; pb[at * 2 + 1] = pb[at * 2 - 1];
+            pairA[at] = pairA[at - 1]; pairB[at] = pairB[at - 1];
+            at--;
+        }
+        ratios[at] = clear;
+        pa[at * 2] = a[i].x; pa[at * 2 + 1] = a[i].y; pb[at * 2] = b[j].x; pb[at * 2 + 1] = b[j].y;
+        pairA[at] = i; pairB[at] = j;
         m++;
     }
     if (matched) *matched = m;
@@ -339,9 +455,14 @@ int iv_stitch_align(const iv_feature *a, int na, const iv_feature *b, int nb, do
     int bestCount = 0, rounds = 4000;
     double candidate[9];
     for (int round = 0; round < rounds; round++) {
+        // Four pairs at a time, from the clearest pairs at first and from more of them as the rounds go by:
+        // right pairs are mostly among the clearest, and where only a few of all the pairs are right (two
+        // pictures that share a strip), four right ones are seldom drawn from all of them.
+        int among = 16 + (int)((double)(m - 16) * round / 2000);
+        if (among > m) among = m;
         int pick[4];
         for (int k = 0; k < 4; ) {
-            int i = (int)(next_random(&state) % (uint64_t)m), again = 0;
+            int i = (int)(next_random(&state) % (uint64_t)among), again = 0;
             for (int e = 0; e < k; e++) if (pick[e] == i) again = 1;
             if (!again) pick[k++] = i;
         }
@@ -367,6 +488,26 @@ int iv_stitch_align(const iv_feature *a, int na, const iv_feature *b, int nb, do
         bestCount = count;
     }
     bestCount = agreeing(candidate, pb, pa, m, tolerance, best);
+    if (bestCount < 8) goto done;
+    if (first) *first = bestCount;
+    // How many agree by chance alone: among thousands of corners some lie where any homography puts them, and are
+    // alike enough. Counted by looking the same way with the homography pushed aside, twice, where no true pair
+    // can agree (a wrong homography gets about as many as these; the right one, those and the true pairs).
+    if (chance) {
+        static const double aside[2][2] = { { 12, 7 }, { -9, 13 } };
+        int sum = 0, pairs = 0;
+        for (int t = 0; t < 2; t++) {
+            double shifted[9];
+            memcpy(shifted, candidate, sizeof(shifted));
+            for (int k = 0; k < 3; k++) {
+                shifted[k] += aside[t][0] * tolerance * shifted[6 + k];
+                shifted[3 + k] += aside[t][1] * tolerance * shifted[6 + k];
+            }
+            sum += look_again(a, na, b, nb, shifted, tolerance, pa, pb, pairA, pairB, best, &pairs);
+        }
+        *chance = (sum + 1) / 2;
+    }
+    bestCount = look_again(a, na, b, nb, candidate, tolerance, pa, pb, pairA, pairB, best, &m);
     if (bestCount < 8) goto done;
     memcpy(h, candidate, sizeof(candidate));
     for (int i = 0; i < bestCount; i++) {
@@ -534,18 +675,35 @@ static inline void sample_sharp(const iv_stitch_source *s, double sx, double sy,
     out[0] = sum[0]; out[1] = sum[1]; out[2] = sum[2];
 }
 
-static inline void sample_low(const iv_stitch_source *s, double sx, double sy, float out[3]) {
-    double fx = sx * s->lowWidth / s->width - 0.5, fy = sy * s->lowHeight / s->height - 0.5;
+/// A small copy of a picture (`map`, mw × mh, three floats a pixel) at a point of the picture itself.
+static inline void sample_map(const iv_stitch_source *s, const float *map, int mw, int mh, double sx, double sy, float out[3]) {
+    double fx = sx * mw / s->width - 0.5, fy = sy * mh / s->height - 0.5;
     int x0 = (int)floor(fx), y0 = (int)floor(fy);
     float ax = (float)(fx - x0), ay = (float)(fy - y0);
-    int xa = clampi(x0, 0, s->lowWidth - 1), xb = clampi(x0 + 1, 0, s->lowWidth - 1);
-    int ya = clampi(y0, 0, s->lowHeight - 1), yb = clampi(y0 + 1, 0, s->lowHeight - 1);
-    const float *p00 = s->low + ((size_t)ya * s->lowWidth + xa) * 3, *p10 = s->low + ((size_t)ya * s->lowWidth + xb) * 3;
-    const float *p01 = s->low + ((size_t)yb * s->lowWidth + xa) * 3, *p11 = s->low + ((size_t)yb * s->lowWidth + xb) * 3;
+    int xa = clampi(x0, 0, mw - 1), xb = clampi(x0 + 1, 0, mw - 1);
+    int ya = clampi(y0, 0, mh - 1), yb = clampi(y0 + 1, 0, mh - 1);
+    const float *p00 = map + ((size_t)ya * mw + xa) * 3, *p10 = map + ((size_t)ya * mw + xb) * 3;
+    const float *p01 = map + ((size_t)yb * mw + xa) * 3, *p11 = map + ((size_t)yb * mw + xb) * 3;
     for (int k = 0; k < 3; k++) {
         float top = p00[k] + (p10[k] - p00[k]) * ax, bottom = p01[k] + (p11[k] - p01[k]) * ax;
         out[k] = top + (bottom - top) * ay;
     }
+}
+
+/// How much of a picture counts at a point of it: more toward its middle than at its edges (0...1).
+static inline double edge_weight(const iv_stitch_source *s, double sx, double sy) {
+    double edge = fmin(fmin(sx, s->width - sx), fmin(sy, s->height - sy)) / (0.5 * (s->width < s->height ? s->width : s->height));
+    return edge < 1e-4 ? 1e-4 : edge > 1 ? 1 : edge;
+}
+
+/// Where a direction of the view falls in a picture, or 0 if it doesn't.
+static inline int source_point(const iv_stitch_source *s, const double ray[3], double *sx, double *sy) {
+    const double *m = s->toSource;
+    double z = m[6] * ray[0] + m[7] * ray[1] + m[8] * ray[2];
+    if (z <= 1e-12) return 0;
+    *sx = (m[0] * ray[0] + m[1] * ray[1] + m[2] * ray[2]) / z;
+    *sy = (m[3] * ray[0] + m[4] * ray[1] + m[5] * ray[2]) / z;
+    return *sx >= 0 && *sy >= 0 && *sx <= s->width && *sy <= s->height;
 }
 
 typedef struct {
@@ -558,37 +716,87 @@ typedef struct {
 
 static void render_row(void *context, size_t index) {
     const render_job *job = context;
+    const iv_stitch_seams *seams = job->view.seams;
     int y = job->firstRow + (int)index;
     uint8_t *o = job->out + (size_t)y * job->width * 4;
     for (int x = 0; x < job->width; x++, o += 4) {
         double ray[3];
         view_ray(job->view.projection, job->view.scale, x + 0.5 + job->view.left, y + 0.5 + job->view.top, ray);
+        // Where this is on the seams' grid: the four cells around it, and how much of each.
+        size_t cell[4] = { 0, 0, 0, 0 };
+        double share[4] = { 0, 0, 0, 0 };
+        int placed = 0;
+        if (seams) {
+            const double *t = job->view.toSeams;
+            double turned[3] = { t[0] * ray[0] + t[1] * ray[1] + t[2] * ray[2], t[3] * ray[0] + t[4] * ray[1] + t[5] * ray[2],
+                                 t[6] * ray[0] + t[7] * ray[1] + t[8] * ray[2] }, gx, gy;
+            if (view_point(IV_STITCH_SPHERE, seams->scale, turned, &gx, &gy)) {
+                gx -= seams->left + 0.5; gy -= seams->top + 0.5;
+                if (gx > -1 && gy > -1 && gx < seams->width && gy < seams->height) {
+                    int x0 = (int)floor(gx), y0 = (int)floor(gy);
+                    double ax = gx - x0, ay = gy - y0;
+                    int xa = clampi(x0, 0, seams->width - 1), xb = clampi(x0 + 1, 0, seams->width - 1);
+                    int ya = clampi(y0, 0, seams->height - 1), yb = clampi(y0 + 1, 0, seams->height - 1);
+                    cell[0] = (size_t)ya * seams->width + xa; cell[1] = (size_t)ya * seams->width + xb;
+                    cell[2] = (size_t)yb * seams->width + xa; cell[3] = (size_t)yb * seams->width + xb;
+                    share[0] = (1 - ax) * (1 - ay) / 255; share[1] = ax * (1 - ay) / 255;
+                    share[2] = (1 - ax) * ay / 255; share[3] = ax * ay / 255;
+                    placed = 1;
+                }
+            }
+        }
         // (Doubles: a weight goes down to 1e-4, whose 16th power is nothing at all as a float, and a picture's
         // outermost pixels, where no other picture covers, came out black.)
-        double low[3] = { 0, 0, 0 }, high[3] = { 0, 0, 0 }, broad = 0, sharp = 0;
+        enum { MOST = 24 };
+        double light[3] = { 0, 0, 0 }, shape[3] = { 0, 0, 0 }, detail[3] = { 0, 0, 0 }, lights = 0, shapes = 0, details = 0;
+        double bases[MOST][3], weights[MOST], lit[3] = { 0, 0, 0 };
+        int covering = 0;
         for (int i = 0; i < job->count; i++) {
             const iv_stitch_source *s = job->sources + i;
-            const double *m = s->toSource;
-            double z = m[6] * ray[0] + m[7] * ray[1] + m[8] * ray[2];
-            if (z <= 1e-12) continue;
-            double sx = (m[0] * ray[0] + m[1] * ray[1] + m[2] * ray[2]) / z, sy = (m[3] * ray[0] + m[4] * ray[1] + m[5] * ray[2]) / z;
-            if (sx < 0 || sy < 0 || sx > s->width || sy > s->height) continue;
-            // A picture counts for more toward its middle than at its edges.
-            double edge = fmin(fmin(sx, s->width - sx), fmin(sy, s->height - sy)) / (0.5 * (s->width < s->height ? s->width : s->height));
-            double w = edge < 1e-4 ? 1e-4 : edge > 1 ? 1 : edge;
+            double sx, sy;
+            if (!source_point(s, ray, &sx, &sy)) continue;
+            double w = edge_weight(s, sx, sy);
             double w2 = w * w, w4 = w2 * w2, w8 = w4 * w4, w16 = w8 * w8;
-            float color[3], soft[3];
-            if (job->quality > 0) sample_sharp(s, sx, sy, color); else sample_near(s, sx, sy, color);
-            sample_low(s, sx, sy, soft);
-            for (int k = 0; k < 3; k++) {
-                low[k] += w * soft[k] * s->gain;
-                high[k] += w16 * (color[k] - soft[k]) * s->gain;
+            // Broad shapes and detail by the seams: all from the picture a place is given to, a little from
+            // its neighbor just across a seam. (And never quite nothing, so that a place the grid gives to a
+            // picture that doesn't reach it is still shown, by whichever does.)
+            double broad = w, sharp = w16;
+            if (placed) {
+                const uint8_t *own = seams->own + (size_t)i * seams->width * seams->height;
+                const uint8_t *soft = seams->soft + (size_t)i * seams->width * seams->height;
+                double mine = own[cell[0]] * share[0] + own[cell[1]] * share[1] + own[cell[2]] * share[2] + own[cell[3]] * share[3];
+                double near = soft[cell[0]] * share[0] + soft[cell[1]] * share[1] + soft[cell[2]] * share[2] + soft[cell[3]] * share[3];
+                // (Fading out toward the picture's own edge, where a seam along it would otherwise end at once.)
+                broad = near * fmin(1, w / 0.06) + 1e-6 * w;
+                sharp = mine * fmin(1, w / 0.012) + 1e-9 * w16;
             }
-            broad += w; sharp += w16;
+            float color[3], soft[3], base[3];
+            if (job->quality > 0) sample_sharp(s, sx, sy, color); else sample_near(s, sx, sy, color);
+            sample_map(s, s->low, s->lowWidth, s->lowHeight, sx, sy, soft);
+            sample_map(s, s->base, s->baseWidth, s->baseHeight, sx, sy, base);
+            for (int k = 0; k < 3; k++) {
+                lit[k] += broad * base[k] * s->gain;
+                shape[k] += broad * (soft[k] - base[k]) * s->gain;
+                detail[k] += sharp * (color[k] - soft[k]) * s->gain;
+            }
+            shapes += broad; details += sharp;
+            if (covering < MOST) {
+                for (int k = 0; k < 3; k++) bases[covering][k] = base[k] * s->gain;
+                weights[covering++] = w;
+            }
         }
-        if (broad <= 0) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
+        if (covering == 0 || shapes <= 0) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
+        // How light and what color: the pictures cross-fade over all they share, but only those that are about
+        // as light there as the one the place is given to. (One with something else in front of it there, a
+        // roof against the others' sky, would leave a smudge of it.)
+        for (int c = 0; c < covering; c++) {
+            double apart = (fabs(bases[c][0] - lit[0] / shapes) + fabs(bases[c][1] - lit[1] / shapes) + fabs(bases[c][2] - lit[2] / shapes)) / (3 * 24.0);
+            double alike = weights[c] / (1 + apart * apart * apart * apart);
+            for (int k = 0; k < 3; k++) light[k] += alike * bases[c][k];
+            lights += alike;
+        }
         for (int k = 0; k < 3; k++) {
-            double v = low[k] / broad + (sharp > 0 ? high[k] / sharp : 0);
+            double v = light[k] / lights + (shapes > 0 ? shape[k] / shapes : 0) + (details > 0 ? detail[k] / details : 0);
             o[k] = (uint8_t)lround(v < 0 ? 0 : v > 255 ? 255 : v);
         }
         o[3] = 255;
@@ -599,9 +807,10 @@ int iv_stitch_render(const iv_stitch_source *sources, int count, const iv_stitch
                      int quality, iv_fill_progress progress, void *context) {
     if (!sources || !view || !out || count <= 0 || width <= 0 || height <= 0 || view->scale <= 0) return IV_FILL_BAD_INPUT;
     for (int i = 0; i < count; i++) {
-        if (!sources[i].rgba || !sources[i].low || sources[i].width <= 0 || sources[i].height <= 0
-            || sources[i].lowWidth <= 0 || sources[i].lowHeight <= 0) return IV_FILL_BAD_INPUT;
+        if (!sources[i].rgba || !sources[i].low || !sources[i].base || sources[i].width <= 0 || sources[i].height <= 0
+            || sources[i].lowWidth <= 0 || sources[i].lowHeight <= 0 || sources[i].baseWidth <= 0 || sources[i].baseHeight <= 0) return IV_FILL_BAD_INPUT;
     }
+    if (view->seams && view->seams->count != count) return IV_FILL_BAD_INPUT;
     render_job job = { sources, count, *view, out, width, quality, 0 };
     dispatch_queue_t queue = dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0);
     enum { BAND = 64 };
@@ -612,6 +821,165 @@ int iv_stitch_render(const iv_stitch_source *sources, int count, const iv_stitch
         if (progress && progress(context, (double)(y + rows) / height)) return IV_FILL_CANCELLED;
     }
     return IV_FILL_OK;
+}
+
+// MARK: - Seams
+
+void iv_stitch_seams_free(iv_stitch_seams *seams) {
+    if (!seams) return;
+    free(seams->own); free(seams->soft); free(seams);
+}
+
+typedef struct {
+    const iv_stitch_source *sources;
+    int count, width;
+    double scale, left, top;
+    /// For each picture, each cell: how much of the picture counts there (0 where it doesn't reach), and its
+    /// broad color there.
+    float **weight, **color;
+} seam_job;
+
+static void seam_row(void *context, size_t index) {
+    const seam_job *job = context;
+    int y = (int)index;
+    for (int x = 0; x < job->width; x++) {
+        double ray[3];
+        size_t i = (size_t)y * job->width + x;
+        view_ray(IV_STITCH_SPHERE, job->scale, x + 0.5 + job->left, y + 0.5 + job->top, ray);
+        for (int k = 0; k < job->count; k++) {
+            const iv_stitch_source *s = job->sources + k;
+            double sx, sy;
+            if (!source_point(s, ray, &sx, &sy)) { job->weight[k][i] = 0; continue; }
+            float c[3];
+            sample_map(s, s->low, s->lowWidth, s->lowHeight, sx, sy, c);
+            job->weight[k][i] = (float)edge_weight(s, sx, sy);
+            for (int e = 0; e < 3; e++) job->color[k][i * 3 + e] = c[e] * s->gain;
+        }
+    }
+}
+
+iv_stitch_seams *iv_stitch_seams_make(const iv_stitch_source *sources, int count, const int *order, double scale, int maxCells,
+                                      float bias, float soften) {
+    if (!sources || !order || count <= 0 || count > 250 || scale <= 0 || maxCells < 64) return NULL;
+    double b[4];
+    int trimmed = 0;
+    if (!iv_stitch_bounds(sources, count, IV_STITCH_SPHERE, scale, b, &trimmed)) return NULL;
+    double cells = (b[2] - b[0] + 6) * (b[3] - b[1] + 6);
+    if (cells > maxCells) {
+        scale *= sqrt(maxCells / cells);
+        if (!iv_stitch_bounds(sources, count, IV_STITCH_SPHERE, scale, b, &trimmed)) return NULL;
+    }
+    // (Three cells to spare all round.)
+    int w = (int)ceil(b[2] - b[0]) + 6, h = (int)ceil(b[3] - b[1]) + 6;
+    size_t n = (size_t)w * h;
+    iv_stitch_seams *seams = calloc(1, sizeof(iv_stitch_seams));
+    float **weight = calloc((size_t)count, sizeof(float *)), **color = calloc((size_t)count, sizeof(float *));
+    uint8_t *labels = malloc(n), *in = malloc(n), *side = malloc(n), *spare = malloc(n);
+    float *stay = malloc(sizeof(float) * n), *go = malloc(sizeof(float) * n), *right = malloc(sizeof(float) * n), *down = malloc(sizeof(float) * n);
+    float *differ = malloc(sizeof(float) * n), *tmp = malloc(sizeof(float) * n);
+    int ok = 0;
+    if (!seams || !weight || !color || !labels || !in || !side || !spare || !stay || !go || !right || !down || !differ || !tmp) goto done;
+    for (int k = 0; k < count; k++) {
+        weight[k] = malloc(sizeof(float) * n);
+        color[k] = malloc(sizeof(float) * n * 3);
+        if (!weight[k] || !color[k]) goto done;
+    }
+    seams->width = w; seams->height = h; seams->count = count;
+    seams->scale = scale; seams->left = floor(b[0]) - 3; seams->top = floor(b[1]) - 3;
+    seams->own = calloc(n * (size_t)count, 1);
+    seams->soft = calloc(n * (size_t)count, 1);
+    if (!seams->own || !seams->soft) goto done;
+
+    seam_job job = { sources, count, w, scale, seams->left, seams->top, weight, color };
+    dispatch_apply_f((size_t)h, dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), &job, seam_row);
+    // A picture's outermost two cells are no one's: what's asked of a picture near a seam is then always well
+    // inside it.
+    for (int k = 0; k < count; k++) {
+        for (int pass = 0; pass < 2; pass++) {
+            for (size_t i = 0; i < n; i++) {
+                int x = (int)(i % (size_t)w), y = (int)(i / (size_t)w);
+                spare[i] = weight[k][i] > 0 && x > 0 && y > 0 && x + 1 < w && y + 1 < h
+                    && weight[k][i - 1] > 0 && weight[k][i + 1] > 0 && weight[k][i - w] > 0 && weight[k][i + w] > 0;
+            }
+            for (size_t i = 0; i < n; i++) if (!spare[i]) weight[k][i] = 0;
+        }
+    }
+
+    memset(labels, 255, n);
+    for (int turn = 0; turn < count; turn++) {
+        int s = order[turn];
+        if (s < 0 || s >= count) goto done;
+        const float *mine = weight[s];
+        size_t shared = 0;
+        for (size_t i = 0; i < n; i++) {
+            in[i] = labels[i] != 255 && mine[i] > 0;
+            shared += in[i];
+        }
+        if (shared > 0) {
+            // What it costs to draw the line between two cells: how far apart this picture and what's there
+            // already are at both.
+            for (size_t i = 0; i < n; i++) {
+                if (!in[i]) { differ[i] = 0; continue; }
+                const float *a = color[labels[i]] + i * 3, *c = color[s] + i * 3;
+                differ[i] = fabsf(a[0] - c[0]) + fabsf(a[1] - c[1]) + fabsf(a[2] - c[2]);
+            }
+            for (size_t i = 0; i < n; i++) {
+                stay[i] = go[i] = right[i] = down[i] = 0;
+                if (!in[i]) continue;
+                int x = (int)(i % (size_t)w), y = (int)(i / (size_t)w);
+                if (x + 1 < w && in[i + 1]) right[i] = differ[i] + differ[i + 1] + 0.5f;
+                if (y + 1 < h && in[i + w]) down[i] = differ[i] + differ[i + w] + 0.5f;
+                // Beside what only the others show, a cell stays theirs; beside what only this picture shows,
+                // it's this picture's. Otherwise it leans to the one it's nearer the middle of.
+                int theirs = 0, own = 0;
+                size_t around[4] = { i - 1, i + 1, i - (size_t)w, i + (size_t)w };
+                int there[4] = { x > 0, x + 1 < w, y > 0, y + 1 < h };
+                for (int e = 0; e < 4; e++) {
+                    if (!there[e]) continue;
+                    size_t j = around[e];
+                    if (labels[j] != 255 && mine[j] <= 0) theirs = 1;
+                    if (labels[j] == 255 && mine[j] > 0) own = 1;
+                }
+                float lean = bias * (mine[i] - weight[labels[i]][i]);
+                if (lean > 0) stay[i] = lean; else go[i] = -lean;
+                if (theirs) go[i] += 1e9f; else if (own) stay[i] += 1e9f;
+            }
+            if (!iv_grid_cut(w, h, in, stay, go, right, down, side)) goto done;
+        }
+        for (size_t i = 0; i < n; i++) {
+            if (in[i] ? side[i] : (labels[i] == 255 && mine[i] > 0)) labels[i] = (uint8_t)s;
+        }
+    }
+    // The cells left to no one around the pictures' outer edges go with their neighbors.
+    for (int pass = 0; pass < 3; pass++) {
+        memcpy(spare, labels, n);
+        for (size_t i = 0; i < n; i++) {
+            if (spare[i] != 255) continue;
+            int x = (int)(i % (size_t)w), y = (int)(i / (size_t)w);
+            if (x > 0 && spare[i - 1] != 255) labels[i] = spare[i - 1];
+            else if (x + 1 < w && spare[i + 1] != 255) labels[i] = spare[i + 1];
+            else if (y > 0 && spare[i - w] != 255) labels[i] = spare[i - w];
+            else if (y + 1 < h && spare[i + w] != 255) labels[i] = spare[i + w];
+        }
+    }
+    for (int k = 0; k < count; k++) {
+        uint8_t *own = seams->own + (size_t)k * n, *soft = seams->soft + (size_t)k * n;
+        for (size_t i = 0; i < n; i++) {
+            own[i] = labels[i] == k ? 255 : 0;
+            differ[i] = own[i];
+        }
+        if (soften > 0.3f) blur(differ, differ, tmp, w, h, soften);
+        for (size_t i = 0; i < n; i++) soft[i] = (uint8_t)lroundf(clampf(differ[i], 0, 255));
+    }
+    ok = 1;
+
+done:
+    if (weight) for (int k = 0; k < count; k++) free(weight[k]);
+    if (color) for (int k = 0; k < count; k++) free(color[k]);
+    free(weight); free(color); free(labels); free(in); free(side); free(spare);
+    free(stay); free(go); free(right); free(down); free(differ); free(tmp);
+    if (!ok) { iv_stitch_seams_free(seams); return NULL; }
+    return seams;
 }
 
 // MARK: - The part that's covered

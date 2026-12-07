@@ -983,7 +983,7 @@ in its own code).
 
 ## How Stitch Pictures works
 
-`Imaging/Stitch/` (`Stitch.c`, `Stitch.swift`, `StitchFill.swift`, `StitchDetail.c`), `Views/Sheets/StitchSheet.swift`,
+`Imaging/Stitch/` (`Stitch.c`, `StitchCut.c`, `Stitch.swift`, `StitchFill.swift`, `StitchDetail.c`), `Views/Sheets/StitchSheet.swift`,
 `Model/ViewerModel+Stitch.swift`. No model and no outside library: it runs on Intel and macOS 15.
 
 **Why not Vision.** `VNHomographicImageRegistrationRequest` is exact (under 0.2 px) only while two frames differ by up
@@ -994,15 +994,36 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
 1. **Corners** (`iv_stitch_features`). Harris corners at up to 2,400 px (`Stitch.workingSide`), the strongest three in
    each cell of a grid (44 cells along the long side) so they're spread over the picture, placed between pixels by a parabola through the
    peak. Each is described by 256 brightness comparisons around it (BRIEF), turned to the corner's own direction, so a
-   camera rolled a little still matches. Nothing makes them match across zooms.
-2. **Pairs** (`iv_stitch_align`). Every picture against every other: corners that are each other's nearest (Hamming
-   distance) and clearly nearer than the runner-up are paired; RANSAC finds the homography most pairs agree on (within
-   2.5 px), refit by least squares on the centered, scaled points. A pair counts as overlapping with at least 20
-   agreeing corners, a tenth of those paired, and a homography that keeps the overlap the right way round and about the
-   same size (`plausible`; not judged at the picture's corners, which with a wide lens can be behind the other
-   picture's camera). The median brightness ratio at the agreeing corners is the pair's gain.
+   camera rolled a little still matches. Nothing in a corner makes it match across zooms, so two pictures taken with
+   different lenses (the 35 mm focal lengths in EXIF more than 15% apart) are compared with the finer one made
+   smaller, to where both show things equally large (`Stitch.layout` keeps each picture's corners at each size it's
+   asked for; sizes are rounded to 40 px and never under 480).
+2. **Pairs** (`iv_stitch_align`). Every picture against every other, in three steps.
+   - *First pairs.* Corners that are each other's nearest (Hamming distance) and clearly nearer than the runner-up are
+     paired; RANSAC finds the homography most pairs agree on (within 2.5 px), refit by least squares on the centered,
+     scaled points. The pairs are kept clearest first (nearest against runner-up), and the samples are drawn from the
+     clearest 16 at first and from more as the rounds go on: two pictures that share little have a few dozen true
+     pairs among two or three hundred false ones, and drawn evenly those were found in one run and not the next.
+     Fewer than 8 agreeing: not the same place.
+   - *Looking again* (`pairs_near`, `look_again`). Once it's roughly known how one picture lies on the other, each
+     corner is paired with the one most like it within 7.5 px (then 5) of where it should be: no more than 76 bits
+     apart, and clearly more alike (0.86) than it is to any other corner within 30 px of there. That finds two to four
+     times the pairs, and the homography is fitted to all that agree, again for as long as that finds more. Without
+     the "clearly more alike" part some corner always lay where it should on water, leaves or a crowd: 12 to 16 pairs
+     as a rule and up to 40 for a homography that's simply wrong, enough to pull the fit off (a made pair sharing a
+     strip of 72 rows was joined 45 px out).
+   - *Chance.* The same look with the homography pushed aside (by 12 and 7 tolerances, and by -9 and 13), where no
+     true pair can agree, counts what agrees by chance: about 3, up to 17 in the photos tried.
+   A pair counts as showing the same thing with at least 20 agreeing pairs beyond chance (`Stitch.leastAgreeing`) and
+   a homography that keeps the overlap the right way round and about the same size (`plausible`; not judged at the
+   picture's corners, which with a wide lens can be behind the other picture's camera). Through 1.10.1 the rule was 20
+   of the first pairs and a tenth of all paired, which no two pictures of different places meet but neither do
+   pictures that share only a strip or only what's far away (a set of 17 taken from a moving car joined 2). What the
+   rule rests on: of 1,800 pairs of photos of different places not one had the 8 first pairs; of the 240 pairs of
+   photos of one place that had them, the weakest were 9 to 17 beyond chance (left out) and the rest 20 to 2,000. The
+   median brightness ratio at the agreeing corners is the pair's gain.
 3. **Layout** (`Stitch.layout`). The surest links make a spanning tree over the biggest set of pictures joined to each
-   other; the picture fewest links from the furthest one is the middle one, and every other picture's homography onto
+   other (of two sets as big, the one whose links agree on more); the picture fewest links from the furthest one is the middle one, and every other picture's homography onto
    it is the product along the tree. (No bundle adjustment: fine for a handful of pictures, and it would drift round a
    full circle.) Homographies are kept scaled to determinant 1, which also fixes their sign: a direction is in front of
    a camera exactly when its third coordinate comes out positive. Gains are chained the same way and centered on their
@@ -1022,21 +1043,34 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
 5. **Shape.** A direction of the view goes to the picture's pixels as a flat (rectilinear) view, a cylinder or a
    sphere (`view_ray` and `view_point` in the C). Automatic is flat up to 80° across and tall, a cylinder up to 95°
    tall, a sphere beyond. A flat view shows nothing more than 72° off its middle; what's cut is reported (`trimmed`).
-6. **Blending** (`iv_stitch_render`). Two bands. Each picture has a small blurred copy (256 px, `iv_stitch_low`): its
-   broad light and color, which cross-fade over the whole overlap by each picture's distance from its own edge, hiding
-   what's left of exposure differences. The rest (the picture minus that) is its detail, taken by that weight to the
-   16th power, which is nearly all from one picture at a time: nothing is blurred by being averaged, and something that
-   moved between pictures shows once. Sampling is Catmull-Rom for the saved picture, bilinear for previews; rows are
+6. **Seams** (`iv_stitch_seams_make`, `StitchCut.c`). Where pictures overlap, each place is one picture's. A grid is
+   laid over the directions the pictures cover (a sphere of the unturned view, 288 cells to the middle picture's long
+   side, at most 400,000 cells: `Stitch.Seams`). The pictures are laid down from the middle one outward; each takes
+   what nothing covers yet, and its overlap with what's there is split by the cheapest line (`iv_grid_cut`: Boykov and
+   Kolmogorov's max-flow on the grid). Crossing between two cells costs how much the pictures differ there (their
+   256 px copies, exposure evened), plus a little so that a line isn't longer than it need be; cells next to what only
+   one side covers must stay with that side; and each cell leans to the picture it's nearer the middle of. So the line
+   runs where the pictures agree, around a person who moved or a palm that parallax put somewhere else, not through
+   them. Each picture gets two maps: what's its own (`own`) and that blurred (`soft`, 7 cells). The grid belongs to
+   the layout, not the view: it's looked up through the view's turn (`toSeams`), so Level, Tilt, Turn, the shape and
+   the size don't move the seams, and the preview shows the seams the saved picture gets.
+   Until 1.10.1 light cross-faded over the whole overlap and detail came from whichever picture's middle was nearer,
+   so anything the pictures disagreed about showed twice, half through each other.
+7. **Blending** (`iv_stitch_render`). Three bands, each picture's small copies made once (`iv_stitch_low`): the
+   *light* (a 24 px copy) cross-fades over the overlap by each picture's distance from its own edge, among the
+   pictures about as light there as the place's owner (so a car's roof in one picture doesn't shade the sky of the
+   others); the *shape* (the 256 px copy less the light) crosses the seam over the soft map's width; the *detail*
+   (the pixels less the 256 px copy) is the owner's alone. Sampling is Catmull-Rom for the saved picture, bilinear for previews; rows are
    rendered in parallel. Everything is 8 bits in the first picture's color space, standard range (HDR photos are
    opened without HDR, as Combine does). The weights are doubles: at a picture's very edge the weight is 1e-4, whose
    16th power is zero as a float, and 1.5.0 divided by it, so each picture's outermost two or three pixels came out
    black wherever no other picture covered them (a dark line around a filled stitch, and along a cropped one's edge).
-7. **Edges.** `iv_stitch_covered_rect` finds the largest covered rectangle (the histogram method) for Crop. Fill
+8. **Edges.** `iv_stitch_covered_rect` finds the largest covered rectangle (the histogram method) for Crop. Fill
    renders the view at up to 2,048 px, fills it with the content-aware engine or with `GenerativeExtend.paint` in
    Extend's two passes (from masks rather than a rectangle), seam-blends it to the pictures, and `Stitch.filled` puts
    the full-size stitched picture back over it. The pictures are kept to within a few pixels of their edges
    (`Stitch.bandFraction`; Extend's wide redrawn band showed along a stitch's long edges).
-8. **Texture for what's filled in** (`StitchDetail.c`, `Stitch.Detail`). A generated filling is about 1,000 px across
+9. **Texture for what's filled in** (`StitchDetail.c`, `Stitch.Detail`). A generated filling is about 1,000 px across
    under pictures of 4,000 or more, so enlarged it's smooth beside them, and the model's asphalt or grass is a speckle
    of its own. So filled-in places take the pictures' fine texture. A grid of points is laid over the filling (at its
    own size); each point near something filled in finds the place in the pictures shaped most like the filling around
@@ -1048,18 +1082,25 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
    (a leaf, a painted line) is turned down, and so is texture taken to somewhere darker. The plan is made once with the
    filling, so the sheet's preview and the picture saved at full size get the same (about a second to plan, a few
    hundredths to apply). `TEXTURE=0` in the lab switch leaves it out, to compare.
-9. **Saving.** The sheet works on pictures of 2,400 px; `saveStitched` opens them again at full size and renders with
+10. **Saving.** The sheet works on pictures of 2,400 px; `saveStitched` opens them again at full size and renders with
    the layout the sheet found (homographies are kept in full-size pixels). A result past 16,384 px or 120 megapixels is
    made smaller, its pictures opened smaller to match.
 
 On an M-series Mac, two 24-megapixel photos line up in about 0.2 s, preview in 0.02 s and render at full size (33
-megapixels) in under half a second; two 48-megapixel ones make 97 megapixels in about 2 s. A generated fill takes about
-a minute.
+megapixels) in under half a second; two 48-megapixel ones make 97 megapixels in about 2 s; seventeen line up in about
+5 s (136 pairs). A generated fill takes about a minute.
+
+**What it doesn't do.** Nothing is bent to fit: a line on the ground near the camera breaks where a seam crosses it if
+the camera moved, and something the cheapest line passes between two sightings of shows twice, each whole. Pictures
+from another spot are joined by what's far away and their foreground is put where the far scene says, a collage. The
+positions are chained along the tree, not adjusted together. The sheet's ✕ on a thumbnail takes a picture out.
 
 **Trying it.** `-extendTest -stitch <out folder> <automatic|flat|cylinder|sphere> <crop|match|generate|none> <image>…`
 stitches files as the sheet and Save do and writes each stage (`LOOK=level,tilt,turn`, `SIDE=n` to hold the size
 down, `FILLING=<an earlier run's filling.png>` to use that generated filling again, `TEXTURE=0` to leave the filled
-parts untextured); `AOK_STITCH_TRACE=1` prints each pair's counts and the two estimates of down. The self-test's views
+parts untextured); `AOK_STITCH_TRACE=1` prints each pair's counts (corners and the sizes compared at, paired, agreeing
+at first, on looking again, by chance) and the two estimates of down, and `seams.png` shows which picture owns each
+place (a gray each); `AOK_STITCH_SEAMS=0` (debug builds) renders without seams, the old cross-fade, to compare. The self-test's views
 (`StitchViews`) are made by Core Image from one picture as a turning camera would see it, so the true homography is
 known and the stitched picture can be compared with a single wide view. `-debugScene stitch` opens the sheet on three
 such views, and `-debugStitch flat,fill,match,tilt=4` sets its choices.

@@ -3092,6 +3092,248 @@ enum SelfTest {
             check(refused, "two pictures that share nothing aren't stitched")
         }
 
+        // The cut between pictures is the cheapest there is: on small grids, every way of splitting them is tried.
+        do {
+            var state: UInt64 = 0x9E3779B97F4A7C15
+            func random() -> Double {
+                state ^= state << 13; state ^= state >> 7; state ^= state << 17
+                return Double(state >> 11) / 9007199254740992
+            }
+            var wrong = 0, tried = 0, refused = 0
+            for round in 0..<400 {
+                let gw = 2 + Int(random() * 3), gh = 2 + Int(random() * 2), n = gw * gh
+                // (Whole numbers, so the sums are exact; some cells out of it, some with nothing to choose by, a few held to a side.)
+                let inside = (0..<n).map { _ in UInt8(random() < 0.85 ? 1 : 0) }
+                var zero = (0..<n).map { _ in Float(random() < 0.4 ? 0 : (random() * 9).rounded()) }
+                var one = (0..<n).map { _ in Float(random() < 0.4 ? 0 : (random() * 9).rounded()) }
+                if round % 3 == 0 { zero[Int(random() * Double(n))] += 1000; one[Int(random() * Double(n))] += 1000 }
+                let right = (0..<n).map { _ in Float((random() * 9).rounded()) }, down = (0..<n).map { _ in Float((random() * 9).rounded()) }
+                var labels = [UInt8](repeating: 0, count: n)
+                guard iv_grid_cut(Int32(gw), Int32(gh), inside, zero, one, right, down, &labels) != 0 else { refused += 1; continue }
+                func cost(_ side: (Int) -> Bool) -> Double {
+                    var sum = 0.0
+                    for i in 0..<n where inside[i] == 1 {
+                        sum += Double(side(i) ? one[i] : zero[i])
+                        if i % gw + 1 < gw, inside[i + 1] == 1, side(i) != side(i + 1) { sum += Double(right[i]) }
+                        if i + gw < n, inside[i + gw] == 1, side(i) != side(i + gw) { sum += Double(down[i]) }
+                    }
+                    return sum
+                }
+                var least = Double.infinity
+                for mask in 0..<(1 << n) { least = min(least, cost { mask >> $0 & 1 == 1 }) }
+                tried += 1
+                if abs(cost { labels[$0] == 1 } - least) > 1e-6 { wrong += 1 }
+            }
+            // And a bigger one with an answer: held to one side at the left edge and the other at the right, with one
+            // column cheap to cut beside, that's where it's cut.
+            let gw = 40, gh = 30, n = gw * gh, cheap = 13
+            let inside = [UInt8](repeating: 1, count: n)
+            let zero = (0..<n).map { Float($0 % gw == gw - 1 ? 1000 : 0) }, one = (0..<n).map { Float($0 % gw == 0 ? 1000 : 0) }
+            let right = (0..<n).map { Float($0 % gw == cheap ? 1 : 10) }, down = [Float](repeating: 10, count: n)
+            var labels = [UInt8](repeating: 2, count: n)
+            let made = iv_grid_cut(Int32(gw), Int32(gh), inside, zero, one, right, down, &labels) != 0
+            let along = (0..<n).allSatisfy { labels[$0] == ($0 % gw > cheap ? 1 : 0) }
+            check(tried > 350 && wrong == 0 && refused == 0 && made && along,
+                  "the line between pictures is drawn the cheapest way (\(tried) small grids against every way of splitting them: \(wrong) dearer; a cheap column is found)")
+        }
+
+        // Something near the camera, which two pictures taken a step apart show in different places: each place shows
+        // one picture or the other, never the thing half see-through over what's behind it.
+        let near = (color: (r: 40.0, g: 250.0, b: 60.0), radius: 56.0, inA: SIMD2(650.0, 380.0), inB: SIMD2(350.0, 420.0))
+        func withThing(_ image: CGImage, at p: SIMD2<Double>) -> CGImage? {
+            guard let ctx = CGContext(data: nil, width: image.width, height: image.height, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: image.width, height: image.height))
+            ctx.setFillColor(CGColor(srgbRed: near.color.r / 255, green: near.color.g / 255, blue: near.color.b / 255, alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: p.x - near.radius, y: Double(image.height) - p.y - near.radius, width: 2 * near.radius, height: 2 * near.radius))
+            return ctx.makeImage()
+        }
+        if let ta = picture(withThing(va, at: near.inA), lens: false), let tb = picture(withThing(vb, at: near.inB), lens: false),
+           let clean = try? Stitch.layout(of: [pa, pb]), let layout = try? Stitch.layout(of: [ta, tb]),
+           let plain = try? Stitch.render([pa, pb], layout: clean, look: Stitch.Look(), sharp: true) {
+            let background = bytes(plain.image)
+            /// How many pixels of the thing's two places show it mixed with what's behind it (between a quarter and three
+            /// quarters of the way from one to the other), and how many show it whole.
+            func mixed(_ layout: Stitch.Layout) -> (mixed: Int, whole: Int, looked: Int) {
+                guard let stitched = try? Stitch.render([ta, tb], layout: layout, look: Stitch.Look(), sharp: true) else { return (0, 0, 0) }
+                let px = bytes(stitched.image)
+                // (Both stitched pictures are the middle picture's own, wider: a place in one is the same place in the other,
+                // but for where their corners are.)
+                func corner(_ s: Stitch.Stitched, _ l: Stitch.Layout) -> SIMD2<Double> { SIMD2(l.focal * s.origin.x + l.center.x, l.focal * s.origin.y + l.center.y) }
+                guard layout.reference == clean.reference else { return (0, 0, 0) }
+                let here = corner(stitched, layout), there = corner(plain, clean)
+                var mixed = 0, whole = 0, looked = 0
+                for (i, at) in [near.inA, near.inB].enumerated() {
+                    guard let onto = layout.onto[i] else { continue }
+                    let p = onto * SIMD3(at.x, at.y, 1), cx = p.x / p.z - here.x, cy = p.y / p.z - here.y, r = near.radius * 0.8
+                    for y in Int(cy - r)...Int(cy + r) {
+                        for x in Int(cx - r)...Int(cx + r) where hypot(Double(x) - cx, Double(y) - cy) < r {
+                            let bx = x + Int((here.x - there.x).rounded()), by = y + Int((here.y - there.y).rounded())
+                            guard x >= 0, y >= 0, x < stitched.image.width, y < stitched.image.height,
+                                  bx >= 0, by >= 0, bx < plain.image.width, by < plain.image.height else { continue }
+                            let a = (y * stitched.image.width + x) * 4, b = (by * plain.image.width + bx) * 4
+                            guard px[a + 3] == 255, background[b + 3] == 255 else { continue }
+                            var toThing = 0.0, moved = 0.0
+                            for (c, v) in [near.color.r, near.color.g, near.color.b].enumerated() {
+                                toThing += abs(v - Double(background[b + c]))
+                                moved += abs(Double(px[a + c]) - Double(background[b + c]))
+                            }
+                            // (Where the thing is hardly different from what's behind it, there's nothing to tell by.)
+                            guard toThing > 200 else { continue }
+                            looked += 1
+                            if moved > 0.75 * toThing { whole += 1 } else if moved > 0.25 * toThing { mixed += 1 }
+                        }
+                    }
+                }
+                return (mixed, whole, looked)
+            }
+            let cut = mixed(layout)
+            var faded = layout
+            faded.seams = nil
+            let before = mixed(faded)
+            check(layout.seams != nil && cut.looked > 8000 && cut.whole > 3000 && Double(cut.mixed) < 0.02 * Double(cut.looked)
+                    && Double(before.mixed) > 0.3 * Double(before.looked),
+                  String(format: "something near, which two pictures show in different places, shows whole or not at all (mixed with what's behind it in %.1f%% of %d pixels; %.0f%% when the pictures cross-fade)",
+                         100 * Double(cut.mixed) / Double(max(cut.looked, 1)), cut.looked, 100 * Double(before.mixed) / Double(max(before.looked, 1))))
+
+            // The seams stay where they are when the view is turned, and at any size: two plain pictures, one red and one
+            // blue, laid out and cut as those two.
+            func plainPicture(_ r: Double, _ g: Double, _ b: Double) -> Stitch.Picture? {
+                guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                ctx.setFillColor(CGColor(srgbRed: r, green: g, blue: b, alpha: 1))
+                ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                return ctx.makeImage().flatMap { Stitch.Picture($0, space: sRGB) }
+            }
+            let turnedLook = Stitch.Look(shape: .flat, level: 5, tilt: 3, turn: 8)
+            if let red = plainPicture(1, 0, 0), let blue = plainPicture(0, 0, 1),
+               let straight = try? Stitch.render([red, blue], layout: layout, look: Stitch.Look(shape: .flat), sharp: true),
+               let turned = try? Stitch.render([red, blue], layout: layout, look: turnedLook, sharp: true),
+               let small = try? Stitch.render([red, blue], layout: layout, look: Stitch.Look(shape: .flat), maxSide: 500) {
+                let ps = bytes(straight.image), pt = bytes(turned.image), pm = bytes(small.image)
+                /// 0 for the red picture's, 1 for the blue one's, nil where neither is there or they're mixed (at a seam).
+                func whose(_ px: [UInt8], _ i: Int) -> Int? {
+                    guard px[i + 3] == 255 else { return nil }
+                    let r = Int(px[i]), b = Int(px[i + 2])
+                    return r > 4 * b + 40 ? 0 : (b > 4 * r + 40 ? 1 : nil)
+                }
+                var same = 0, other = 0, both = [0, 0]
+                let turn = Stitch.turned(turnedLook)
+                for y in stride(from: 2, to: turned.image.height, by: 5) {
+                    for x in stride(from: 2, to: turned.image.width, by: 5) {
+                        guard let mine = whose(pt, (y * turned.image.width + x) * 4) else { continue }
+                        // This pixel's direction in the turned view, and where that direction shows in the straight one.
+                        let ray = turn * SIMD3((Double(x) + 0.5) / turned.scale + turned.origin.x, (Double(y) + 0.5) / turned.scale + turned.origin.y, 1)
+                        guard ray.z > 1e-6 else { continue }
+                        let sx = Int(((ray.x / ray.z - straight.origin.x) * straight.scale).rounded(.down))
+                        let sy = Int(((ray.y / ray.z - straight.origin.y) * straight.scale).rounded(.down))
+                        guard sx >= 0, sy >= 0, sx < straight.image.width, sy < straight.image.height,
+                              let theirs = whose(ps, (sy * straight.image.width + sx) * 4) else { continue }
+                        if mine == theirs { same += 1 } else { other += 1 }
+                        both[mine] += 1
+                    }
+                }
+                // (And the small one is the big one made smaller.)
+                var smallSame = 0, smallOther = 0
+                let f = Double(straight.image.width) / Double(small.image.width)
+                for y in stride(from: 1, to: small.image.height, by: 3) {
+                    for x in stride(from: 1, to: small.image.width, by: 3) {
+                        let bx = min(straight.image.width - 1, Int((Double(x) + 0.5) * f)), by = min(straight.image.height - 1, Int((Double(y) + 0.5) * f))
+                        guard let mine = whose(pm, (y * small.image.width + x) * 4), let theirs = whose(ps, (by * straight.image.width + bx) * 4) else { continue }
+                        if mine == theirs { smallSame += 1 } else { smallOther += 1 }
+                    }
+                }
+                check(same > 20000 && both[0] > 3000 && both[1] > 3000 && Double(other) < 0.004 * Double(same)
+                        && smallSame > 10000 && Double(smallOther) < 0.004 * Double(smallSame),
+                      String(format: "the seams stay where they are when the view is turned, and at preview size (%.2f%% and %.2f%% of places given to the other picture)",
+                             100 * Double(other) / Double(max(same, 1)), 100 * Double(smallOther) / Double(max(smallSame, 1))))
+            } else {
+                check(false, "plain pictures to see the seams by")
+            }
+        } else {
+            check(false, "views with something near to stitch")
+        }
+
+        // A picture taken at twice the zoom is joined to one that isn't: by the lenses the files name, each is compared
+        // at the size that shows things as large as the other does.
+        let zoomed = Camera(yaw: 8, pitch: 1)
+        if let whole = StitchViews.view(of: world, zoomed, origin: CGPoint(x: w / 4, y: h / 4), size: CGSize(width: w / 2, height: h / 2)),
+           let za = picture(va, lens: true),
+           let enlarged = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+           let zb = ({ () -> Stitch.Picture? in
+               enlarged.interpolationQuality = .high
+               enlarged.draw(whole, in: CGRect(x: 0, y: 0, width: w, height: h))
+               return enlarged.makeImage().flatMap { Stitch.Picture($0, focal: 2 * StitchViews.focal, space: sRGB) }
+           })() {
+            // (The middle half of what that camera sees, made as big as the other picture: what a lens twice as long shows.)
+            let layout = try? Stitch.layout(of: [za, zb])
+            var worst = 0.0, sum = 0.0, n = 0
+            if let layout, layout.joined == [0, 1], let ontoA = layout.onto[1].map({ (layout.onto[0] ?? matrix_identity_double3x3).inverse * $0 }) {
+                let truth = StitchViews.truth(zoomed, onto: a)
+                for gy in 0..<10 {
+                    for gx in 0..<12 {
+                        // A point of the zoomed picture, and the same point in the whole view of its camera.
+                        let p = SIMD3((Double(gx) + 0.5) / 12 * Double(w), (Double(gy) + 0.5) / 10 * Double(h), 1)
+                        let t = truth * SIMD3(Double(w) / 4 + p.x / 2, Double(h) / 4 + p.y / 2, 1), f = ontoA * p
+                        guard t.z > 0, f.z > 0, t.x / t.z >= 0, t.y / t.z >= 0, t.x / t.z < Double(w), t.y / t.z < Double(h) else { continue }
+                        let d = hypot(f.x / f.z - t.x / t.z, f.y / f.z - t.y / t.z)
+                        worst = max(worst, d)
+                        sum += d
+                        n += 1
+                    }
+                }
+            }
+            check(n > 40 && sum / Double(max(n, 1)) < 0.6 && worst < 2,
+                  String(format: "a picture taken at twice the zoom is lined up with one that isn't (%.2f pixels off on average, %.2f at worst, over %d points)",
+                         sum / Double(max(n, 1)), worst, n))
+        } else {
+            check(false, "a zoomed view to stitch")
+        }
+
+        // Two pictures that agree only about what's far away (the rest of one is of somewhere else, as from a few
+        // steps on) are still joined, by the strip they share: 86 of the picture's 720 rows here, which leaves some
+        // 25 pairs agreeing of some 290 paired, where a tenth of them used to be asked for. (A strip that thin holds
+        // a picture less firmly than a whole overlap does: within 4 pixels.) A strip of 72 rows leaves too few to
+        // go by, and the picture is then left out, not put somewhere: counting every corner that lay about where
+        // it should as agreeing, it was joined 45 pixels off.
+        /// How far off the strip is placed at worst (nil when the pictures aren't joined), and at how many points.
+        func joinedByStrip(_ strip: Int) -> (worst: Double?, points: Int) {
+            let far = Camera(yaw: 15, pitch: 2, roll: 1.5)
+            guard let other = StitchViews.view(of: lake.cgImage, Camera(yaw: 5)), let vf = StitchViews.view(of: world, far),
+                  let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else {
+                return (nil, 0)
+            }
+            ctx.draw(other, in: CGRect(x: 0, y: 0, width: w, height: h))
+            // (The top strip is the harbor's.)
+            ctx.clip(to: CGRect(x: 0, y: h - strip, width: w, height: strip))
+            ctx.draw(vf, in: CGRect(x: 0, y: 0, width: w, height: h))
+            guard let mixed = picture(ctx.makeImage(), lens: false), let layout = try? Stitch.layout(of: [pa, mixed]), layout.joined == [0, 1],
+                  let found = layout.onto[1 - layout.reference] else { return (nil, 0) }
+            let truth = layout.reference == 0 ? StitchViews.truth(far, onto: a) : StitchViews.truth(a, onto: far)
+            var worst = 0.0, n = 0
+            for gy in 0..<5 {
+                for gx in 0..<16 {
+                    let p = SIMD3((Double(gx) + 0.5) / 16 * Double(w), (Double(gy) + 0.5) / 5 * Double(strip), 1)
+                    let t = truth * p, f = found * p
+                    guard t.z > 0, f.z > 0, t.x / t.z >= 0, t.y / t.z >= 0, t.x / t.z < Double(w), t.y / t.z < Double(h) else { continue }
+                    worst = max(worst, hypot(f.x / f.z - t.x / t.z, f.y / f.z - t.y / t.z))
+                    n += 1
+                }
+            }
+            return (worst, n)
+        }
+        let strip = joinedByStrip(86)
+        if let worst = strip.worst {
+            check(strip.points > 15 && worst < 4,
+                  String(format: "two pictures that agree only about what's far away are joined by that (%.2f pixels off at worst, over %d points of the strip they share)", worst, strip.points))
+        } else {
+            check(false, "two pictures that agree only about what's far away are joined by that (they weren't)")
+        }
+        let thin = joinedByStrip(72)
+        check(thin.worst.map { $0 < 2 } ?? true,
+              thin.worst.map { String(format: "a picture that shares too little to go by is left out, not put somewhere (it was joined, %.2f pixels off at worst)", $0) }
+                  ?? "a picture that shares too little to go by is left out, not put somewhere")
+
         // With a lens: a camera panned while tilted up is leveled, and a wide view is wrapped on a cylinder.
         let up1 = Camera(yaw: -15, pitch: 9), up2 = Camera(yaw: 15, pitch: 9)
         if let p1 = picture(StitchViews.view(of: world, up1), lens: true), let p2 = picture(StitchViews.view(of: world, up2), lens: true),

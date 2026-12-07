@@ -306,6 +306,16 @@ enum ExtendLab {
                              Date().timeIntervalSince(t0), "\(layout.joined)", small.count, layout.reference, layout.focal,
                              layout.knowsLens ? "known" : "unknown", layout.isLevel ? "yes" : "no",
                              layout.gains.map { String(format: "%.2f", $0) }.joined(separator: " ")))
+                if let owners = layout.seams?.owners {
+                    // Which picture each place is given to: a gray for each (seams.png).
+                    let step = 255 / max(1, layout.joined.count)
+                    let gray = owners.cells.map { $0 == 255 ? UInt8(0) : UInt8(min(255, 40 + Int($0) * step)) }
+                    let provider = CGDataProvider(data: Data(gray) as CFData)
+                    write(provider.flatMap { CGImage(width: owners.width, height: owners.height, bitsPerComponent: 8, bitsPerPixel: 8, bytesPerRow: owners.width,
+                                                     space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGBitmapInfo(rawValue: 0), provider: $0, decode: nil,
+                                                     shouldInterpolate: false, intent: .defaultIntent) }, "seams.png")
+                    print("seams on a grid of \(owners.width)×\(owners.height)")
+                }
                 t0 = Date()
                 let preview = try Stitch.render(small, layout: layout, look: look, maxSide: 1800)
                 print(String(format: "preview %d×%d (%@%@) in %.2f s, covered %.0f%%, the covered rectangle %@", preview.image.width, preview.image.height,
