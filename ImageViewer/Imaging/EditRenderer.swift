@@ -214,8 +214,11 @@ nonisolated final class EditRenderer: @unchecked Sendable {
             var under = CIImage(color: .clear).cropped(to: canvas)
             if let fill = e.extendFill, fill.covers(c), let picture = backdropPicture(fill.path) {
                 let target = Self.pixelRect(fill.canvas, in: frame)
-                // An HDR picture's fill is unfolded first, so it's enlarged as light, not as the fold of it.
-                let picture = fill.headroom.map { HighlightFold(headroom: $0).unfolded(picture) } ?? picture
+                // An HDR picture's fill is unfolded first, so it's enlarged as light, not as the fold of it. Under
+                // the same picture opened in standard range (HDR turned off, or as Stitch and Combine take it) it
+                // stays folded: unfolded it goes far above white beside a picture that ends there, and is cut off
+                // to plain white where the picture's own highlights are rolled off.
+                let picture = (decoded.isHDR ? fill.headroom : nil).map { HighlightFold(headroom: $0).unfolded(picture) } ?? picture
                 // Clamped before scaling, so resampling at the edges never blends in transparency.
                 under = picture.clampedToExtent()
                     .transformed(by: CGAffineTransform(scaleX: target.width / picture.extent.width, y: target.height / picture.extent.height))

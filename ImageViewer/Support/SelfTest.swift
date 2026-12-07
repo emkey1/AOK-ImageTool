@@ -3205,34 +3205,47 @@ enum SelfTest {
                 ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
                 return ctx.makeImage().flatMap { Stitch.Picture($0, space: sRGB) }
             }
-            let turnedLook = Stitch.Look(shape: .flat, level: 5, tilt: 3, turn: 8)
+            let looks = [Stitch.Look(shape: .flat, level: 5, tilt: 3, turn: 8), Stitch.Look(shape: .cylinder, level: -4, tilt: 2, turn: -6),
+                         Stitch.Look(shape: .sphere, level: 3, tilt: -3, turn: 5)]
             if let red = plainPicture(1, 0, 0), let blue = plainPicture(0, 0, 1),
                let straight = try? Stitch.render([red, blue], layout: layout, look: Stitch.Look(shape: .flat), sharp: true),
-               let turned = try? Stitch.render([red, blue], layout: layout, look: turnedLook, sharp: true),
                let small = try? Stitch.render([red, blue], layout: layout, look: Stitch.Look(shape: .flat), maxSide: 500) {
-                let ps = bytes(straight.image), pt = bytes(turned.image), pm = bytes(small.image)
+                let ps = bytes(straight.image), pm = bytes(small.image)
                 /// 0 for the red picture's, 1 for the blue one's, nil where neither is there or they're mixed (at a seam).
                 func whose(_ px: [UInt8], _ i: Int) -> Int? {
                     guard px[i + 3] == 255 else { return nil }
                     let r = Int(px[i]), b = Int(px[i + 2])
                     return r > 4 * b + 40 ? 0 : (b > 4 * r + 40 ? 1 : nil)
                 }
-                var same = 0, other = 0, both = [0, 0]
-                let turn = Stitch.turned(turnedLook)
-                for y in stride(from: 2, to: turned.image.height, by: 5) {
-                    for x in stride(from: 2, to: turned.image.width, by: 5) {
-                        guard let mine = whose(pt, (y * turned.image.width + x) * 4) else { continue }
-                        // This pixel's direction in the turned view, and where that direction shows in the straight one.
-                        let ray = turn * SIMD3((Double(x) + 0.5) / turned.scale + turned.origin.x, (Double(y) + 0.5) / turned.scale + turned.origin.y, 1)
-                        guard ray.z > 1e-6 else { continue }
-                        let sx = Int(((ray.x / ray.z - straight.origin.x) * straight.scale).rounded(.down))
-                        let sy = Int(((ray.y / ray.z - straight.origin.y) * straight.scale).rounded(.down))
-                        guard sx >= 0, sy >= 0, sx < straight.image.width, sy < straight.image.height,
-                              let theirs = whose(ps, (sy * straight.image.width + sx) * 4) else { continue }
-                        if mine == theirs { same += 1 } else { other += 1 }
-                        both[mine] += 1
+                /// Of a view's places, how many are the picture's whose they are in the straight flat view, and how many the other's.
+                func against(_ look: Stitch.Look) -> (same: Int, other: Int, least: Int, shape: Stitch.Shape)? {
+                    guard let view = try? Stitch.render([red, blue], layout: layout, look: look, sharp: true) else { return nil }
+                    let pt = bytes(view.image), turn = Stitch.turned(look)
+                    var same = 0, other = 0, both = [0, 0]
+                    for y in stride(from: 2, to: view.image.height, by: 5) {
+                        for x in stride(from: 2, to: view.image.width, by: 5) {
+                            guard let mine = whose(pt, (y * view.image.width + x) * 4) else { continue }
+                            // This pixel's direction in the view, and where that direction shows in the straight one.
+                            let u = (Double(x) + 0.5) / view.scale + view.origin.x, v = (Double(y) + 0.5) / view.scale + view.origin.y
+                            let seen: SIMD3<Double>
+                            switch view.shape {
+                            case .cylinder: seen = SIMD3(sin(u), v, cos(u))
+                            case .sphere: seen = SIMD3(sin(u) * cos(v), sin(v), cos(u) * cos(v))
+                            default: seen = SIMD3(u, v, 1)
+                            }
+                            let ray = turn * seen
+                            guard ray.z > 1e-6 else { continue }
+                            let sx = Int(((ray.x / ray.z - straight.origin.x) * straight.scale).rounded(.down))
+                            let sy = Int(((ray.y / ray.z - straight.origin.y) * straight.scale).rounded(.down))
+                            guard sx >= 0, sy >= 0, sx < straight.image.width, sy < straight.image.height,
+                                  let theirs = whose(ps, (sy * straight.image.width + sx) * 4) else { continue }
+                            if mine == theirs { same += 1 } else { other += 1 }
+                            both[mine] += 1
+                        }
                     }
+                    return (same, other, min(both[0], both[1]), view.shape)
                 }
+                let turned = looks.map(against)
                 // (And the small one is the big one made smaller.)
                 var smallSame = 0, smallOther = 0
                 let f = Double(straight.image.width) / Double(small.image.width)
@@ -3243,10 +3256,13 @@ enum SelfTest {
                         if mine == theirs { smallSame += 1 } else { smallOther += 1 }
                     }
                 }
-                check(same > 20000 && both[0] > 3000 && both[1] > 3000 && Double(other) < 0.004 * Double(same)
-                        && smallSame > 10000 && Double(smallOther) < 0.004 * Double(smallSame),
-                      String(format: "the seams stay where they are when the view is turned, and at preview size (%.2f%% and %.2f%% of places given to the other picture)",
-                             100 * Double(other) / Double(max(same, 1)), 100 * Double(smallOther) / Double(max(smallSame, 1))))
+                let held = zip(looks, turned).allSatisfy { look, t in
+                    t.map { $0.shape == look.shape && $0.same > 20000 && $0.least > 3000 && Double($0.other) < 0.004 * Double($0.same) } ?? false
+                }
+                check(held && smallSame > 10000 && Double(smallOther) < 0.004 * Double(smallSame),
+                      "the seams stay where they are when the view is turned, in each shape, and at preview size ("
+                        + turned.map { t in t.map { String(format: "%.2f%%", 100 * Double($0.other) / Double(max($0.same, 1))) } ?? "no view" }.joined(separator: ", ")
+                        + String(format: " and %.2f%% of places given to the other picture)", 100 * Double(smallOther) / Double(max(smallSame, 1))))
             } else {
                 check(false, "plain pictures to see the seams by")
             }
@@ -3286,8 +3302,53 @@ enum SelfTest {
             check(n > 40 && sum / Double(max(n, 1)) < 0.6 && worst < 2,
                   String(format: "a picture taken at twice the zoom is lined up with one that isn't (%.2f pixels off on average, %.2f at worst, over %d points)",
                          sum / Double(max(n, 1)), worst, n))
+            // Where the zoomed picture lies, inside the other, the stitched picture is made of it: it shows a quarter
+            // of what the other does (less its own rim), twice as finely. (Before, the line between two pictures cost
+            // nothing only when the wider one took everything, and it did: of a set of 17 the three widest made up
+            // five sixths of the stitched picture, enlarged.)
+            if let owners = layout?.seams?.owners, let zoomedAt = layout?.joined.firstIndex(of: 1) {
+                let covered = owners.cells.filter { $0 != 255 }.count, its = owners.cells.filter { $0 == UInt8(zoomedAt) }.count
+                let share = Double(its) / Double(max(covered, 1))
+                check(share > 0.15 && share < 0.27, String(format: "where a picture taken closer in lies inside a wider one, that part of the stitched picture is its own (%.1f%% of it, of the quarter it shows)", share * 100))
+            } else {
+                check(false, "seams for a zoomed picture and a wider one")
+            }
         } else {
             check(false, "a zoomed view to stitch")
+        }
+
+        // Four times the zoom (a phone's 0.5× beside its 2×): both pictures 1,920 wide, one showing a quarter as far
+        // across. How one lies on the other was judged as for one lens, where a picture a quarter the size can't be
+        // right, so the pair was matched and then left out.
+        func enlarged(_ image: CGImage?, focal: Double) -> Stitch.Picture? {
+            guard let image, let ctx = CGContext(data: nil, width: 2 * w, height: 2 * h, bitsPerComponent: 8, bytesPerRow: 0, space: sRGB, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: 2 * w, height: 2 * h))
+            return ctx.makeImage().flatMap { Stitch.Picture($0, focal: focal, space: sRGB) }
+        }
+        if let wideOne = enlarged(va, focal: 2 * StitchViews.focal),
+           let closeOne = enlarged(StitchViews.view(of: world, zoomed, origin: CGPoint(x: w * 3 / 8, y: h * 3 / 8), size: CGSize(width: w / 4, height: h / 4)), focal: 8 * StitchViews.focal) {
+            let layout = try? Stitch.layout(of: [wideOne, closeOne])
+            var worst = 0.0, sum = 0.0, n = 0
+            if let layout, layout.joined == [0, 1], let ontoA = layout.onto[1].map({ (layout.onto[0] ?? matrix_identity_double3x3).inverse * $0 }) {
+                let truth = StitchViews.truth(zoomed, onto: a)
+                for gy in 0..<10 {
+                    for gx in 0..<12 {
+                        let p = SIMD3((Double(gx) + 0.5) / 12 * Double(2 * w), (Double(gy) + 0.5) / 10 * Double(2 * h), 1)
+                        let t = truth * SIMD3(Double(w) * 3 / 8 + p.x / 8, Double(h) * 3 / 8 + p.y / 8, 1), f = ontoA * p
+                        guard t.z > 0, f.z > 0, t.x / t.z >= 0, t.y / t.z >= 0, t.x / t.z < Double(w), t.y / t.z < Double(h) else { continue }
+                        let d = hypot(f.x / f.z - 2 * t.x / t.z, f.y / f.z - 2 * t.y / t.z)
+                        worst = max(worst, d)
+                        sum += d
+                        n += 1
+                    }
+                }
+            }
+            check(n > 40 && sum / Double(max(n, 1)) < 1.5 && worst < 4,
+                  n > 0 ? String(format: "a picture taken at four times the zoom is lined up with one that isn't (%.2f pixels off on average, %.2f at worst, over %d points)", sum / Double(max(n, 1)), worst, n)
+                        : "a picture taken at four times the zoom is lined up with one that isn't (it wasn't joined)")
+        } else {
+            check(false, "views four times apart in zoom to stitch")
         }
 
         // Two pictures that agree only about what's far away (the rest of one is of somewhere else, as from a few
@@ -4288,14 +4349,9 @@ enum SelfTest {
         let scene = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: pw * 16, size: CGSize(width: pw, height: ph), format: .RGBAf, colorSpace: wide)
         let clamp: [String: Any] = ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)]
         struct Extended { var photo: DecodedImage; var edits: EditState; var fill: ExtendRenderer.Fill; var lightOff = 0.0, shareOff = 0.0, shareMean = 0.0 }
-        /// The picture at `url` extended upward by a quarter, and how far the new part is from the rows under it.
-        func extended(_ url: URL) async -> Extended? {
-            guard let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true), photo.cgImage.width == pw else { return nil }
-            var e = EditState()
-            e.crop = CGRect(x: 0, y: -0.25, width: 1, height: 1.25)
-            e.extendSeed = 3
-            guard let made = try? await ExtendRenderer.makeFill(photo, edits: e), let path = try? ExtendFillStore.save(made.fill, folded: made.headroom != nil) else { return nil }
-            e.extendFill = made.extendFill(path)
+        /// How far the new part of an extended picture is from the rows under it: its strongest color's light, and
+        /// the others' shares of it (at worst, and on average).
+        func newPart(_ photo: DecodedImage, _ e: EditState) -> (light: Double, share: Double, mean: Double)? {
             guard let full = EditRenderer.shared.renderSync(photo, edits: e, maxDimension: nil)?.image, full.width == pw, full.height > ph + 80 else { return nil }
             let fh = full.height, strip = fh - ph
             var all = [Float](repeating: 0, count: pw * fh * 4)
@@ -4305,16 +4361,32 @@ enum SelfTest {
                 for y in rows { for k in 0..<3 { sum[k] += Double(all[(y * pw + x) * 4 + k]) } }
                 return sum.map { $0 / Double(rows.count) }
             }
-            var result = Extended(photo: photo, edits: e, fill: made)
-            var n = 0.0
+            var light = 0.0, share = 0.0, mean = 0.0, n = 0.0
             for x in stride(from: 24, to: pw - 24, by: 4) {
                 let new = column(x, rows: (strip / 8)..<(strip * 5 / 8)), own = column(x, rows: (strip + 8)..<(strip + 40))
                 let k = own.firstIndex(of: own.max()!)!
-                result.lightOff = max(result.lightOff, abs(new[k] / own[k] - 1))
+                light = max(light, abs(new[k] / own[k] - 1))
                 let off = (0..<3).map { abs(new[$0] / new[k] - own[$0] / own[k]) }.max()!
-                result.shareOff = max(result.shareOff, off); result.shareMean += off; n += 1
+                share = max(share, off); mean += off; n += 1
             }
-            result.shareMean /= max(n, 1)
+            return (light, share, mean / max(n, 1))
+        }
+        /// The picture at `url` extended upward by a quarter, and how far the new part is from the rows under it.
+        func extended(_ url: URL) async -> Extended? {
+            // (Says which step failed: under Rosetta in a VM one did, and the check's name alone didn't say which.)
+            func none(_ why: String) -> Extended? { print("    \(url.lastPathComponent): \(why)"); return nil }
+            guard let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true) else { return none("wasn't read") }
+            guard photo.cgImage.width == pw else { return none("read \(photo.cgImage.width) wide") }
+            var e = EditState()
+            e.crop = CGRect(x: 0, y: -0.25, width: 1, height: 1.25)
+            e.extendSeed = 3
+            let made: ExtendRenderer.Fill
+            do { made = try await ExtendRenderer.makeFill(photo, edits: e) } catch { return none("no fill: \(error)") }
+            guard let path = try? ExtendFillStore.save(made.fill, folded: made.headroom != nil) else { return none("the fill wasn't saved") }
+            e.extendFill = made.extendFill(path)
+            guard let off = newPart(photo, e) else { return none("wasn't rendered whole") }
+            var result = Extended(photo: photo, edits: e, fill: made)
+            (result.lightOff, result.shareOff, result.shareMean) = off
             return result
         }
         // The same colors a third as bright, all under white, as an ordinary picture: what this Mac's eight bits
@@ -4323,13 +4395,42 @@ enum SelfTest {
         let dim = scene.applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 0.3, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 0.3, z: 0, w: 0), "inputBVector": CIVector(x: 0, y: 0, z: 0.3, w: 0)])
         guard (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: scene.applyingFilter("CIColorClamp", parameters: clamp), to: hdrURL, format: .RGBA8, colorSpace: p3, options: [.hdrImage: scene])) != nil,
               (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: dim, to: plainURL, format: .RGBA8, colorSpace: p3, options: [:])) != nil,
-              let hdr = await extended(hdrURL), hdr.photo.isHDR, let plain = await extended(plainURL), !plain.photo.isHDR else { return check(false, "an HDR photo extended, and an ordinary one") }
+              let hdr = await extended(hdrURL), let plain = await extended(plainURL) else { return check(false, "an HDR photo extended, and an ordinary one") }
+        guard hdr.photo.isHDR, !plain.photo.isHDR else {
+            // macOS 15's decoder, run as Intel code under Rosetta, reads this one made photo as an ordinary picture
+            // (10 bits, sRGB, headroom 1). The file is right: arm64 code on the same system reads headroom 3.18
+            // from it, and the 45 other HDR pictures a run makes read alike both ways. With no HDR photo there's
+            // nothing to extend here, which isn't the app's doing.
+            var translated: Int32 = 0, size = MemoryLayout<Int32>.size
+            if !hdr.photo.isHDR, !plain.photo.isHDR, sysctlbyname("sysctl.proc_translated", &translated, &size, nil, 0) == 0, translated == 1 {
+                print("  • under Rosetta the system reads the made HDR photo as an ordinary one; skipping Extend on it")
+                return
+            }
+            return check(false, "an HDR photo extended, and an ordinary one (read as \(hdr.photo.isHDR ? "HDR" : "ordinary") and \(plain.photo.isHDR ? "HDR" : "ordinary"))")
+        }
         let (photo, e, made) = (hdr.photo, hdr.edits, hdr.fill)
         // (Made the old way on macOS 27, a share was 0.0125 off on average and 0.073 at worst, where an ordinary picture's is 0.001.)
         check(made.headroom != nil && made.fill.bitsPerComponent == 8 && made.fill.colorSpace?.name == HighlightFold.space.name && plain.fill.headroom == nil
               && hdr.lightOff < 0.10 && hdr.shareOff < 0.03 && hdr.shareMean < 2 * plain.shareMean + 0.003,
               String(format: "Extend on an HDR photo whose rows are all alike makes more of the same row: as bright (within %.1f%%, up to 3.2 times white), and the same color, about as an ordinary picture's fill keeps it (a part's share within %.4f at worst and %.4f on average; the same colors under white, as an ordinary picture: %.4f and %.4f); the fill is kept folded, in %@ (headroom %@)",
                      hdr.lightOff * 100, hdr.shareOff, hdr.shareMean, plain.shareOff, plain.shareMean, (made.fill.colorSpace?.name as String?) ?? "a space with no name", made.headroom.map { String(format: "%.2f", $0) } ?? "none"))
+
+        // 3b. An HDR photo opened in standard range (HDR turned off in Settings, or as Stitch and Combine take a
+        //    picture) with a fill made of it as HDR: the fill is drawn folded, as it was made. This photo's
+        //    standard-range picture has its highlights rolled off, as a phone's has (the photo above has them cut
+        //    off at white, and so can't tell): unfolded, the fill went up to 3.2 times white beside a picture that
+        //    ends at white and came out plain white, a third brighter than the rows under it.
+        let rolledURL = out.appendingPathComponent("fold-rows-rolled.heic")
+        let rolled = HighlightFold(headroom: 3.2).folded(scene).applyingFilter("CIColorClamp", parameters: clamp)
+        if (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: rolled, to: rolledURL, format: .RGBA8, colorSpace: p3, options: [.hdrImage: scene])) != nil,
+           let asHDR = await extended(rolledURL), asHDR.photo.isHDR, asHDR.fill.headroom != nil,
+           let flat = try? ImageDecoder.decode(url: rolledURL, page: 0, allowHDR: false), !flat.isHDR, let off = newPart(flat, asHDR.edits) {
+            check(off.light < 0.08 && off.share < 0.05,
+                  String(format: "an HDR photo's fill under the photo opened in standard range is as bright as the photo there (within %.1f%% of the rows under it, where it was cut off to white; a part's share within %.3f)",
+                         off.light * 100, off.share))
+        } else {
+            check(false, "an HDR photo with rolled-off highlights, extended and opened in standard range")
+        }
 
         // 4. What the crop tool shows meanwhile: the generated canvas with the picture's adjustments (here the
         //    photo folded stands in for it), and the quick fill made of what the tool shows. Both come back as HDR

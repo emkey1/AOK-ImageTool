@@ -566,7 +566,8 @@ What's done, both in the working space:
 **Extend on an HDR photo** (`Imaging/HighlightFold.swift`, two kernels in `ColorMix.metal`; December 2026). A phone's
 HDR photo decodes into a space of its own: Rec. 2020's primaries, the PQ curve, the photo's HDR metadata. Extend made
 its fill there at eight bits (`RGBABitmap`, the C engine and the model all work on bytes) and kept it there as a lossy
-HEIC. In that space white is code 148 of 255 and 18% gray is 105: 43 steps, each 2.4% brighter than the last, with
+HEIC. In that space white is code 148 of 255 and 18% gray is 105: 43 steps, each about 4% brighter than the last (3.8% at
+white, 4.3% at gray), with
 primaries so far apart that one step of one of them is a tint. And the model was shown the photo as CoreGraphics
 tone-maps it into sRGB, so what it painted came back no brighter than white beside clouds three times white; the seam
 blend made up the difference, which differs from column to column along the seam (cloud here, sky there), in streaks.
@@ -578,12 +579,16 @@ the new cloud.
   shoulder reaching 1 at the picture's headroom (what it declares, else its brightest color, at most 16). The
   shoulder leaves the knee at slope 1 (`shoulder` solves for that), so there's no bend for the model to paint. The
   whole color is scaled by one number, so eight bits hold hue and saturation as finely above white as below; only
-  brightness is coarser up there (a step is 2 to 3.5% for headrooms of 3 to 8; the round trip is within 2.1% at 3,
+  brightness is coarser up there (at the top of the shoulder a step is 4.3% at a headroom of 3 and 7.3% at 8, about
+  1.2% just over the knee; rounding is off by half a step at most, and the round trip is within 2.1% at 3,
   measured). `EditRenderer.render(…, fold:)` gives the geometry stage folded; `ExtendRenderer.geometryImage` asks
   for it for every HDR picture, so Match Photo, Generate, the rough start, the second pass and the seam blend all
   work on an ordinary picture. `ExtendFill.headroom` says the fill is folded, and step 5 of `makeImage` unfolds it
   (in floating point, before it's enlarged) under the photo. A fill without it (an ordinary picture's, or one made
-  before this) is drawn as it is.
+  before this) is drawn as it is. When the photo is opened in standard range (HDR turned off in Settings, Stitch,
+  Combine) the fill stays folded: unfolded it would be cut off at white beside a photo whose highlights the system
+  has rolled under it, and the fold's shoulder is close to that roll (a made photo's new part was 0.17 lighter over
+  36% of it unfolded, 0.02 over 5% folded).
 - **Core Image tone-maps such a photo by itself** when it's drawn straight into an ordinary color space: the photo's
   own space carries its HDR metadata, and the conversion out of it goes by where it's headed. `createCGImage` into
   Display P3 gave 0.38 where the photo's light is 0.59, at eight bits and at sixteen, with `render(toBitmap:)` too,
@@ -601,7 +606,11 @@ the new cloud.
   gain-map photo folded as Extend gets it (39 to 54% off when it was folded straight from the photo's own space);
   Extend with Match Photo on an HDR photo whose rows are all alike, where what belongs above it is the same row: a
   part's share of its color 0.0010 off on average and 0.015 at worst (0.0125 and 0.073 made the old way), as bright
-  within 6%; and both previews. On the cactus photo itself (`-extendTest` with `HDR=1`, which reads the photo as
+  within 6%; the same photo with a rolled-off base opened in standard range, where the new part must be as light
+  as the photo (it fails with the fill unfolded); and both previews. Under Rosetta on macOS 15 the system's decoder
+  reads that one made photo as an ordinary one (10 bits, no headroom; the same file read by Apple silicon code has
+  3.18, and the 45 other HDR test files read alike both ways), so there the Extend checks on it are skipped with a
+  note. On the cactus photo itself (`-extendTest` with `HDR=1`, which reads the photo as
   HDR; `FILL=1` writes the fill, `PROBE=x,y,w,h;…` prints areas' light): the new cloud is smooth, at the photo's
   level (0.62 0.66 0.86 against the cloud under it at 0.60 0.65 0.88, linear Display P3).
 - **Not changed.** The model's own color: in that photo's new cloud red is about 3% stronger against green than in
@@ -995,9 +1004,11 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
    each cell of a grid (44 cells along the long side) so they're spread over the picture, placed between pixels by a parabola through the
    peak. Each is described by 256 brightness comparisons around it (BRIEF), turned to the corner's own direction, so a
    camera rolled a little still matches. Nothing in a corner makes it match across zooms, so two pictures taken with
-   different lenses (the 35 mm focal lengths in EXIF more than 15% apart) are compared with the finer one made
-   smaller, to where both show things equally large (`Stitch.layout` keeps each picture's corners at each size it's
-   asked for; sizes are rounded to 40 px and never under 480).
+   different lenses are compared with the finer one made smaller, to where both show things equally large. What's
+   compared is each picture's pixels per radian at the size it's lined up at (its 35 mm focal length in EXIF times
+   its size), and the lenses count as different when those are more than 15% apart (`Stitch.layout` keeps each
+   picture's corners at each size it's asked for; sizes are rounded to 40 px and never under 480, so lenses up to 5×
+   apart are evened fully and further apart only in part).
 2. **Pairs** (`iv_stitch_align`). Every picture against every other, in three steps.
    - *First pairs.* Corners that are each other's nearest (Hamming distance) and clearly nearer than the runner-up are
      paired; RANSAC finds the homography most pairs agree on (within 2.5 px), refit by least squares on the centered,
@@ -1015,7 +1026,8 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
    - *Chance.* The same look with the homography pushed aside (by 12 and 7 tolerances, and by -9 and 13), where no
      true pair can agree, counts what agrees by chance: about 3, up to 17 in the photos tried.
    A pair counts as showing the same thing with at least 20 agreeing pairs beyond chance (`Stitch.leastAgreeing`) and
-   a homography that keeps the overlap the right way round and about the same size (`plausible`; not judged at the
+   a homography that keeps the overlap the right way round and about the size the two lenses make it (`plausible`,
+   which is told how many times finer one picture is than the other; not judged at the
    picture's corners, which with a wide lens can be behind the other picture's camera). Through 1.10.1 the rule was 20
    of the first pairs and a tenth of all paired, which no two pictures of different places meet but neither do
    pictures that share only a strip or only what's far away (a set of 17 taken from a moving car joined 2). What the
@@ -1045,11 +1057,17 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
    tall, a sphere beyond. A flat view shows nothing more than 72° off its middle; what's cut is reported (`trimmed`).
 6. **Seams** (`iv_stitch_seams_make`, `StitchCut.c`). Where pictures overlap, each place is one picture's. A grid is
    laid over the directions the pictures cover (a sphere of the unturned view, 288 cells to the middle picture's long
-   side, at most 400,000 cells: `Stitch.Seams`). The pictures are laid down from the middle one outward; each takes
+   side, about 400,000 cells at most: `Stitch.Seams`; a direction more than 88° up or down or 175° round from the
+   middle picture's is off the grid, and there the pictures cross-fade over all they share, as they do when there's
+   no memory for the cut). The pictures are laid down from the middle one outward; each takes
    what nothing covers yet, and its overlap with what's there is split by the cheapest line (`iv_grid_cut`: Boykov and
    Kolmogorov's max-flow on the grid). Crossing between two cells costs how much the pictures differ there (their
    256 px copies, exposure evened), plus a little so that a line isn't longer than it need be; cells next to what only
-   one side covers must stay with that side; and each cell leans to the picture it's nearer the middle of. So the line
+   one side covers must stay with that side; and each cell leans to the picture it's nearer the middle of, and, when
+   the lenses are known and more than 15% apart, to the picture that shows it finer (`Seams.finer`, 2 for each
+   doubling, up to two doublings: enough that a picture taken closer in keeps the part of a wider one it lies inside,
+   which the first lean alone gave to the wider one. Of the 17 from the car, the three ultra-wide ones owned 83% of
+   the result). So the line
    runs where the pictures agree, around a person who moved or a palm that parallax put somewhere else, not through
    them. Each picture gets two maps: what's its own (`own`) and that blurred (`soft`, 7 cells). The grid belongs to
    the layout, not the view: it's looked up through the view's turn (`toSeams`), so Level, Tilt, Turn, the shape and
@@ -1062,7 +1080,9 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
    others); the *shape* (the 256 px copy less the light) crosses the seam over the soft map's width; the *detail*
    (the pixels less the 256 px copy) is the owner's alone. Sampling is Catmull-Rom for the saved picture, bilinear for previews; rows are
    rendered in parallel. Everything is 8 bits in the first picture's color space, standard range (HDR photos are
-   opened without HDR, as Combine does). The weights are doubles: at a picture's very edge the weight is 1e-4, whose
+   opened without HDR, as Combine does). Where there are no seams (off the grid, or no memory) the detail is shared by
+   each picture's distance from its own edge to the 16th power, and under the seams a billionth of that is added, so
+   that a place the grid gives to a picture that doesn't reach it is still shown. Those weights are doubles: at a picture's very edge the weight is 1e-4, whose
    16th power is zero as a float, and 1.5.0 divided by it, so each picture's outermost two or three pixels came out
    black wherever no other picture covered them (a dark line around a filled stitch, and along a cropped one's edge).
 8. **Edges.** `iv_stitch_covered_rect` finds the largest covered rectangle (the histogram method) for Crop. Fill
@@ -1100,7 +1120,7 @@ stitches files as the sheet and Save do and writes each stage (`LOOK=level,tilt,
 down, `FILLING=<an earlier run's filling.png>` to use that generated filling again, `TEXTURE=0` to leave the filled
 parts untextured); `AOK_STITCH_TRACE=1` prints each pair's counts (corners and the sizes compared at, paired, agreeing
 at first, on looking again, by chance) and the two estimates of down, and `seams.png` shows which picture owns each
-place (a gray each); `AOK_STITCH_SEAMS=0` (debug builds) renders without seams, the old cross-fade, to compare. The self-test's views
+place (a gray each); `AOK_STITCH_SEAMS=0` (debug builds) renders without seams, the pictures cross-faded over all they share (the old way but for the light, which fades as it does now), to compare. The self-test's views
 (`StitchViews`) are made by Core Image from one picture as a turning camera would see it, so the true homography is
 known and the stitched picture can be compared with a single wide view. `-debugScene stitch` opens the sheet on three
 such views, and `-debugStitch flat,fill,match,tilt=4` sets its choices.

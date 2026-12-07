@@ -171,13 +171,19 @@ nonisolated enum Stitch {
         /// How much a cell leans to the picture it's nearer the middle of: little, beside what the pictures
         /// differ by where they disagree, so it only decides where they agree.
         static let lean: Float = 0.25
+        /// How much more a cell leans to the picture that shows it more finely, for each doubling: enough that a
+        /// picture taken closer in keeps its part of a wider one (its part's area against the line round it),
+        /// little enough that the line still goes round something the two disagree about, not through it.
+        static let finer: Float = 2
         /// How far (cells) broad shapes take to give way from one picture to the next.
         static let soften: Float = 7
 
-        fileprivate init?(_ sources: [iv_stitch_source], order: [Int], scale: Double) {
+        /// `fine`: each picture's pixels to a radian, when every picture's is known.
+        fileprivate init?(_ sources: [iv_stitch_source], order: [Int], fine: [Double]?, scale: Double) {
+            let logs = fine.flatMap { $0.count == sources.count && $0.allSatisfy { $0 > 0 } ? $0.map { Float(log2($0)) } : nil }
             guard sources.count > 1, order.count == sources.count,
-                  let made = iv_stitch_seams_make(sources, Int32(sources.count), order.map { Int32($0) }, scale, Int32(Self.maxCells),
-                                                  Self.lean, Self.soften) else { return nil }
+                  let made = iv_stitch_seams_make(sources, Int32(sources.count), order.map { Int32($0) }, logs, scale, Int32(Self.maxCells),
+                                                  Self.lean, Self.finer, Self.soften) else { return nil }
             self.made = made
         }
 
@@ -263,7 +269,9 @@ nonisolated enum Stitch {
                     // From the sizes they were compared at to full size.
                     let sa = ca.shrink, sb = cb.shrink
                     let full = normalized(diagonal(1 / sa) * matrix(h) * diagonal(sb))
-                    if plausible(full, from: pictures[b].fullSize, onto: pictures[a].fullSize) {
+                    // (How much larger b's pixels should come out on a: by their lenses, when both are known.)
+                    let larger = pictures[a].focal.flatMap { fa in pictures[b].focal.map { fa / $0 } } ?? 1
+                    if plausible(full, from: pictures[b].fullSize, onto: pictures[a].fullSize, larger: larger) {
                         links.append(Link(a: a, b: b, h: full, agreeing: sure, gain: gain))
                     }
                 }
@@ -343,19 +351,22 @@ nonisolated enum Stitch {
         let order = walk(from: reference).order.compactMap { joined.firstIndex(of: $0) }
         layout.seams = withExtendedLifetime(pictures) {
             Seams(sources(pictures, layout: layout, look: Look()), order: order,
+                  fine: layout.knowsLens ? joined.compactMap { pictures[$0].focal } : nil,
                   scale: Seams.cellsAcross * focal / max(ref.fullSize.width, ref.fullSize.height, 1))
         }
         #if DEBUG
-        // (For comparing in the lab switch: the pictures cross-faded over all they share, as until 1.10.1.)
+        // (For comparing in the lab: the pictures cross-faded over all they share, as until 1.10.1 but for the light.)
         if ProcessInfo.processInfo.environment["AOK_STITCH_SEAMS"] == "0" { layout.seams = nil }
         #endif
         return layout
     }
 
     /// Whether `h`, taking a picture `from` this size onto one `onto` that size, is how one picture can lie on
-    /// another: where they overlap, it's the right way round and neither squeezed nor blown up. (Not judged by
-    /// the picture's corners: with a wide lens, one of them can be behind the other picture's camera.)
-    private static func plausible(_ h: simd_double3x3, from: CGSize, onto: CGSize) -> Bool {
+    /// another: where they overlap, it's the right way round and neither squeezed nor blown up, beyond the
+    /// `larger` its pixels should come out by their lenses (1 for the same lens: a picture taken at 2× lies a
+    /// quarter the size on one taken at 0.5×, rightly). (Not judged by the picture's corners: with a wide lens,
+    /// one of them can be behind the other picture's camera.)
+    private static func plausible(_ h: simd_double3x3, from: CGSize, onto: CGSize, larger: Double = 1) -> Bool {
         var overlapping = 0
         for iy in 0...8 {
             for ix in 0...8 {
@@ -367,7 +378,7 @@ nonisolated enum Stitch {
                 // How the picture is stretched and turned there.
                 let a = (h[0][0] - u * h[0][2]) / p.z, b = (h[1][0] - u * h[1][2]) / p.z
                 let c = (h[0][1] - v * h[0][2]) / p.z, d = (h[1][1] - v * h[1][2]) / p.z
-                let area = a * d - b * c
+                let area = (a * d - b * c) / (larger * larger)
                 guard area > 0.09, area < 11 else { return false }
                 overlapping += 1
             }

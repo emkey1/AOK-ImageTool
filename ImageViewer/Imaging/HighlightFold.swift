@@ -5,7 +5,7 @@ import Foundation
 ///
 /// A phone's HDR photo decodes into a space of its own with Rec. 2020's primaries and the PQ curve, made to
 /// hold everything up to 10,000 nits. In eight bits that space has 43 steps between middle gray and white,
-/// each 2.4% brighter than the last, and its primaries are so far apart that one step of one of them is a
+/// each about 4% brighter than the last, and its primaries are so far apart that one step of one of them is a
 /// visible tint. Extend made its fill there, and kept it there in a lossy file: a generated cloud came out in
 /// pastel blotches. The image model, for its part, knows black to white only; it was shown the photo as
 /// CoreGraphics tone-maps it, and what it painted came back no brighter than white beside clouds three times

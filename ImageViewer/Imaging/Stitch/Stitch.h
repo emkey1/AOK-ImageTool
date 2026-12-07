@@ -34,7 +34,7 @@ int iv_stitch_features(const uint8_t *gray, int width, int height, iv_feature *o
 ///
 /// Returns how many pairs agree once corners have been paired again where the homography says to look (many
 /// more than `first` when the pictures do show the same thing; about `chance` when they don't): 0 when fewer
-/// than eight agreed to begin with.
+/// than eight agree, to begin with or after looking again, or there's no memory.
 int iv_stitch_align(const iv_feature *a, int countA, const iv_feature *b, int countB, double tolerance, uint64_t seed,
                     double h[9], int *matched, int *first, int *chance, double *gain);
 
@@ -86,13 +86,16 @@ typedef struct {
 ///
 /// - order:  the pictures' indices, the first laid down first: each later one takes what nothing covers yet,
 ///           and of what it shares with the ones before, the side of the cheapest line through it.
-/// - scale:  cells to a radian (made coarser if the grid would have more than `maxCells` cells).
+/// - fine:   how finely each picture shows things, as the base-2 logarithm of its pixels to a radian, or NULL
+///           when that isn't known (then no picture is preferred for it).
+/// - scale:  cells to a radian (made coarser if the grid would have more than about `maxCells` cells).
 /// - bias:   how much a cell prefers the picture it's nearer the middle of (as levels of 255 across a seam).
+/// - prefer: how much a cell prefers the picture that shows it more finely, for each doubling (the same units).
 /// - soften: how far `soft` is blurred, in cells.
 ///
 /// Returns NULL when nothing of the pictures shows, or there's no memory. Free it with `iv_stitch_seams_free`.
-iv_stitch_seams *iv_stitch_seams_make(const iv_stitch_source *sources, int count, const int *order, double scale, int maxCells,
-                                      float bias, float soften);
+iv_stitch_seams *iv_stitch_seams_make(const iv_stitch_source *sources, int count, const int *order, const float *fine, double scale, int maxCells,
+                                      float bias, float prefer, float soften);
 void iv_stitch_seams_free(iv_stitch_seams *seams);
 
 /// What of the view a stitched picture shows.

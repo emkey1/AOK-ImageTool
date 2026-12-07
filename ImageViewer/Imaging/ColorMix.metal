@@ -438,7 +438,7 @@ extern "C" { namespace coreimage {
     //     folded = knee + (1 - knee) * log(1 + a * (part - knee)) / l,   l = log(1 + a * (headroom - knee)),
     // with `a` such that the shoulder leaves the knee at the slope the picture has under it. Because the whole
     // color is scaled by one number, eight bits hold its hue and saturation as finely above white as below it;
-    // only how bright it is gets coarser there (a step is about 3% of it, against 1%).
+    // only how bright it is gets coarser there (a step is 4% of it at the top for a headroom of 3 and 7% for 8, against 1%).
     //
     // g0…g2: rows of the matrix from the working space to Display P3 in linear light.
     float4 highlightsFolded(sample_t s, float3 g0, float3 g1, float3 g2, float knee, float a, float l) {

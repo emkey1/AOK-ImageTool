@@ -137,7 +137,7 @@ struct StitchSheet: View {
     private var note: String? {
         var parts: [String] = []
         if let layout {
-            let out = entries.indices.filter { layout.onto[$0] == nil }.map { "“\(entries[$0].url.lastPathComponent)”" }
+            let out = entries.indices.filter { $0 < layout.onto.count && layout.onto[$0] == nil }.map { "“\(entries[$0].url.lastPathComponent)”" }
             if out.count == 1 {
                 parts.append("\(out[0]) shows nothing the others do, and is left out.")
             } else if !out.isEmpty {
@@ -166,7 +166,7 @@ struct StitchSheet: View {
             ScrollView(.horizontal, showsIndicators: false) {
                 HStack(spacing: 8) {
                     ForEach(Array(entries.enumerated()), id: \.element.id) { index, entry in
-                        let left = layout.map { $0.onto[index] == nil } ?? false
+                        let left = layout.map { index < $0.onto.count && $0.onto[index] == nil } ?? false
                         ZStack(alignment: .topTrailing) {
                             Group {
                                 if let thumbnail = entry.thumbnail {
@@ -237,6 +237,9 @@ struct StitchSheet: View {
         let new = urls.filter { url in !entries.contains { $0.url == url } }
         guard !new.isEmpty, working == nil else { return }
         error = nil
+        // (The layout is of the pictures as they were: while more are opened, one at a time, it would be asked
+        // about pictures it doesn't have. Adding two at once crashed there, through 1.10.1.)
+        forgetLayout()
         job = Task {
             await open(new)
             await lineUp()
@@ -246,6 +249,7 @@ struct StitchSheet: View {
     private func remove(_ entry: Entry) {
         entries.removeAll { $0.id == entry.id }
         error = nil
+        forgetLayout()
         job = Task { await lineUp() }
     }
 
@@ -296,13 +300,20 @@ struct StitchSheet: View {
         working = nil
     }
 
-    /// Finds how the pictures lie on each other (again, after one is added or taken out).
-    private func lineUp() async {
+    /// The pictures have changed: what was worked out for them as they were no longer holds (and a preview still
+    /// being made of them isn't shown).
+    private func forgetLayout() {
+        rendering?.cancel()
         layout = nil
         preview = nil
         previewFor = nil
         fullSize = nil
         dropFilling()
+    }
+
+    /// Finds how the pictures lie on each other (again, after one is added or taken out).
+    private func lineUp() async {
+        forgetLayout()
         guard entries.count >= 2 else {
             if error == nil { error = entries.isEmpty ? "Add the pictures to stitch." : "Add the pictures taken beside this one." }
             return

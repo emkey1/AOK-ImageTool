@@ -458,7 +458,7 @@ int iv_stitch_align(const iv_feature *a, int na, const iv_feature *b, int nb, do
         // Four pairs at a time, from the clearest pairs at first and from more of them as the rounds go by:
         // right pairs are mostly among the clearest, and where only a few of all the pairs are right (two
         // pictures that share a strip), four right ones are seldom drawn from all of them.
-        int among = 16 + (int)((double)(m - 16) * round / 2000);
+        int among = m <= 16 ? m : 16 + (int)((double)(m - 16) * round / 2000);
         if (among > m) among = m;
         int pick[4];
         for (int k = 0; k < 4; ) {
@@ -858,8 +858,8 @@ static void seam_row(void *context, size_t index) {
     }
 }
 
-iv_stitch_seams *iv_stitch_seams_make(const iv_stitch_source *sources, int count, const int *order, double scale, int maxCells,
-                                      float bias, float soften) {
+iv_stitch_seams *iv_stitch_seams_make(const iv_stitch_source *sources, int count, const int *order, const float *fine, double scale,
+                                      int maxCells, float bias, float prefer, float soften) {
     if (!sources || !order || count <= 0 || count > 250 || scale <= 0 || maxCells < 64) return NULL;
     double b[4];
     int trimmed = 0;
@@ -941,6 +941,13 @@ iv_stitch_seams *iv_stitch_seams_make(const iv_stitch_source *sources, int count
                     if (labels[j] == 255 && mine[j] > 0) own = 1;
                 }
                 float lean = bias * (mine[i] - weight[labels[i]][i]);
+                // And, more strongly, to the picture that shows the place more finely (by more than a lens's
+                // tolerance): without this a wide picture laid over closer ones took all of them, since only
+                // then is there no line to pay for, and the stitched picture was the wide one enlarged.
+                if (fine) {
+                    float finer = fine[s] - fine[labels[i]];
+                    if (fabsf(finer) > 0.2f) lean += prefer * clampf(finer, -2, 2);
+                }
                 if (lean > 0) stay[i] = lean; else go[i] = -lean;
                 if (theirs) go[i] += 1e9f; else if (own) stay[i] += 1e9f;
             }
