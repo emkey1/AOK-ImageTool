@@ -5000,6 +5000,74 @@ enum SelfTest {
             check(false, "lift a shadow round a post")
         }
 
+        // 5c. A deep shadow on the ground at the foot of a wall in its own shade (six times darker at its foot than
+        //     at its top, and as dark there as the shaded ground), with a pale animal lying in the shadow, its face
+        //     black and white, and a dark one standing. By darkness the wall is in the shadow too and the ground
+        //     beside the dark things is taken for lit; by color it isn't a shadow either. (It found none: the click
+        //     itself counted as lit.) Clicked anywhere on it, the ground's shadow is lifted with the animals in
+        //     it, and the wall is left. A dark rock in the sun isn't a shadow, as before.
+        do {
+            var px = [Double](repeating: 0, count: w * h * 3), cast = [Double](repeating: 0, count: w * h), isWall = [Bool](repeating: false, count: w * h)
+            func smooth(_ t: Double) -> Double { let t = max(0, min(1, t)); return t * t * (3 - 2 * t) }
+            for y in 0..<h {
+                for x in 0..<w {
+                    let grain = 0.9 + 0.2 * hash(x, y), patch = 0.85 + 0.3 * hash(x / 13, y / 7)
+                    let foot = 300 + 0.08 * Double(x), i = y * w + x
+                    var c: (Double, Double, Double)
+                    if x < 520 && y >= 90 && Double(y) < foot {
+                        let up = (foot - Double(y)) / (foot - 90)
+                        let k = (0.10 + 0.50 * up) * (0.94 + 0.12 * hash(x / 40, y / 30)) * grain
+                        c = (0.62 * k, 0.30 * k, 0.14 * k)
+                        isWall[i] = true
+                    } else if y < 90 || (x >= 520 && Double(y) < foot) {
+                        let k = (0.35 + 0.5 * hash(x / 9, y / 8)) * grain                       // (bushes in the sun)
+                        c = (0.30 * k, 0.42 * k, 0.16 * k)
+                    } else {
+                        let k = patch * grain
+                        c = (0.44 * k, 0.34 * k, 0.24 * k)
+                        if pow(Double(x - 230) / 95, 2) + pow(Double(y - 400) / 30, 2) < 1 { c = (0.50 * grain, 0.42 * grain, 0.33 * grain) }
+                        if (300..<345).contains(x) && (372..<410).contains(y) { c = ((x - 300) / 9) % 2 == 0 ? (0.75 * grain, 0.75 * grain, 0.75 * grain) : (0.02 * grain, 0.02 * grain, 0.02 * grain) }
+                        if pow(Double(x - 440) / 45, 2) + pow(Double(y - 370) / 28, 2) < 1 { c = (0.07 * grain, 0.055 * grain, 0.045 * grain) }
+                        if pow(Double(x - 680) / 50, 2) + pow(Double(y - 500) / 35, 2) < 1 { c = (0.05 * grain, 0.02 * grain, 0.012 * grain) }
+                        cast[i] = smooth(((470 - 0.25 * Double(x - 300)) - Double(y)) / 6 + 0.5) * smooth(Double(600 - x) / 6 + 0.5)
+                    }
+                    px[i * 3] = c.0; px[i * 3 + 1] = c.1; px[i * 3 + 2] = c.2
+                }
+            }
+            if let wallPlain = picture("shadow-wall.png", px), let wallDark = picture("shadow-wall-shaded.png", shaded(px, cast, gain: (12, 11, 7.5))),
+               let wallWant = rendered(wallPlain, []), let wallBefore = rendered(wallDark, []) {
+                let wallWas = errors(wallBefore, wallWant, cast)
+                // (On the ground by the wall, in the open, on the pale animal, beside the dark one, at the shadow's far end.)
+                var said: [String] = [], fine = true
+                for (n, at) in [CGPoint(x: 0.4, y: 0.72), CGPoint(x: 0.2, y: 0.74), CGPoint(x: 0.29, y: 0.67), CGPoint(x: 0.1, y: 0.6), CGPoint(x: 0.55, y: 0.68)].enumerated() {
+                    guard let lifted = try? await ObjectRemover.liftShadow(wallDark, after: [], at: at), let got = rendered(wallDark, [lifted.removal]) else {
+                        fine = false
+                        said.append("none found at \(at.x), \(at.y)")
+                        continue
+                    }
+                    let now = errors(got, wallWant, cast)
+                    var wallOff = 0.0, wallCount = 0.0, most = 0.0
+                    for i in 0..<(w * h) where isWall[i] {
+                        let e = (0..<3).reduce(0.0) { $0 + abs(Double(got[i * 4 + $1]) - Double(wallBefore[i * 4 + $1])) } / 3
+                        wallOff += e; wallCount += 1; most = max(most, e)
+                    }
+                    fine = fine && now.inside < 12 && now.inside < wallWas.inside / 5 && now.outside < 1 && wallOff / wallCount < 0.5
+                    said.append(String(format: "%.1f in it, %.2f outside, the wall %.2f", now.inside, now.outside, wallOff / wallCount))
+                    if n == 0, let cg = EditRenderer.shared.renderSync(wallDark, edits: { var e = EditState(); e.removals = [lifted.removal]; return e }(), maxDimension: nil)?.image {
+                        writeJPEG(cg, to: out.appendingPathComponent("shadow-wall-lifted.jpg"))
+                    }
+                }
+                check(fine, "a shadow at the foot of a wall that's in its own shade, with animals lying in it, is lifted wherever it's clicked, and the wall is left (\(said.joined(separator: "; ")); it was \(text(wallWas)))")
+                var rock = "found one"
+                do { _ = try await ObjectRemover.liftShadow(wallDark, after: [], at: CGPoint(x: 0.85, y: 0.83)) } catch { rock = "none" }
+                var sunlit = "found one"
+                do { _ = try await ObjectRemover.liftShadow(wallDark, after: [], at: CGPoint(x: 0.8, y: 0.7)) } catch { sunlit = "none" }
+                check(rock == "none" && sunlit == "none", "and a dark rock in the sun beside it isn't a shadow (\(rock)), nor the sunlit ground (\(sunlit))")
+            } else {
+                check(false, "make the pictures for a shadow at the foot of a wall")
+            }
+        }
+
         // 6. Done saves "<name> (Shadows Removed)", stacked on the original, which stays as it was.
         let fm = FileManager.default
         let folder = out.appendingPathComponent("remove-shadows")

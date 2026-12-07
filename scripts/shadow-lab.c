@@ -1,7 +1,8 @@
 // Remove Shadows' engine (ImageViewer/Imaging/Fill/Shadow.c) on its own, for trying it on a picture and seeing why
 // it did what it did. Build and run from the repository:
 //
-//   cc -O2 -DIV_SHADOW_LAB -IImageViewer/Imaging/Fill scripts/shadow-lab.c ImageViewer/Imaging/Fill/Shadow.c -o shadow-lab
+//   cc -O2 -DIV_SHADOW_LAB -IImageViewer/Imaging/Fill scripts/shadow-lab.c ImageViewer/Imaging/Fill/Shadow.c \
+//      ImageViewer/Imaging/Stitch/StitchCut.c -o shadow-lab
 //   ./shadow-lab in.bmp out.bmp <x> <y> [painted.bmp | -] [cover.bmp]
 //
 // x, y: the point clicked, 0...1 from the top left. painted.bmp: white where the shadow was painted over (the point

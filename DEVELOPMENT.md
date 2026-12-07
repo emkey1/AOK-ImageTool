@@ -811,7 +811,7 @@ the small copy, so the full picture's own detail is what's redrawn. Light is lin
 iPhone's HDR photo decodes brighter than white, and its shade is lifted to that (a first version, fed bytes in the
 picture's own PQ space, banded).
 
-*Finding a shadow from a click* (on a grid of cells, 256 across) is tried two ways. By darkness: what's darker than the
+*Finding a shadow from a click* (on a grid of cells, 256 across) is tried two ways, and then a third. By darkness: what's darker than the
 picture's split in two and joined to the click is a first guess; the commonest step in log RGB between cells either
 side of the guess's edge is the shadow's depth (counting only steps a shadow could make, every channel darker and
 blue least, since shade is lit by the sky; a rock against the sky is no shadow's edge); the shadow is what's within
@@ -826,6 +826,33 @@ found either way has to show itself before anything is lifted: the step across i
 and blue least, none many times deeper than another; four in ten of the pairs across the edge agreeing on that step;
 the two sides' levels spread about as widely (the same things either side: dark rock against snow isn't); and half
 its edge (six tenths, by color) the light's own. Otherwise the click is declined, and the user paints.
+
+*A click neither way makes anything of is tried a third way*: by darkness again, taking the click at its word that
+it's in shade (`find_shadow` with `by_color` 2). It's for a shadow on the ground at the foot of a wall that's in its
+own shade, with dark animals lying in it: by darkness the wall is as dark as the ground and is in the shadow too, and
+the ground beside the dark animals (and the white of a black and white face) is what "the dark things its own edge
+shows to be lit" takes for lit, the click with it; by color the shade is most of the picture. Three things differ.
+The level is the clicked surface's and not the one spot's (what the click is joined to within the first guess, cell
+to cell while it changes little and keeps the click's hue; its upper quarter, and no more than a third of the depth
+above the click): shaded ground is twice as dark by a wall as in the open. A part counted as lit that holds the
+click, or lies beside the click's own part, is shade after all if its edge with the outside is the light's (the same
+surface outside, brighter by the shadow's whole step, for thirty cells and half as many as are anything else's;
+`edge_kind`): on made shadows a click in the sun showed four such cells at most. And a surface that only runs on out
+of the found part is left out (`leave_what_runs_on`): where the found part's edge has no step across it and the
+surface there isn't the clicked one (forty such cells, with thirty of the light's), the shadow's own edge must lie
+inside, where that surface ends. It's followed inward from those cells while it changes little, not into what's more
+the click's color than its own, and parted from the rest by the cheapest line (`iv_grid_cut`, the cut Stitch's seams
+use: a cell followed costs something to keep, a cell more the click's color as much to leave, parting two neighbors
+more the more alike they are), unless most of the clicked surface would go with it. Where what's left out meets what
+stays isn't the light's edge: it's no evidence for the shadow or against it, has no soft part, is refined by where
+the color changes (the two sides can be as dark as each other), and the lift keeps to its own side of it. All of it
+only in a deep shadow, of seven to thirty times (a shallow one's soft edge looks like a surface running on, and
+nothing lit by the sky is darker than thirty), only when one of the last two steps changed what was found, and never
+for more than two fifths of the picture; then it has to show itself as any other. What either of the first two ways
+finds is found as it always was: on 880 clicks over 44 pictures (the demos, twelve with made shadows, sixteen of the
+user's) the third way changed four, all on the photo it was made for. What it can't tell: a patch of the wall that's
+the ground's color and touches the ground goes with the ground (it comes out lit), and the edge it parts a surface
+at is good to a cell, so a narrow strip of shaded ground can stay dark along a wall's foot.
 
 *What's painted* is taken at its word, with one correction. A shadow circled, or painted with a broad brush, has
 sunlit ground inside the paint, and the engine only looks for the true edge within 16 pixels of where it's told. So
@@ -871,7 +898,7 @@ to follow and is left as it was. On shadows made with one depth all over it chan
 <image> <out.png> <x> <y> [hdr] [work=<file>]` clicks one and says how sure the engine was. `scripts/shadow-lab.c` is the
 engine on its own (its top says how to build it), on a BMP or on the small copy `work=` wrote (give that file a name
 ending in `.f32`: the lab goes by it), which is what the app really gives it: on a picture near a threshold, a BMP scaled by `sips` and the app's own copy can go different ways.
-`IV_SHADOW_TRACE=1` says what it found on the way, `IV_SHADOW_WAY=0|1` tries one way only, `IV_SHADOW_DUMP=<path>`
+`IV_SHADOW_TRACE=1` says what it found on the way, `IV_SHADOW_WAY=0|1|2` tries one way only, `IV_SHADOW_DUMP=<path>`
 writes what each way found, `IV_SHADOW_NODRIFT=1` leaves the shade's light as the edge has it, and
 `IV_SHADOW_EXPOSURE=0.45` darkens what the lab writes, to look at an HDR photo's copy. Two things learned setting the thresholds: judge it on shadows cast in the engine's own
 light (a shadow multiplied in in sRGB's linear light isn't one step per channel in P3 for saturated colors, and pairs
