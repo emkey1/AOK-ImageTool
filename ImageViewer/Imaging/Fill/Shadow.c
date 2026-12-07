@@ -144,6 +144,28 @@ static void morph(uint8_t *m, int w, int h, int r, int grow) {
     free(d);
 }
 
+/// How far the nearest cell of a set is from each cell along each of eight ways (east, west, south, north and the
+/// four between, a pair of opposite ways after another), in cells; 60000 where there's none. `run`: eight planes.
+static void runs_to(const uint8_t *set, int w, int h, uint16_t *run) {
+    static const int dx[8] = {1, -1, 0, 0, 1, -1, 1, -1}, dy[8] = {0, 0, 1, -1, 1, -1, -1, 1};
+    long n = (long)w * h;
+    for (int k = 0; k < 8; k++) {
+        uint16_t *r = run + (long)k * n;
+        int x0 = dx[k] > 0 ? w - 1 : 0, y0 = dy[k] > 0 ? h - 1 : 0, stx = dx[k] > 0 ? -1 : 1, sty = dy[k] > 0 ? -1 : 1;
+        for (int yy = 0; yy < h; yy++) {
+            int y = y0 + sty * yy;
+            for (int xx = 0; xx < w; xx++) {
+                int x = x0 + stx * xx;
+                long i = (long)y * w + x;
+                int px = x + dx[k], py = y + dy[k];
+                if (set[i]) r[i] = 0;
+                else if (px < 0 || py < 0 || px >= w || py >= h) r[i] = 60000;
+                else { uint16_t v = r[(long)py * w + px]; r[i] = v >= 60000 ? 60000 : (uint16_t)(v + 1); }
+            }
+        }
+    }
+}
+
 /// How far each pixel is from the nearest one set in `set` (as squares grow: the chessboard distance), up to `far`.
 static void distance_to(const uint8_t *set, int w, int h, int far, uint16_t *d) {
     long n = (long)w * h;
@@ -1119,6 +1141,55 @@ static int find_shadow(float *const lin[3], int w, int h, int seed_x, int seed_y
         TRACE("  by darkness: %ld of %ld cells at the click's word\n", held, n);
         if (held * 5 > n * 2) { TRACE("  by darkness: too much of the picture to take on the click's word\n"); free(final); goto done; }
     }
+    // (At its word, too: a sunlit thing in the shadow thinner than a few cells, an animal's horns or a fence's
+    // rails, makes the cells beside it sunlit (step 1): a strip of shade either side of it, and all of what's
+    // between two of them, ground as dark as the rest that was left unlifted. A cell as dark as the click's shade,
+    // close to the shadow, with such a thin sunlit thing close on one side of it and another or the shadow close
+    // on the other, is in the shadow. No brighter than the shade is: a black stripe in the sun is a little
+    // brighter, and stays. Not as near a surface left out as the shadow, or a cell nearer: its foot is as dark as
+    // the shade, and between two horns that cross it there's no telling where it ends but by how near each is.)
+    if (at_its_word) {
+        enum { REACH = 3, CLOSE = 5 };
+        float *level = fnew(n);
+        uint8_t *sunlit = bnew(n);
+        uint16_t *to_shadow = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)n), *to_apart = NULL;
+        uint16_t *to_sun = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)n * 8), *to_shade = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)n * 8);
+        for (long i = 0; i < n; i++) {
+            level[i] = (logf(raw[0][i] + 0.002f) + logf(raw[1][i] + 0.002f) + logf(raw[2][i] + 0.002f)) / 3;
+            sunlit[i] = level[i] > seed_lum + 0.5f * dl;
+        }
+        distance_to(final, gw, gh, CLOSE + 1, to_shadow);
+        if (apart) {
+            to_apart = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)n);
+            distance_to(apart, gw, gh, CLOSE + 1, to_apart);
+        }
+        // (Only beside a thin thing, under three cells across. A wider one's margin the edge's own search reaches;
+        // and a dark marking across a wide sunlit thing, a black stripe on a lit flank with pale fur either side,
+        // is as dark as the shade and as close to it, and must stay.)
+        {
+            uint8_t *thin = bnew(n);
+            memcpy(thin, sunlit, (size_t)n);
+            morph(thin, gw, gh, 1, 0);
+            morph(thin, gw, gh, 1, 1);
+            for (long i = 0; i < n; i++) thin[i] = sunlit[i] && !thin[i];
+            runs_to(thin, gw, gh, to_sun);
+            free(thin);
+        }
+        runs_to(final, gw, gh, to_shade);
+        long added = 0;
+        for (long i = 0; i < n; i++) {
+            if (final[i] || black[i] || to_shadow[i] > CLOSE || (to_apart && to_apart[i] <= to_shadow[i] + 1) || level[i] >= seed_lum + 0.25f) continue;
+            for (int k = 0; k < 8; k += 2) {
+                int sun_a = to_sun[(long)k * n + i] <= REACH, sun_b = to_sun[(long)(k + 1) * n + i] <= REACH;
+                int shade_a = to_shade[(long)k * n + i] <= REACH, shade_b = to_shade[(long)(k + 1) * n + i] <= REACH;
+                if ((sun_a && (sun_b || shade_b)) || (sun_b && shade_a)) { sunlit[i] = 2; added++; break; }
+            }
+        }
+        for (long i = 0; i < n; i++) if (sunlit[i] == 2) final[i] = 1;
+        TRACE("  by darkness: %ld cells of shade beside sunlit things\n", added);
+        (void)added;
+        free(level); free(sunlit); free(to_shadow); free(to_sun); free(to_shade); free(to_apart);
+    }
 enclosed:
     // 4. What the shadow encloses is in it, unless too bright to be a matte thing in shade (a reflection, a lamp).
     {
@@ -1802,6 +1873,57 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 masked_mean(u[ch], inside, w, h, 2 * R, ms[ch], ds, tmp);
                 masked_mean(u[ch], outside, w, h, 2 * R, ml[ch], dlit, tmp);
             }
+            // An edge of the shadow's color isn't always the light's. A sunlit thing standing or lying in the shadow
+            // (an animal's head, a post, a rail) has an outline against the shade behind it that's as deep a step,
+            // with nothing along it the same either side. Brought level like a soft edge, the ground beside it
+            // takes the thing's color in a band as wide as the soft edge, and the thing itself is lit a second
+            // time. Two things together tell such an outline from the light's edge: the sunlit side is only a
+            // patch, no wider than six of the soft edge's halves, and the step is sharp, a few pixels from shade
+            // to sun (its height over its slope where it's crossed). A shadow's edge across a patch of light is
+            // seldom that sharp; where it is, it's treated the same, and a thin line can show along it. There the
+            // edge is a plain one: the shade lifted as planned up to it, and nothing done beyond it.
+            uint8_t *outline = bnew(n);
+            {
+                uint8_t *wide = bnew(n);
+                for (long i = 0; i < n; i++) wide[i] = !refined[i];
+                morph(wide, w, h, 3 * R, 0);
+                morph(wide, w, h, 4 * R + 1, 1);
+                float *slope = fnew(n), *weight = fnew(n);
+                for (long i = 0; i < n; i++) t2[i] = LUM[0] * lin[0][i] + LUM[1] * lin[1][i] + LUM[2] * lin[2][i];
+                for (int y = 1; y < h - 1; y++) {
+                    for (int x = 1; x < w - 1; x++) {
+                        long i = (long)y * w + x;
+                        if (abs(D[i]) > 2) continue;
+                        float gx = (t2[i + 1] - t2[i - 1]) / 2, gy = (t2[i + w] - t2[i - w]) / 2;
+                        float lit = LUM[0] * expf(ml[0][i]) + LUM[1] * expf(ml[1][i]) + LUM[2] * expf(ml[2][i]);
+                        float shade = LUM[0] * expf(ms[0][i]) + LUM[1] * expf(ms[1][i]) + LUM[2] * expf(ms[2][i]);
+                        if (lit - shade < 1e-4f) continue;
+                        // (Weighted by itself: the steepest part of the step is what counts.)
+                        float g = sqrtf(gx * gx + gy * gy) / (lit - shade);
+                        slope[i] = g * g; weight[i] = g;
+                    }
+                }
+                blur(slope, tmp, w, h, R / 2 < 1 ? 1 : R / 2);
+                blur(weight, tmp, w, h, R / 2 < 1 ? 1 : R / 2);
+                float sharp = fmaxf(3.5f, (float)S / 290.0f);
+                long of = 0, outlines = 0;
+                for (long i = 0; i < n; i++) {
+                    int edge = soft[i] && ds[i] > 0.03f && dlit[i] > 0.03f;
+                    t2[i] = edge ? 1.0f : 0.0f;
+                    t4[i] = edge && !wide[i] && weight[i] > 1e-5f && slope[i] * sharp > weight[i] ? 1.0f : 0.0f;
+                }
+                // (A stretch of the edge at a time, not pixel by pixel.)
+                blur(t4, tmp, w, h, R);
+                blur(t2, tmp, w, h, R);
+                for (long i = 0; i < n; i++) {
+                    if (!(soft[i] && ds[i] > 0.03f && dlit[i] > 0.03f)) continue;
+                    outline[i] = t4[i] > 0.5f * t2[i];
+                    of++; outlines += outline[i];
+                }
+                TRACE("  soft edge: %ld pixels, %ld of them a sunlit thing's outline\n", of, outlines);
+                (void)of; (void)outlines;
+                free(wide); free(slope); free(weight);
+            }
             for (int bin = -R + 1; bin < R; bin++) {
                 if (bin == 0) continue;
                 long count = 0;
@@ -1817,7 +1939,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
             }
             float ramp = 0.35f * (float)R < 1 ? 1 : 0.35f * (float)R;
             for (long i = 0; i < n; i++) {
-                soft[i] = soft[i] && ds[i] > 0.03f && dlit[i] > 0.03f;
+                soft[i] = soft[i] && ds[i] > 0.03f && dlit[i] > 0.03f && !outline[i];
                 if (!soft[i]) continue;
                 float f = 0;
                 for (int ch = 0; ch < 3; ch++) {
@@ -1834,7 +1956,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 plan->guard[i] = 0;
             }
             for (int ch = 0; ch < 3; ch++) { free(ms[ch]); free(ml[ch]); free(P[ch]); }
-            free(ds); free(dlit); free(frac);
+            free(ds); free(dlit); free(frac); free(outline);
         }
         for (long i = 0; i < n; i++) {
             if (soft[i]) continue;

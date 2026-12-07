@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Remove Shadows: no band round a sunlit head.** Where something sunlit reached into the shadow being lifted (an animal lying at the shadow's edge with its head and horns in the sun, a post, a rail), its outline against the shade was taken for the shadow's own soft edge: the ground in a band round it was brought to the thing's level and color, a flat gray border, and the thing itself was lit a second time and washed out. Such an outline is now told from the light's edge (the sunlit side is only a patch, and the step is sharp) and the shade is lifted up to it with nothing done beyond. And the strip of shade between two horns, and beside each, was left dark; it's now lifted with the rest (where the shadow is found the third way, at the foot of a wall). A thin dark line can stay along such an outline, and shade where horns cross the wall's foot can stay dark.
+
 ## 1.12.0
 
 - **Stitch Pictures: with Fill, a frame you can resize.** Fill kept everything the pictures reach, however ragged, and filled all of the rest. The stitched picture now has a frame on it in Fill: drag its sides or corners in to keep less (and its inside to move it), and only what the pictures don't cover inside the frame is filled; what's outside is left out. The saved size shows under the picture, **Whole Picture** puts the frame back, a fill already made is kept when the frame is drawn in within it, and a frame the pictures cover completely is saved with no fill at all.

@@ -5197,6 +5197,105 @@ enum SelfTest {
             }
         }
 
+        // 5d. The same shadow with a sunlit animal reaching into it: it stands in the sun below the shadow, its neck
+        //     and head (the ground's own color, a black stripe across the head) over the shaded ground, and two thin
+        //     horns a few cells apart. The head's outline against the shade is a step of the shadow's own color,
+        //     and was taken for the shadow's soft edge (on a photo: the ground round the head brought to the fur's
+        //     level, the lit fur lifted again); and the ground between the horns and beside them counted as sunlit,
+        //     and stayed dark. Clicked, the head and its stripe stay as they were, and the ground is lifted up to
+        //     the head and between the horns. (The stripe is as dark as the shade and as near the shadow as the
+        //     ground between the horns is: taking both lifted it 33 levels. As released in 1.12.0: 7 levels off round
+        //     the head, and 105 between the horns, as dark as it was.)
+        do {
+            var px = [Double](repeating: 0, count: w * h * 3), cast = [Double](repeating: 0, count: w * h)
+            var fur = [Bool](repeating: false, count: w * h), stripe = fur, beside = fur, between = fur
+            func smooth(_ t: Double) -> Double { let t = max(0, min(1, t)); return t * t * (3 - 2 * t) }
+            // (How far a point is from a line's stretch.)
+            func off(_ x: Int, _ y: Int, _ a: (Double, Double), _ b: (Double, Double)) -> Double {
+                let dx = b.0 - a.0, dy = b.1 - a.1
+                let t = max(0, min(1, ((Double(x) - a.0) * dx + (Double(y) - a.1) * dy) / (dx * dx + dy * dy)))
+                let ox = Double(x) - a.0 - t * dx, oy = Double(y) - a.1 - t * dy
+                return (ox * ox + oy * oy).squareRoot()
+            }
+            let hx = 88.0, hy = 455.0
+            for y in 0..<h {
+                for x in 0..<w {
+                    let grain = 0.9 + 0.2 * hash(x, y), patch = 0.85 + 0.3 * hash(x / 13, y / 7)
+                    let foot = 300 + 0.08 * Double(x), i = y * w + x
+                    var c: (Double, Double, Double)
+                    if x < 520 && y >= 90 && Double(y) < foot {
+                        let up = (foot - Double(y)) / (foot - 90)
+                        let k = (0.10 + 0.50 * up) * (0.94 + 0.12 * hash(x / 40, y / 30)) * grain
+                        c = (0.62 * k, 0.30 * k, 0.14 * k)
+                    } else if y < 90 || (x >= 520 && Double(y) < foot) {
+                        let k = (0.35 + 0.5 * hash(x / 9, y / 8)) * grain
+                        c = (0.30 * k, 0.42 * k, 0.16 * k)
+                    } else {
+                        let k = patch * grain
+                        c = (0.44 * k, 0.34 * k, 0.24 * k)
+                        if pow(Double(x - 230) / 95, 2) + pow(Double(y - 400) / 30, 2) < 1 { c = (0.50 * grain, 0.42 * grain, 0.33 * grain) }
+                        if (300..<345).contains(x) && (372..<410).contains(y) { c = ((x - 300) / 9) % 2 == 0 ? (0.75 * grain, 0.75 * grain, 0.75 * grain) : (0.02 * grain, 0.02 * grain, 0.02 * grain) }
+                        if pow(Double(x - 440) / 45, 2) + pow(Double(y - 370) / 28, 2) < 1 { c = (0.07 * grain, 0.055 * grain, 0.045 * grain) }
+                        if pow(Double(x - 680) / 50, 2) + pow(Double(y - 500) / 35, 2) < 1 { c = (0.05 * grain, 0.02 * grain, 0.012 * grain) }
+                        cast[i] = smooth(((470 - 0.25 * Double(x - 300)) - Double(y)) / 6 + 0.5) * smooth(Double(600 - x) / 6 + 0.5)
+                        let onHead = pow((Double(x) - hx) / 16, 2) + pow((Double(y) - hy) / 22, 2)
+                        let body = pow((Double(x) - hx + 18) / 45, 2) + pow((Double(y) - hy - 105) / 28, 2) < 1
+                        let neck = off(x, y, (hx - 3, hy + 15), (hx - 13, hy + 80))
+                        let a = off(x, y, (hx - 6, hy - 19), (hx - 14, hy - 70)), b = off(x, y, (hx + 6, hy - 19), (hx, hy - 70))
+                        if onHead < 1 || body || neck < 10 || a < 1.6 || b < 1.6 {
+                            c = (0.50 * grain, 0.42 * grain, 0.33 * grain)
+                            if onHead >= 1 && (a < 1.6 || b < 1.6) { c = (0.55 * grain, 0.50 * grain, 0.42 * grain) }
+                            if onHead < 1 && (Int(hy) - 3..<Int(hy) + 4).contains(y) {
+                                c = (0.02 * grain, 0.02 * grain, 0.02 * grain)
+                                stripe[i] = onHead < 0.4
+                            } else {
+                                fur[i] = onHead < 0.6
+                            }
+                            cast[i] = 0
+                        } else {
+                            beside[i] = cast[i] > 0.98 && onHead > 1.5 && onHead < 4.5 && a > 5 && b > 5 && neck >= 18
+                            between[i] = Double(y) > hy - 64 && Double(y) < hy - 26 && a > 3 && b > 3 && a + b < 15
+                        }
+                    }
+                    px[i * 3] = c.0; px[i * 3 + 1] = c.1; px[i * 3 + 2] = c.2
+                }
+            }
+            if let plainPicture = picture("shadow-head.png", px), let darkPicture = picture("shadow-head-shaded.png", shaded(px, cast, gain: (12, 11, 7.5))),
+               let headWant = rendered(plainPicture, []), let headBefore = rendered(darkPicture, []) {
+                func mean(_ got: [UInt8], _ other: [UInt8], _ part: [Bool]) -> Double {
+                    var sum = 0.0, count = 0.0
+                    for i in 0..<(w * h) where part[i] {
+                        sum += (0..<3).reduce(0.0) { $0 + abs(Double(got[i * 4 + $1]) - Double(other[i * 4 + $1])) } / 3
+                        count += 1
+                    }
+                    return sum / max(count, 1)
+                }
+                let gapWas = mean(headBefore, headWant, between)
+                var said: [String] = [], fine = true
+                // (On the open ground, on the pale animal lying in the shadow, and on the ground beside the head.)
+                for (n, at) in [CGPoint(x: 0.4, y: 0.72), CGPoint(x: 0.25, y: 0.62), CGPoint(x: 0.05, y: 0.7)].enumerated() {
+                    guard let lifted = try? await ObjectRemover.liftShadow(darkPicture, after: [], at: at), let got = rendered(darkPicture, [lifted.removal]) else {
+                        fine = false
+                        said.append("none found at \(at.x), \(at.y)")
+                        continue
+                    }
+                    let now = errors(got, headWant, cast)
+                    let furOff = mean(got, headBefore, fur), stripeOff = mean(got, headBefore, stripe)
+                    let besideOff = mean(got, headWant, beside), gap = mean(got, headWant, between)
+                    fine = fine && now.inside < 12 && now.outside < 1 && furOff < 3 && stripeOff < 6 && besideOff < 6 && gap < gapWas / 3
+                    said.append(String(format: "%.1f in it, %.2f outside; its fur %.1f and its black stripe %.1f from what they were; the ground round it %.1f and between its horns %.1f from sunlit",
+                                       now.inside, now.outside, furOff, stripeOff, besideOff, gap))
+                    if n == 0, let cg = EditRenderer.shared.renderSync(darkPicture, edits: { var e = EditState(); e.removals = [lifted.removal]; return e }(), maxDimension: nil)?.image {
+                        writeJPEG(cg, to: out.appendingPathComponent("shadow-head-lifted.jpg"))
+                    }
+                }
+                check(fine, String(format: "a sunlit head reaching into a lifted shadow stays as it was, and the ground is lifted up to it and between its horns (%@; between the horns it was %.1f)",
+                                   said.joined(separator: "; "), gapWas))
+            } else {
+                check(false, "make the pictures for a sunlit head in a shadow")
+            }
+        }
+
         // 6. Done saves "<name> (Shadows Removed)", stacked on the original, which stays as it was.
         let fm = FileManager.default
         let folder = out.appendingPathComponent("remove-shadows")

@@ -854,6 +854,20 @@ user's) the third way changed four, all on the photo it was made for. What it ca
 the ground's color and touches the ground goes with the ground (it comes out lit), and the edge it parts a surface
 at is good to a cell, so a narrow strip of shaded ground can stay dark along a wall's foot.
 
+*Shade beside a thin sunlit thing* (this way only). Step 1 counts the cells beside anything sunlit as sunlit, two
+cells out. Round a wide thing the edge's own search (below) gets that margin back; beside a thing under three cells
+across, an animal's horns reaching up out of the shadow, a rail, it didn't, and between two of them the margins meet:
+a strip of ground as dark as the rest stayed dark. So a cell as dark as the click's shade (under 1.3 times its
+level), within five cells of the shadow, with a thin sunlit thing within three cells on one side and another,
+or the shadow, within three on the opposite side (along any of four axes: `runs_to`), joins the shadow. Thin is what
+an opening by one cell removes from the sunlit cells, and it has to be thin: a black stripe across a sunlit head,
+pale fur either side of it, is as dark as the shade and as near the shadow, and with any sunlit thing counting it was
+lifted 33 levels on the self-test's scene. Where a surface was left out, a cell goes to whichever of it and the
+shadow is nearer, the surface also at one cell more: where two horns cross a wall's foot there's nothing else to say
+where the wall ends between them, and a strip of shade can stay dark there. For the other two ways the rule (then only
+between two sunlit things, of any width) changed 35 of the 880 clicks, 11 of them from a lift to none or back, and
+was left out.
+
 *What's painted* is taken at its word, with one correction. A shadow circled, or painted with a broad brush, has
 sunlit ground inside the paint, and the engine only looks for the true edge within 16 pixels of where it's told. So
 if the painted edge isn't the light's own for half its length, the paint is trimmed: its middle is surely shade, what
@@ -865,7 +879,19 @@ across, outside: the same surface in shade and in sun. The pairs whose step is t
 channel, a curve of what each level of shade becomes in sun (never falling, never steeper than a plain brightening),
 one figure for how much flatter the sunlit side's texture is, and what the curves leave over near each sample (a
 wall's shade is shallower than the ground's). The soft edge is brought to the sunlit side's level distance by distance
-from the edge, so no line is left where it ran. A patch painted in the middle of a shadow has no edge to learn from,
+from the edge, so no line is left where it ran. Not every edge of the shadow's color is the light's, though: a sunlit
+thing reaching into the shadow (an animal's head, a post) has an outline against the shade behind it that's as deep
+a step. Brought level, the ground in a band round it took the thing's level and color and the thing was lit twice
+(1.12.0, on a pale antelope's head against shaded sand: a gray border 190 pixels wide at full size). Two things
+together tell such an outline: the sunlit side is only a patch (it doesn't survive shrinking by three soft-edge
+halves, about 72 pixels across at 1024), and the step is sharp (its height over its steepest slope, in linear light,
+under 3.5 pixels: 1 to 2.8 along that head, 4.5 to 7 where the shadow's real edge crossed the animal's shoulder),
+decided a stretch of edge at a time. There the edge is a plain one, lifted up to and nothing beyond. Either test
+alone was wrong: the patch alone drew a hard line across the shoulder, and telling by the two sides' colors or
+spreads overlapped with real edges. A plain edge's ramp is three pixels either side of an edge that sits a pixel or
+so to the shade's side of a sharp outline, so a thin dark line stays along it (a crisper ramp there was tried and
+made real shadow edges worse on the made-shadow pictures, 31 levels to 39 where it differed). On those pictures the
+outline rule itself is about even (36 to 34 where it differs). A patch painted in the middle of a shadow has no edge to learn from,
 and uses what an earlier lift in the picture learned (`transfer`, which the editor keeps with its steps while the
 tool is open, so a lift taken back takes what it taught with it). So does a thing standing in a shadow that's
 already been lifted round it (a person, a post), painted over: its edge is the thing against the lifted ground, one

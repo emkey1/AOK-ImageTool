@@ -20,9 +20,10 @@
 // shade's. In the environment:
 //
 //   IV_SHADOW_TRACE=1      what it found on the way
-//   IV_SHADOW_WAY=0|1      try a point only by darkness (0) or only by color (1); what's painted, only as painted
-//                          (0) or only trimmed (1)
-//   IV_SHADOW_DUMP=<path>  what each way found, a cell to a pixel: <path>-0.pgm, <path>-1.pgm
+//   IV_SHADOW_WAY=0|1|2    try a point only by darkness (0), only by color (1), or only by darkness taking the
+//                          click at its word (2); what's painted, only as painted (0) or only trimmed (1)
+//   IV_SHADOW_DUMP=<path>  what each way found, a cell to a pixel: <path>-0.pgm, <path>-1.pgm, <path>-2.pgm; and
+//                          what the third way left out as running on: <path>-runs-on.pgm
 //   IV_SHADOW_NODRIFT=1    the shade's light taken to be as the edge has it all the way across the shadow
 //   IV_SHADOW_FACE=cx,cy,rx,ry[,x,y,x,y[,x,y]]  the picture is the part round a face, and this the face in it
 //                          (an ellipse: center and radii, 0...1 of the picture; then its two eyes and its mouth,

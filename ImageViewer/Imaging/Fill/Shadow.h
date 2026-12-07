@@ -15,7 +15,7 @@ typedef struct iv_shadow_plan iv_shadow_plan;
 /// Remove Shadows, first half: the shadow at a point found, and what lifting it takes worked out, on a small copy
 /// of the picture.
 ///
-/// The shadow is found from the point, one of two ways: what's as dark as it there and joined to it, less (in a
+/// The shadow is found from the point, one of two ways (and a third, where neither finds one: see Shadow.c): what's as dark as it there and joined to it, less (in a
 /// deep shadow) the dark things its own edge shows to be sunlit (exact, where a shadow lies on paving or a wall); or, in a picture too
 /// busy for that (a field of flowers: a white one in shade is brighter than a dark one in sun), what's in shade
 /// there by the colors of the shade and of the sun, each thing in shade having its twin in the sun. Or the shadow
