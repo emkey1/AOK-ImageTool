@@ -3930,6 +3930,18 @@ enum SelfTest {
         // at this size. Sized in the picture's own pixels, as it was, dragging showed four times what was left.)
         check(gains.count == 2 && gains[0] > 1.04 && abs(gains[1] - gains[0]) < 0.25 * (gains[0] - 1) && abs(draggedGain - gains[1]) < 0.6 * (gains[1] - 1),
               String(format: "Sharpness at 50 shows as much in a picture twice as large again, seen fitted (edges ×%.3f and ×%.3f), and while the slider is dragged (×%.3f)", gains.first ?? 0, gains.last ?? 0, draggedGain))
+        // 5. A Live Photo's video frames are smaller than the still, and come at a `renderScale` of 1: Sharpness has to
+        //    reach as far across a frame as across the still, not as many pixels. A frame a quarter of the still's
+        //    size, sharpened, against the still sharpened and then made that size: both seen at twice the frame's size.
+        if let big = enlarged(cleanImage, 8), let still = decoded(big, "soft-8"), let frameImage = enlarged(cleanImage, 2) {
+            var sharp = EditState(); sharp.sharpness = 0.5
+            let plain = steps(seen(frameImage))
+            let framed = EditRenderer.shared.applyToFrame(CIImage(cgImage: frameImage), edits: sharp, still: still, renderScale: 1)
+            let asFrame = steps(seen(ImageDecoder.ciContext.createCGImage(framed, from: framed.extent, format: .RGBA8, colorSpace: sRGB))) / plain
+            let asStill = steps(seen(render(still) { $0.sharpness = 0.5 })) / plain
+            check(asStill > 1.03 && abs(asFrame - asStill) < 0.6 * (asStill - 1),
+                  String(format: "a Live Photo's smaller frame is sharpened as far across as the still (edges ×%.3f in a frame a quarter of the size, ×%.3f in the still seen at that size)", asFrame, asStill))
+        }
     }
 
     /// A lab, not a check (`AOK_SELFTEST_ONLY=hdr AOK_HDR_LAB=1`): what saving does to an HDR picture's light.
