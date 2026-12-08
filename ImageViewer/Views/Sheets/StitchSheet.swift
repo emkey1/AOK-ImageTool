@@ -141,17 +141,17 @@ struct StitchSheet: View {
 
     private var canSave: Bool {
         guard working == nil, let preview, previewFor == look else { return false }
-        // (With nothing uncovered there's nothing to fill: it's saved as it is.)
+        // (With nothing uncovered there's nothing to fill: what's kept is saved as it is.)
         return edges == .fill ? filling != nil || nothingToFill : preview.covered != nil
     }
 
     /// The part of the stitched picture that's kept, when that's not all of it: Fill's frame.
     private var keptFrame: CGRect? { edges == .fill ? frame : nil }
 
-    /// Whether the pictures cover all that Fill keeps.
+    /// Whether the pictures cover all that Fill keeps (to the pixel on its edge: `Stitch.Cover.covers`).
     private var nothingToFill: Bool {
         guard let preview else { return false }
-        return (keptFrame.flatMap { cover?.coverage(of: $0) } ?? preview.coverage) > 0.9995
+        return cover?.covers(keptFrame) ?? (keptFrame == nil && preview.coverage >= 1)
     }
 
     /// What's said under the picture when nothing's wrong: which pictures were left out, and what was trimmed.
@@ -305,7 +305,8 @@ struct StitchSheet: View {
                 }
             }
         }
-        if edges == .fill {
+        // (`wait`: Fill chosen, and nothing filled yet.)
+        if edges == .fill, !choices.contains("wait") {
             for _ in 0..<100 where previewFor != look || preview == nil { try? await Task.sleep(for: .milliseconds(100)) }
             fill()
         }
@@ -595,8 +596,8 @@ struct StitchSheet: View {
         let pictures = kept.map(\.picture)
         let fit = Stitch.size(for: pictures, layout: joined, look: look)?.fit ?? 1
         let filling = edges == .fill ? filling : nil
-        // (A frame the pictures cover all of has nothing to fill, and is saved as it is.)
-        model.saveStitched(kept.map(\.url), decoded: first.decoded, layout: joined, look: look, edges: filling == nil ? .crop : .fill, filling: filling,
+        // (With nothing to fill there's no filling: Fill then keeps the picture, or the frame, as it is.)
+        model.saveStitched(kept.map(\.url), decoded: first.decoded, layout: joined, look: look, edges: edges, filling: filling,
                            frame: keptFrame, fit: fit, space: first.picture.space)
         dismiss()
     }

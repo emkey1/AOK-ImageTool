@@ -3545,6 +3545,82 @@ enum SelfTest {
                         && Stitch.fillSide(for: CGRect(x: 0, y: 0, width: 0.1, height: 0.1), width: 1800, height: 900) == 3 * Stitch.fillSide,
                       "a frame is filled at the size a whole picture would be: the stitched picture is made bigger for it, up to three times")
 
+                // "Nothing to fill" is for a frame the pictures cover, but perhaps for the pixels on its very
+                // edge; not for one with a small bare corner (which the rule before took for covered: more than
+                // 99.95% of it is, and saving it cut it down to Crop's rectangle).
+                do {
+                    let cw = 1800, ch = 900
+                    func plate(_ isBare: (Int, Int) -> Bool) -> Stitch.Cover? {
+                        var px = [UInt8](repeating: 255, count: cw * ch * 4)
+                        for y in 0..<ch { for x in 0..<cw where isBare(x, y) { for c in 0..<4 { px[(y * cw + x) * 4 + c] = 0 } } }
+                        let image = px.withUnsafeMutableBytes { raw -> CGImage? in
+                            CGContext(data: raw.baseAddress, width: cw, height: ch, bitsPerComponent: 8, bytesPerRow: cw * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+                        }
+                        return image.flatMap { Stitch.Cover($0) }
+                    }
+                    let corner = plate { x, y in x + y < 39 }, ring = plate { x, y in x == 0 || y == 0 || x == cw - 1 || y == ch - 1 }
+                    let two = plate { x, y in x < 2 }, none = plate { _, _ in false }
+                    let past = CGRect(x: 40.0 / Double(cw), y: 0, width: 1 - 40.0 / Double(cw), height: 1)
+                    check(corner != nil && ring != nil && two != nil && none != nil
+                            && (corner?.coverage(of: nil) ?? 0) > 0.9995 && corner?.covers(nil) == false && corner?.covers(past) == true
+                            && ring?.covers(nil) == true && two?.covers(nil) == false && none?.covers(nil) == true
+                            && none?.covers(CGRect(x: 0.2, y: 0.3, width: 0.1, height: 0.1)) == true,
+                          String(format: "there's nothing to fill only in a frame the pictures cover to its edge: a small bare corner is something to fill (%.3f%% covered), a bare pixel along the edge isn't",
+                                 100 * (corner?.coverage(of: nil) ?? 0)))
+                }
+
+                // A frame with nothing to fill is kept as it is: the frame's own pixels at full size, the
+                // pictures in it as they were, and the stray pixels they don't cover at its edge given their
+                // neighbours' color (not Crop's rectangle inside it, which is smaller).
+                if let inside = full.covered, let smallCover = Stitch.Cover(small.image), let smallInside = small.covered {
+                    let fw = Double(full.image.width), fh = Double(full.image.height), k = 3.0
+                    let x0 = max(0, inside.minX - k), y0 = max(0, inside.minY - k), x1 = min(fw, inside.maxX + k), y1 = min(fh, inside.maxY + k)
+                    let loose = CGRect(x: x0 / fw, y: y0 / fh, width: (x1 - x0) / fw, height: (y1 - y0) / fh)
+                    let sw = Double(small.image.width), sh = Double(small.image.height)
+                    func grown(_ by: Double) -> CGRect {
+                        let a = max(0, smallInside.minX - by), b = max(0, smallInside.minY - by), c = min(sw, smallInside.maxX + by), d = min(sh, smallInside.maxY + by)
+                        return CGRect(x: a / sw, y: b / sh, width: (c - a) / sw, height: (d - b) / sh)
+                    }
+                    if let part = Stitch.part(of: full, frame: loose), let kept = Stitch.finished(part, edges: .fill, filling: nil),
+                       let cropped = Stitch.finished(part, edges: .crop, filling: nil) {
+                        let want = Stitch.pixels(of: loose, width: full.image.width, height: full.image.height)
+                        let px = bytes(kept), top = bytes(part.image)
+                        var bare = 0, open = 0, changed = 0, far = 0
+                        let pw = part.image.width, ph = part.image.height
+                        if kept.width == pw, kept.height == ph {
+                            for y in 0..<ph {
+                                for x in 0..<pw {
+                                    let i = (y * pw + x) * 4
+                                    if px[i + 3] != 255 { bare += 1 }
+                                    if top[i + 3] == 255 {
+                                        if px[i] != top[i] || px[i + 1] != top[i + 1] || px[i + 2] != top[i + 2] { changed += 1 }
+                                    } else {
+                                        open += 1
+                                        // (Like something the pictures show within a few pixels of it.)
+                                        var least = 765
+                                        for yy in max(0, y - 5)...min(ph - 1, y + 5) {
+                                            for xx in max(0, x - 5)...min(pw - 1, x + 5) where top[(yy * pw + xx) * 4 + 3] == 255 {
+                                                let j = (yy * pw + xx) * 4
+                                                least = min(least, abs(Int(px[i]) - Int(top[j])) + abs(Int(px[i + 1]) - Int(top[j + 1])) + abs(Int(px[i + 2]) - Int(top[j + 2])))
+                                            }
+                                        }
+                                        if least > 60 { far += 1 }
+                                    }
+                                }
+                            }
+                        }
+                        check(kept.width == want.width && kept.height == want.height && open > 0 && open < pw * ph / 20 && bare == 0 && changed == 0 && far * 50 <= open
+                                && (cropped.width < kept.width || cropped.height < kept.height)
+                                && smallCover.covers(grown(0)) && smallCover.covers(grown(1)) && !smallCover.covers(grown(3)),
+                              "a frame with nothing to fill is kept as it is (\(kept.width) × \(kept.height), where Crop would keep \(cropped.width) × \(cropped.height); \(open) stray pixels at its edge took their neighbours' color, \(far) of them unlike anything near)")
+                    } else {
+                        check(false, "a frame with nothing to fill is kept as it is")
+                    }
+                } else {
+                    check(false, "a covered part of a stitched picture to frame")
+                }
+
                 // A frame filled and saved at full size, as the sheet does: the frame's pixels, none bare, the
                 // pictures in it as they were. And a filling made for a frame holds for a frame drawn in within
                 // it: it lies where it did (enlarged without the texture step, the two are the same picture).
@@ -3693,6 +3769,43 @@ enum SelfTest {
                 }
             } else {
                 check(false, "a frame of the views to save")
+            }
+
+            // Saved with Fill and a frame the pictures cover: nothing was filled, and the frame is what's saved
+            // (it was cut down to Crop's rectangle inside it).
+            if let size = Stitch.size(for: pictures, layout: layout, look: look), let inside = preview.covered, let cover = Stitch.Cover(preview.image) {
+                let pw = Double(preview.image.width), ph = Double(preview.image.height)
+                let x0 = max(0, inside.minX - 1), y0 = max(0, inside.minY - 1), x1 = min(pw, inside.maxX + 1), y1 = min(ph, inside.maxY + 1)
+                let frame = CGRect(x: x0 / pw, y: y0 / ph, width: (x1 - x0) / pw, height: (y1 - y0) / ph)
+                let before = Set((try? fm.contentsOfDirectory(atPath: dir.path)) ?? [])
+                model.saveStitched(urls, decoded: opened[0].decoded, layout: layout, look: look, edges: .fill, filling: nil, frame: frame, fit: fit, space: pictures[0].space)
+                var made: URL?
+                for _ in 0..<200 where made == nil {
+                    try? await Task.sleep(for: .milliseconds(100))
+                    made = Set((try? fm.contentsOfDirectory(atPath: dir.path)) ?? []).subtracting(before).first { $0.contains("Stitched") && !$0.hasPrefix(".") }.map { dir.appendingPathComponent($0) }
+                }
+                try? await Task.sleep(for: .milliseconds(300))
+                let fullW = Int((size.size.width * size.fit).rounded(.up)), fullH = Int((size.size.height * size.fit).rounded(.up))
+                let want = Stitch.pixels(of: frame, width: fullW, height: fullH)
+                // (What Crop keeps of it: smaller by the pixel of the preview on each side, at full size.)
+                let less = Int((2 * Double(fullW) / pw).rounded(.down))
+                if let made, let image = CGImageSourceCreateWithURL(made as CFURL, nil).flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }) {
+                    // (Nothing left black at its edge: black there, where the picture a little way in isn't.)
+                    let px = bytes(image), iw = image.width, ih = image.height
+                    var stark = 0
+                    for y in 0..<ih {
+                        for x in 0..<iw where x < 3 || y < 3 || x >= iw - 3 || y >= ih - 3 {
+                            let i = (y * iw + x) * 4, j = (min(max(y, 10), ih - 11) * iw + min(max(x, 10), iw - 11)) * 4
+                            if px[i] < 6 && px[i + 1] < 6 && px[i + 2] < 6 && max(px[j], px[j + 1], px[j + 2]) > 48 { stark += 1 }
+                        }
+                    }
+                    check(cover.covers(frame) && cover.coverage(of: frame) < 1 && less >= 3 && abs(image.width - want.width) <= 1 && abs(image.height - want.height) <= 1 && stark < 8,
+                          "Save with Fill and a frame the pictures cover keeps the frame as it is (\(image.width) × \(image.height), wanted \(want.width) × \(want.height); Crop's part of it is \(less) narrower; \(stark) pixels left black at its edge)\(model.alert.map { " (\($0.title): \($0.message))" } ?? "")")
+                } else {
+                    check(false, "Save with Fill and a frame the pictures cover makes a picture\(model.alert.map { " (\($0.title): \($0.message))" } ?? "")")
+                }
+            } else {
+                check(false, "a covered frame of the views to save")
             }
         } catch {
             check(false, "stitching from files: \(error.localizedDescription)")

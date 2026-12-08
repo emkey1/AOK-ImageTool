@@ -112,6 +112,17 @@ nonisolated extension Stitch {
             let count = sums[y1 * w1 + x1] - sums[y0 * w1 + x1] - sums[y1 * w1 + x0] + sums[y0 * w1 + x0]
             return Double(count) / Double(r.width * r.height)
         }
+
+        /// Whether the pictures cover all of `frame` (nil: all of the picture), but perhaps for the pixels on
+        /// its very edge: so there's nothing in it to fill. (This is counted on a small copy, and where the
+        /// pictures end at the frame's edge a pixel of it can fall either way.)
+        func covers(_ frame: CGRect?) -> Bool {
+            var r = Stitch.pixels(of: frame ?? StitchFrame.whole, width: width, height: height)
+            if r.width > 2, r.height > 2 { r = (r.x + 1, r.y + 1, r.width - 2, r.height - 2) }
+            guard r.width > 0, r.height > 0 else { return false }
+            let w1 = width + 1, x0 = r.x, y0 = r.y, x1 = r.x + r.width, y1 = r.y + r.height
+            return Int(sums[y1 * w1 + x1] - sums[y0 * w1 + x1] - sums[y1 * w1 + x0] + sums[y0 * w1 + x0]) == r.width * r.height
+        }
     }
 
     /// How big to make the picture a filling for `frame` is made on (its long side), for a stitched picture
@@ -352,16 +363,33 @@ nonisolated extension Stitch {
         return ImageDecoder.ciContext.createCGImage(result, from: ext, format: .RGBA8, colorSpace: space)
     }
 
-    /// The stitched picture as it's kept: cropped to what's covered, or with the rest filled.
+    /// The stitched picture as it's kept: cropped to what's covered, or with the rest filled. Fill with no
+    /// filling is for a picture (or a frame of one) with nothing to fill: all of it is kept, as it is.
     static func finished(_ stitched: Stitched, edges: StitchEdges, filling: Filling?, texture: Bool = true) -> CGImage? {
         switch edges {
         case .crop:
             guard let covered = stitched.covered, covered.width >= 2, covered.height >= 2 else { return nil }
             return stitched.image.cropping(to: covered).flatMap(opaque)
         case .fill:
-            guard let filling else { return nil }
+            guard let filling else { return whole(stitched) }
             return filled(stitched, with: filling, texture: texture)
         }
+    }
+
+    /// All of a stitched picture the pictures cover, at its own size. What stray pixels at its edges they don't
+    /// cover (the sheet counts what's covered on a small copy: at full size a few can be left over) take the
+    /// color of the covered ones beside them. Nil when nothing is covered.
+    static func whole(_ stitched: Stitched) -> CGImage? {
+        let w = stitched.image.width, h = stitched.image.height
+        if stitched.coverage >= 1 { return opaque(stitched.image) }
+        let space = stitched.image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = ctx.data else { return nil }
+        ctx.interpolationQuality = .none
+        ctx.setBlendMode(.copy)
+        ctx.draw(stitched.image, in: CGRect(x: 0, y: 0, width: w, height: h))
+        guard iv_stitch_spread(data.assumingMemoryBound(to: UInt8.self), Int32(w), Int32(h)) >= 0 else { return nil }
+        return ctx.makeImage().flatMap(opaque)
     }
 
     /// `image` (covered everywhere) without its alpha channel.

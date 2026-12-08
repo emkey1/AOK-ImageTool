@@ -134,4 +134,10 @@ int iv_stitch_render(const iv_stitch_source *sources, int count, const iv_stitch
 /// as x, y, width, height from the top left. Returns 0 when nothing is covered.
 int iv_stitch_covered_rect(const uint8_t *rgba, int width, int height, int rect[4]);
 
+/// Gives each pixel of `rgba` (in place) that isn't covered (alpha under 255) the color of the covered pixels
+/// nearest it, and makes it covered: for a picture that's covered but for stray pixels at its edges. Returns
+/// how many pixels that was, or -1 when none is covered to take a color from (or memory ran out; `rgba` is
+/// then as it was but for the alpha of what's uncovered).
+int64_t iv_stitch_spread(uint8_t *rgba, int width, int height);
+
 #endif

@@ -1018,3 +1018,61 @@ int iv_stitch_covered_rect(const uint8_t *rgba, int w, int h, int rect[4]) {
     free(heights); free(stack);
     return best > 0;
 }
+
+int64_t iv_stitch_spread(uint8_t *rgba, int w, int h) {
+    if (!rgba || w <= 0 || h <= 0 || (int64_t)w * h > UINT32_MAX) return -1;
+    size_t n = (size_t)w * h;
+    // Alpha, while this works: 0 uncovered, 1 uncovered and in line for a color, 255 covered.
+    int64_t bare = 0;
+    for (size_t i = 0; i < n; i++) if (rgba[i * 4 + 3] != 255) { rgba[i * 4 + 3] = 0; bare++; }
+    if (bare == 0) return 0;
+    if ((size_t)bare == n) return -1;
+    uint32_t *line = malloc(sizeof(uint32_t) * (size_t)bare);
+    if (!line) return -1;
+    // First in line: what's uncovered right beside something covered.
+    size_t count = 0;
+    for (int y = 0; y < h; y++) {
+        for (int x = 0; x < w; x++) {
+            size_t i = (size_t)y * w + x;
+            if (rgba[i * 4 + 3] != 0) continue;
+            if ((x > 0 && rgba[(i - 1) * 4 + 3] == 255) || (x + 1 < w && rgba[(i + 1) * 4 + 3] == 255)
+                || (y > 0 && rgba[(i - w) * 4 + 3] == 255) || (y + 1 < h && rgba[(i + w) * 4 + 3] == 255)) {
+                rgba[i * 4 + 3] = 1;
+                line[count++] = (uint32_t)i;
+            }
+        }
+    }
+    // A ring at a time, outward from what's covered: each pixel the average of the covered ones round it
+    // (covered only once its whole ring is colored, so a ring takes nothing from itself).
+    size_t from = 0;
+    while (from < count) {
+        size_t to = count;
+        for (size_t k = from; k < to; k++) {
+            size_t i = line[k];
+            int x = (int)(i % w), y = (int)(i / w), sum[3] = { 0, 0, 0 }, among = 0;
+            for (int dy = -1; dy <= 1; dy++) {
+                for (int dx = -1; dx <= 1; dx++) {
+                    int xx = x + dx, yy = y + dy;
+                    if (xx < 0 || yy < 0 || xx >= w || yy >= h) continue;
+                    const uint8_t *q = rgba + ((size_t)yy * w + xx) * 4;
+                    if (q[3] != 255) continue;
+                    sum[0] += q[0]; sum[1] += q[1]; sum[2] += q[2];
+                    among++;
+                }
+            }
+            if (among > 0) for (int c = 0; c < 3; c++) rgba[i * 4 + c] = (uint8_t)((sum[c] + among / 2) / among);
+        }
+        for (size_t k = from; k < to; k++) rgba[(size_t)line[k] * 4 + 3] = 255;
+        for (size_t k = from; k < to; k++) {
+            size_t i = line[k];
+            int x = (int)(i % w), y = (int)(i / w);
+            if (x > 0 && rgba[(i - 1) * 4 + 3] == 0) { rgba[(i - 1) * 4 + 3] = 1; line[count++] = (uint32_t)(i - 1); }
+            if (x + 1 < w && rgba[(i + 1) * 4 + 3] == 0) { rgba[(i + 1) * 4 + 3] = 1; line[count++] = (uint32_t)(i + 1); }
+            if (y > 0 && rgba[(i - w) * 4 + 3] == 0) { rgba[(i - w) * 4 + 3] = 1; line[count++] = (uint32_t)(i - w); }
+            if (y + 1 < h && rgba[(i + w) * 4 + 3] == 0) { rgba[(i + w) * 4 + 3] = 1; line[count++] = (uint32_t)(i + w); }
+        }
+        from = to;
+    }
+    free(line);
+    return bare;
+}
