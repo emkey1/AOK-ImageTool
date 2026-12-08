@@ -376,12 +376,13 @@ nonisolated extension Stitch {
         }
     }
 
-    /// All of a stitched picture the pictures cover, at its own size. What stray pixels at its edges they don't
-    /// cover (the sheet counts what's covered on a small copy: at full size a few can be left over) take the
-    /// color of the covered ones beside them. Nil when nothing is covered.
+    /// All of a stitched picture, at its own size, for one the pictures cover. What stray pixels at its edges
+    /// they don't (the sheet counts what's covered on a small copy: at full size a line of them can be left
+    /// over, as deep as a pixel of that copy) take the color of the covered ones beside them. Nil when nothing
+    /// is covered. (Every pixel is looked at: a rendered picture's `coverage` is sampled, and can say "all"
+    /// of one with a bare column at its edge.)
     static func whole(_ stitched: Stitched) -> CGImage? {
         let w = stitched.image.width, h = stitched.image.height
-        if stitched.coverage >= 1 { return opaque(stitched.image) }
         let space = stitched.image.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
         guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let data = ctx.data else { return nil }

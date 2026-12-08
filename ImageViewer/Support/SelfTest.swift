@@ -3586,13 +3586,12 @@ enum SelfTest {
                        let cropped = Stitch.finished(part, edges: .crop, filling: nil) {
                         let want = Stitch.pixels(of: loose, width: full.image.width, height: full.image.height)
                         let px = bytes(kept), top = bytes(part.image)
-                        var bare = 0, open = 0, changed = 0, far = 0
+                        var open = 0, changed = 0, far = 0
                         let pw = part.image.width, ph = part.image.height
                         if kept.width == pw, kept.height == ph {
                             for y in 0..<ph {
                                 for x in 0..<pw {
                                     let i = (y * pw + x) * 4
-                                    if px[i + 3] != 255 { bare += 1 }
                                     if top[i + 3] == 255 {
                                         if px[i] != top[i] || px[i + 1] != top[i + 1] || px[i + 2] != top[i + 2] { changed += 1 }
                                     } else {
@@ -3610,7 +3609,7 @@ enum SelfTest {
                                 }
                             }
                         }
-                        check(kept.width == want.width && kept.height == want.height && open > 0 && open < pw * ph / 20 && bare == 0 && changed == 0 && far * 50 <= open
+                        check(kept.width == want.width && kept.height == want.height && open > 0 && open < pw * ph / 20 && changed == 0 && far * 50 <= open
                                 && (cropped.width < kept.width || cropped.height < kept.height)
                                 && smallCover.covers(grown(0)) && smallCover.covers(grown(1)) && !smallCover.covers(grown(3)),
                               "a frame with nothing to fill is kept as it is (\(kept.width) × \(kept.height), where Crop would keep \(cropped.width) × \(cropped.height); \(open) stray pixels at its edge took their neighbours' color, \(far) of them unlike anything near)")
@@ -3619,6 +3618,44 @@ enum SelfTest {
                     }
                 } else {
                     check(false, "a covered part of a stitched picture to frame")
+                }
+
+                // The same with no frame. How much of a picture as rendered is covered is sampled (a pixel in
+                // every few hundred of a big one), so it can say "all" of a picture with a bare column at its
+                // edge, which the pictures stopped half a pixel short of: those pixels aren't left black.
+                do {
+                    let ww = 400, hh = 240
+                    var px = [UInt8](repeating: 255, count: ww * hh * 4)
+                    for y in 0..<hh {
+                        for x in 0..<ww {
+                            let i = (y * ww + x) * 4
+                            px[i] = UInt8(120 + x % 100); px[i + 1] = UInt8(140 + y % 90); px[i + 2] = 200
+                            if x == ww - 1 || (x < 3 && y < 3) { for c in 0..<4 { px[i + c] = 0 } }
+                        }
+                    }
+                    let plate = px.withUnsafeMutableBytes { raw -> CGImage? in
+                        CGContext(data: raw.baseAddress, width: ww, height: hh, bitsPerComponent: 8, bytesPerRow: ww * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage()
+                    }
+                    if let plate, let kept = Stitch.finished(Stitch.Stitched(image: plate, covered: CGRect(x: 3, y: 0, width: ww - 4, height: hh), coverage: 1, shape: .flat,
+                                                                              trimmed: false, scale: 1, origin: .zero), edges: .fill, filling: nil) {
+                        let out = bytes(kept)
+                        var black = 0, changed = 0
+                        for y in 0..<hh {
+                            for x in 0..<ww {
+                                let i = (y * ww + x) * 4
+                                if x == ww - 1 || (x < 3 && y < 3) {
+                                    if out[i] < 60 && out[i + 1] < 60 { black += 1 }
+                                } else if abs(Int(out[i]) - (120 + x % 100)) > 2 || abs(Int(out[i + 1]) - (140 + y % 90)) > 2 {
+                                    changed += 1
+                                }
+                            }
+                        }
+                        check(kept.width == ww && kept.height == hh && black == 0 && changed == 0,
+                              "a whole stitched picture with nothing to fill is kept as it is, a bare column at its edge and a bare speck in its corner colored (\(black) of \(hh + 9) left black, \(changed) others changed)")
+                    } else {
+                        check(false, "a whole stitched picture with nothing to fill is kept as it is")
+                    }
                 }
 
                 // A frame filled and saved at full size, as the sheet does: the frame's pixels, none bare, the

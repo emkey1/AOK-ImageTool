@@ -1156,9 +1156,10 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
    other frame it's dropped (the sheet doesn't make another on its own: Fill is clicked again). Whether there's
    anything in a frame to fill is counted from sums over the preview (`Stitch.Cover.covers`): nothing, when the
    pictures cover all of it but perhaps the pixels on its very edge, which can fall either way at the preview's
-   size. Such a frame is saved as it is, with Fill and no filling (`Stitch.whole`): the part's own pixels, and what
-   few the pictures don't cover at full size (a pixel of the preview is several of the saved picture) given the
-   color of the covered ones beside them, ring by ring (`iv_stitch_spread`). Until 1.12.1 "nothing to fill" was
+   size. Such a frame is saved as it is, with Fill and no filling (`Stitch.whole`): the part's own pixels, and the
+   line of them the pictures don't cover at full size (as deep as a pixel and a half of the 1,800 px preview, with
+   the frame rounded to whole pixels at both sizes: fourteen of a picture 16,384 across) given the color of the covered ones beside them, ring by ring (`iv_stitch_spread`;
+   always run, since a rendered picture's `coverage` is sampled and can say "all" of one with a bare column). Until 1.12.1 "nothing to fill" was
    99.95% of the frame covered, and such a frame went through Crop's path: a small bare corner passed, and the
    saved picture was Crop's rectangle inside the frame, smaller than the size shown. Crop itself has no frame of
    the user's: its rectangle is the largest covered one.

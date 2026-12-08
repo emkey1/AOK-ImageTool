@@ -150,8 +150,8 @@ struct StitchSheet: View {
 
     /// Whether the pictures cover all that Fill keeps (to the pixel on its edge: `Stitch.Cover.covers`).
     private var nothingToFill: Bool {
-        guard let preview else { return false }
-        return cover?.covers(keptFrame) ?? (keptFrame == nil && preview.coverage >= 1)
+        guard preview != nil else { return false }
+        return cover?.covers(keptFrame) ?? false
     }
 
     /// What's said under the picture when nothing's wrong: which pictures were left out, and what was trimmed.
