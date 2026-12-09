@@ -121,6 +121,121 @@ nonisolated enum ObjectRemover {
     /// …and how much further from it the object's own colors near it must be.
     static let bandApart = 48
 
+    /// Remove Objects (macOS 27): the objects in front of the one `object` marks (a sign it walked behind), found
+    /// the way a click finds an object, from points just outside its outline, `ring` pixels out. One counts when
+    /// it touches the object, takes up some of the object's box while its own box holds little of the object, and
+    /// reaches out past it (what hides part of it does; what's behind it holds the object, only meets its edge or
+    /// shows through a gap in it), and isn't the object itself or what's round it. The result is white where they are, in
+    /// `picture`'s pixels (Core Image's y up), or nil when there are none. They're left exactly as they are.
+    @available(macOS 27, *)
+    static func objectsInFront(of object: CIImage, in picture: CGImage, ring: CGFloat) async -> CIImage? {
+        let size = CGSize(width: picture.width, height: picture.height)
+        // Looked at small: about 512 pixels on the long side.
+        let scale = min(1, 512 / max(size.width, size.height))
+        let sw = max(1, Int((size.width * scale).rounded())), sh = max(1, Int((size.height * scale).rounded()))
+        let small = CGRect(x: 0, y: 0, width: sw, height: sh)
+        func shrunk(_ mask: CIImage) -> [Bool] {
+            let fitted = mask.transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: CGFloat(sw) / mask.extent.width, y: CGFloat(sh) / mask.extent.height))
+            return ImageDecoder.ciContext.renderGray(fitted, bounds: small).map { $0 > 127 }
+        }
+        guard object.extent.width > 0, object.extent.height > 0 else { return nil }
+        let obj = shrunk(object)
+        // Distance from the object (chessboard), in two passes.
+        let far = Int32(sw + sh)
+        var dist = obj.map { $0 ? Int32(0) : far }
+        for y in 0..<sh {
+            for x in 0..<sw {
+                let i = y * sw + x
+                var d = dist[i]
+                if x > 0 { d = min(d, dist[i - 1] + 1) }
+                if y > 0 {
+                    d = min(d, dist[i - sw] + 1)
+                    if x > 0 { d = min(d, dist[i - sw - 1] + 1) }
+                    if x < sw - 1 { d = min(d, dist[i - sw + 1] + 1) }
+                }
+                dist[i] = d
+            }
+        }
+        for y in stride(from: sh - 1, through: 0, by: -1) {
+            for x in stride(from: sw - 1, through: 0, by: -1) {
+                let i = y * sw + x
+                var d = dist[i]
+                if x < sw - 1 { d = min(d, dist[i + 1] + 1) }
+                if y < sh - 1 {
+                    d = min(d, dist[i + sw] + 1)
+                    if x < sw - 1 { d = min(d, dist[i + sw + 1] + 1) }
+                    if x > 0 { d = min(d, dist[i + sw - 1] + 1) }
+                }
+                dist[i] = d
+            }
+        }
+        let reach = max(2, Int32((ring * scale).rounded()))
+        let out = max(2, Int32((Double(reach) * 0.6).rounded()))
+        var objBox = (minX: sw, minY: sh, maxX: -1, maxY: -1), objArea = 0, cx = 0.0, cy = 0.0
+        var circle: [Int] = []
+        for y in 0..<sh {
+            for x in 0..<sw {
+                let i = y * sw + x
+                if obj[i] {
+                    objBox = (min(objBox.minX, x), min(objBox.minY, y), max(objBox.maxX, x), max(objBox.maxY, y))
+                    objArea += 1
+                    cx += Double(x)
+                    cy += Double(y)
+                } else if dist[i] == out {
+                    circle.append(i)
+                }
+            }
+        }
+        guard objArea > 0, !circle.isEmpty else { return nil }
+        cx /= Double(objArea)
+        cy /= Double(objArea)
+        // Points spread round the object, in order round it.
+        circle.sort { atan2(Double($0 / sw) - cy, Double($0 % sw) - cx) < atan2(Double($1 / sw) - cy, Double($1 % sw) - cx) }
+        let tries = 16, most = 8
+        let seeds = (0..<min(tries, circle.count)).map { circle[$0 * circle.count / min(tries, circle.count)] }
+        var covered = [Bool](repeating: false, count: sw * sh)
+        var found: CIImage?
+        var asked = 0
+        for seed in seeds where !covered[seed] && asked < most {
+            if Task.isCancelled { return nil }
+            asked += 1
+            let point = CGPoint(x: (Double(seed % sw) + 0.5) / Double(sw), y: 1 - (Double(seed / sw) + 0.5) / Double(sh))
+            guard let mask = try? await VisionServices.objectMask(for: picture, included: [point], excluded: []),
+                  mask.extent.width > 0, mask.extent.height > 0 else { continue }
+            let m = shrunk(mask)
+            var area = 0, onObject = 0, touching = 0, inBox = 0
+            var box = (minX: sw, minY: sh, maxX: -1, maxY: -1)
+            for i in m.indices where m[i] {
+                covered[i] = true
+                area += 1
+                if obj[i] { onObject += 1 } else if dist[i] <= reach { touching += 1 }
+                let x = i % sw, y = i / sw
+                if !obj[i], x >= objBox.minX, x <= objBox.maxX, y >= objBox.minY, y <= objBox.maxY { inBox += 1 }
+                box = (min(box.minX, x), min(box.minY, y), max(box.maxX, x), max(box.maxY, y))
+            }
+            covered[seed] = true
+            let surrounds = box.minX <= objBox.minX + 1 && box.minY <= objBox.minY + 1 && box.maxX >= objBox.maxX - 1 && box.maxY >= objBox.maxY - 1
+            // In front, it hides some of the object, so it takes up some of the object's box, while its own box holds
+            // little of the object (what's hidden isn't in the object's mask), and it reaches out past the object.
+            // Behind (a shop front behind a walker's head), its box holds much of the object; or it only meets the
+            // object's edge (the road at its feet); or it shows through a gap in the object, inside its box (the
+            // jacket between a bag's straps). A part of the object its mask missed, such as a hand, overlaps the mask.
+            let boxArea = (objBox.maxX - objBox.minX + 1) * (objBox.maxY - objBox.minY + 1)
+            guard area > 0, onObject * 10 < area, area * 5 < 2 * sw * sh, !surrounds, touching >= 4, inBox * 100 >= 3 * boxArea else { continue }
+            var objectInBox = 0
+            for i in obj.indices where obj[i] {
+                let x = i % sw, y = i / sw
+                if x >= box.minX, x <= box.maxX, y >= box.minY, y <= box.maxY { objectInBox += 1 }
+            }
+            guard objectInBox * 10 < objArea, inBox * 10 < 6 * (area - onObject) else { continue }
+            let fitted = mask.transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: size.width / mask.extent.width, y: size.height / mask.extent.height))
+            found = found.map { fitted.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? fitted
+        }
+        return found?.cropped(to: CGRect(origin: .zero, size: size))
+    }
+
     static let matchMaxSide = 2048
     /// How much Change Objects' Generate redraws what's there: enough for a new look, little enough to keep its
     /// shape and folds.
@@ -135,7 +250,7 @@ nonisolated enum ObjectRemover {
     @concurrent
     static func remove(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage, grow: CGFloat, method: RemovalMethod,
                        seed: UInt64, prompt: String? = nil, keepShape: Bool = false, tint: ChangeRequest.Color? = nil,
-                       keepAround: Bool = false, progress: (@Sendable (Double) -> Bool)? = nil) async throws -> Removal {
+                       keepAround: Bool = false, inFront: CIImage? = nil, progress: (@Sendable (Double) -> Bool)? = nil) async throws -> Removal {
         let text = (prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if method == .generate, text.isEmpty { throw RemovalError.noDescription }
         let renderer = EditRenderer.shared
@@ -159,7 +274,7 @@ nonisolated enum ObjectRemover {
         // The area and what to fill in it (1), rows top-down.
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         renderer.context.render(source, toBitmap: &pixels, rowBytes: w * 4, bounds: region, format: .RGBA8, colorSpace: space)
-        let hole = renderer.context.renderGray(grown, bounds: region).map { $0 > 127 ? UInt8(1) : 0 }
+        var hole = renderer.context.renderGray(grown, bounds: region).map { $0 > 127 ? UInt8(1) : 0 }
         guard hole.contains(1) else { throw RemovalError.nothingMarked }
         // What's grown round an object found under a click, and looks like what's beyond it (a sign or a post
         // the object stood behind), is put back once it's filled; its outline and shadow stay filled. (All of
@@ -175,6 +290,19 @@ nonisolated enum ObjectRemover {
                 sure = shown.map { $0 == 2 ? 255 : 0 }
             }
             for i in shown.indices where shown[i] == 2 { shown[i] = 1 }
+        }
+        /// What's in front of the object (`inFront`, where it's surer of it than of the object), over `rect`.
+        func before(_ rect: CGRect) -> [Bool]? {
+            guard let inFront else { return nil }
+            let front = renderer.context.renderGray(inFront, bounds: rect), object = renderer.context.renderGray(mask, bounds: rect)
+            return zip(front, object).map { $0 > 127 && $0 > $1 }
+        }
+        // What's in front of it is neither filled nor changed: the fill continues up to its edge. (Unlike what's
+        // only put back for its color, its whole outline is known, so the fill sees its edge as an edge, not a
+        // stripe of it beside the hole. Filled as well, LaMa carried the sign on past its edge as a pale column.)
+        if let front = before(region) {
+            for i in shown.indices where front[i] { shown[i] = 0 }
+            for i in hole.indices where front[i] { hole[i] = 0 }
         }
 
         let filled: [UInt8]
@@ -226,6 +354,10 @@ nonisolated enum ObjectRemover {
             // (Softened by a pixel or two where it meets what's put back, so there's no seam.)
             let full = renderer.context.renderGray(sureImage.applyingGaussianBlur(sigma: 1.5), bounds: patchRect)
             for i in fade.indices { fade[i] = max(fade[i], full[i]) }
+        }
+        // (Nor does the fade reach into what's in front.)
+        if let front = before(patchRect) {
+            for i in fade.indices where front[i] { fade[i] = 0 }
         }
         guard let picture = patch(color, cover: fade, width: pw, height: ph, space: space) else { throw RemovalError.failed }
         let path = try RemovalStore.save(picture)

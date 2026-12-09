@@ -9,6 +9,8 @@ private struct RemovalMark: @unchecked Sendable {
     let grow: CGFloat
     /// An object found under a click: what's grown round it and looks like what's beyond is left alone.
     var keepAround = false
+    /// …and what's in front of it (a sign it walked behind) is neither filled nor changed.
+    var inFront: CIImage? = nil
     var selection: CIImage? = nil
     var shownReach: CIImage? = nil
     var reach: CIImage? = nil
@@ -733,8 +735,14 @@ struct RemoveObjectsEditor: View {
                     throw VisionError.noSelection
                 }
                 let grow = ObjectRemover.objectGrow(bounds: bounds, shown: size, pixelSize: d.pixelSize)
+                var inFront: CIImage?
+                if #available(macOS 27, *) {
+                    let ring = grow * max(size.width, size.height) / max(d.pixelSize.width, d.pixelSize.height)
+                    inFront = await ObjectRemover.objectsInFront(of: found, in: picture, ring: ring).map(sourceMask)
+                }
+                guard !Task.isCancelled else { return busy = false }
                 busy = false
-                remove(RemovalMark(mask: sourceMask(found), grow: grow, keepAround: true))
+                remove(RemovalMark(mask: sourceMask(found), grow: grow, keepAround: true, inFront: inFront))
             } catch {
                 busy = false
                 outline = nil
@@ -789,7 +797,7 @@ struct RemoveObjectsEditor: View {
                                                               prompt: change.description, keepShape: true, tint: change.tint, progress: progress)
                     case nil:
                         return try await ObjectRemover.remove(d, after: earlier, mask: mark.mask, grow: mark.grow, method: method, seed: seed,
-                                                              prompt: prompt, keepAround: mark.keepAround, progress: progress)
+                                                              prompt: prompt, keepAround: mark.keepAround, inFront: mark.inFront, progress: progress)
                     }
                 } onCancel: {
                     flag.set()

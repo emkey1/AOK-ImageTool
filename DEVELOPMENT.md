@@ -162,6 +162,30 @@ Limits: an occluder the object's color (a dark sign behind a dark coat) is still
 Vision missed that's unlike the rest of it and continues past the band (a sandwich board's thin white frame) is kept,
 as it was half-kept before. Painted and circled marks are filled whole, as before.
 
+That still filled the sign's lower right corner: there it sat between the person's two legs and coat, so nothing beyond
+the band was near enough to match, and the corner was shaded darker than the sign's clean white (the user's second
+report, the same day). The answer was the user's: the sign is an object, so find it the way a click finds one and leave
+it alone. On macOS 27, `ObjectRemover.objectsInFront` asks Vision's click segmentation about up to 8 points spread round
+the object, about 0.6 of the grow outside its outline (skipping points inside a mask already returned), and keeps a
+mask that touches the object, takes up at least 3% of the object's box, while its own box holds under 10% of the
+object, and lies under 60% inside the object's box; it mustn't overlap the object (10%), surround it, or cover 40% of
+the picture. Each rule was measured against a wrong answer: the person's hand, which Vision returned as an object of
+its own (it overlaps the mask); a shop front behind a walker's head (its box held half the walker); a cycle lane and a
+pay machine at the person's side (they only meet its edge); the jacket seen between a pink bag's straps when the bag
+was clicked (it lies inside the bag's box). Vision's subject masks can't tell them apart: they put the sign in the
+person's subject. What's found is left out of the fill altogether (LaMa then continues the road up to the sign's edge;
+filled too and put back, it carried the sign on past its edge as a pale column) and out of the fade. It costs about a
+second a click. Measured on the user's photo, read as SDR and as HDR: of the 207,623 pixels Vision is sure are the sign
+(over 200 of 255), none changed (the committed band rules changed 3,377 and 11,576); about 1,250 more along its edge,
+where Vision's mask is soft and the pixel is part coat, are filled (what's found counts where its mask, rendered as gray
+by Core Image, is over half and over the object's). Nothing is found for three removals on a street of people or for
+two others in the user's photo, so those are as before. The self-test's sign, shaded toward a corner between the figure's legs with a mark in it, is found
+and unchanged (0), while the color rules alone change that mark by 164; with what's found neither left out of the fill
+nor kept from showing it, the check fails. Limits: what's found must be an object Vision can outline from a point
+beside it; a small thing in front of the object and inside its outline's box (a cup held up) isn't taken as in front;
+below the sign, where the leg was, LaMa's guess at the road has a darker sliver (hiding the sign's rim from LaMa turned
+it into a pale smear instead). On macOS 15 the color rules alone apply.
+
 A patch is put together with straight alpha (`ObjectRemover.patch`: its color in 8 bits, and how much of it shows
 beside it), never faded out by Core Image into 8 premultiplied bits. Premultiplied, a color has one or two levels left
 where the patch has all but faded out, and an HDR photo's patch is in its PQ color space, where the step from one

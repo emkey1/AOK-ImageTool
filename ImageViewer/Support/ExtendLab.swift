@@ -525,6 +525,20 @@ enum ExtendLab {
                     .transformed(by: CGAffineTransform(scaleX: size.width / mask.extent.width, y: size.height / mask.extent.height))
                 guard let bounds = VisionServices.maskBounds(mask, imageSize: size) else { exit(1) }
                 let grow = ObjectRemover.objectGrow(bounds: bounds, shown: size, pixelSize: d.pixelSize)
+                // (INFRONT=0: without looking for what's in front; FRONT_OUT: where to write what was found.)
+                var inFront: CIImage?
+                if ProcessInfo.processInfo.environment["INFRONT"] != "0" {
+                    let t1 = Date()
+                    let ring = grow * max(size.width, size.height) / max(d.pixelSize.width, d.pixelSize.height)
+                    inFront = await ObjectRemover.objectsInFront(of: mask, in: picture, ring: ring)
+                        .map { ObjectRemover.sourceMask($0, shownWith: EditState(), size: d.pixelSize) }
+                    print(String(format: "in front: %@ in %.1f s", inFront == nil ? "nothing" : "found", Date().timeIntervalSince(t1)))
+                    if let inFront, let path = ProcessInfo.processInfo.environment["FRONT_OUT"],
+                       let cg = ImageDecoder.ciContext.createCGImage(inFront, from: CGRect(origin: .zero, size: d.pixelSize), format: .L8,
+                                                                     colorSpace: CGColorSpaceCreateDeviceGray()) {
+                        try? ImageWriter.write(cg, to: URL(fileURLWithPath: path), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                    }
+                }
                 mask = ObjectRemover.sourceMask(mask, shownWith: EditState(), size: d.pixelSize)
                 if let path = ProcessInfo.processInfo.environment["MASK_OUT"],
                    let cg = ImageDecoder.ciContext.createCGImage(mask, from: CGRect(origin: .zero, size: d.pixelSize), format: .L8,
@@ -532,12 +546,17 @@ enum ExtendLab {
                     try? ImageWriter.write(cg, to: URL(fileURLWithPath: path), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                 }
                 let keep = ProcessInfo.processInfo.environment["KEEP_AROUND"] != "0"
-                let removal = try await ObjectRemover.remove(d, after: [], mask: mask, grow: grow, method: method, seed: 7, keepAround: keep)
+                let removal = try await ObjectRemover.remove(d, after: [], mask: mask, grow: grow, method: method, seed: 7, keepAround: keep, inFront: inFront)
                 print("grow:", grow, "patch:", EditRenderer.pixelRect(removal.rect, in: CGRect(origin: .zero, size: d.pixelSize)))
                 var e = EditState()
                 e.removals = [removal]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                // (BASE_OUT: the photo as it was, rendered the same way, to compare with.)
+                if let path = ProcessInfo.processInfo.environment["BASE_OUT"],
+                   let base = EditRenderer.shared.renderSync(d, edits: EditState(), maxDimension: nil)?.image {
+                    try ImageWriter.write(base, to: URL(fileURLWithPath: path), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                }
                 print(String(format: "%d×%d in %.1f s", made.width, made.height, Date().timeIntervalSince(t0)))
             } catch {
                 print("failed:", error.localizedDescription)

@@ -31,10 +31,13 @@ enum SelfTest {
     /// a post beyond it is the strip's gray.
     private static func removeBehindSignChecks(methods: [RemovalMethod], out: URL) async {
         let w = 400, h = 300, grow: CGFloat = 20
-        // (Top-down pixels.) The figure; the sign in front of it; the strip of the figure's edge the mask misses,
-        // blurred to gray.
+        // (Top-down pixels.) The figure, and its other leg below the sign; the sign in front of it; the strip of
+        // the figure's edge the mask misses, blurred to gray.
         let figure = (x0: 180, x1: 260, y0: 40, y1: 290), sign = (x0: 60, x1: 200, y0: 80, y1: 220), missed = 10
-        func inFigure(_ x: Int, _ y: Int) -> Bool { x >= figure.x0 && x < figure.x1 && y >= figure.y0 && y < figure.y1 }
+        let leg = (x0: 130, x1: 168)
+        func inFigure(_ x: Int, _ y: Int) -> Bool {
+            (x >= figure.x0 && x < figure.x1 && y >= figure.y0 && y < figure.y1) || (x >= leg.x0 && x < leg.x1 && y >= sign.y1 && y < figure.y1)
+        }
         func inSign(_ x: Int, _ y: Int) -> Bool { x >= sign.x0 && x < sign.x1 && y >= sign.y0 && y < sign.y1 }
         var px = [UInt8](repeating: 255, count: w * h * 4)
         for y in 0..<h {
@@ -47,9 +50,13 @@ enum SelfTest {
                 // A post beside the figure, near the gray of its blurred edge.
                 if x >= 274 && x < 284 && y >= 20 { c = (60, 62, 58) }
                 if inSign(x, y) {
-                    // White, a blue stripe, a line of dark "text".
-                    c = (236, 238, 240)
+                    // White, shaded toward the bottom (so its corner between the legs matches nothing beyond what's
+                    // grown round them), a blue stripe, a line of dark "text", a mark.
+                    let shade = max(0, y - 160)
+                    c = (236 - shade, 238 - shade, 240 - shade)
                     if y >= 180 && y < 196 { c = (20, 110, 180) }
+                    // A mark in the corner between the legs, all of it nearer them than the grow.
+                    if x >= 180 && x < 192 && y >= 204 && y < 214 { c = (20, 60, 120) }
                     if y >= 110 && y < 118 && (x / 5) % 3 != 0 && x < sign.x1 - 12 { c = (30, 30, 34) }
                 }
                 px[i] = UInt8(c.0); px[i + 1] = UInt8(c.1); px[i + 2] = UInt8(c.2)
@@ -67,26 +74,34 @@ enum SelfTest {
             let all = CGRect(x: 0, y: 0, width: w, height: h)
             func ci(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) -> CGRect { CGRect(x: x0, y: h - y1, width: x1 - x0, height: y1 - y0) }
             let seen = [ci(figure.x0, figure.x1 - missed, figure.y0, sign.y0), ci(sign.x1, figure.x1 - missed, sign.y0, sign.y1),
-                        ci(figure.x0, figure.x1 - missed, sign.y1, figure.y1)]
+                        ci(figure.x0, figure.x1 - missed, sign.y1, figure.y1), ci(leg.x0, leg.x1, sign.y1, figure.y1)]
             let mask = seen.reduce(CIImage(color: .black).cropped(to: all)) { CIImage(color: .white).cropped(to: $1).composited(over: $0) }
             for method in methods {
-                func removed(keepAround: Bool) async throws -> [UInt8] {
-                    let removal = try await ObjectRemover.remove(scene, after: [], mask: mask, grow: grow, method: method, seed: 7, keepAround: keepAround)
+                func removed(keepAround: Bool, inFront: CIImage? = nil) async throws -> [UInt8] {
+                    let removal = try await ObjectRemover.remove(scene, after: [], mask: mask, grow: grow, method: method, seed: 7, keepAround: keepAround,
+                                                                 inFront: inFront)
                     var e = EditState()
                     e.removals = [removal]
                     guard let after = EditRenderer.shared.renderSync(scene, edits: e, maxDimension: nil)?.image else { throw RemovalError.failed }
-                    if keepAround { writeJPEG(after, to: out.appendingPathComponent("behind-sign-\(method.rawValue).jpg")) }
+                    if keepAround { writeJPEG(after, to: out.appendingPathComponent("behind-sign-\(method.rawValue)\(inFront == nil ? "" : "-found").jpg")) }
                     var result = [UInt8](repeating: 0, count: w * h * 4)
                     let ctx = CGContext(data: &result, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
                                         space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
                     ctx.draw(after, in: all)
                     return result
                 }
-                /// The most any of the sign's pixels changed, short of the few beside the figure (always filled).
-                func signChange(_ result: [UInt8]) -> Int {
+                /// The most any of the sign's pixels changed, short of the few beside the figure (always filled) and its
+                /// corner between the legs (nothing beyond what's grown round them is near enough to match it); `whole`:
+                /// all of it but its outermost 2 pixels; `corner`: its mark in that corner.
+                func signChange(_ result: [UInt8], whole: Bool = false, corner: Bool = false) -> Int {
                     var worst = 0
+                    func counted(_ x: Int, _ y: Int) -> Bool {
+                        if corner { return x >= 180 && x < 192 && y >= 204 && y < 214 }
+                        if whole { return x >= sign.x0 + 2 && x < sign.x1 - 2 && y >= sign.y0 + 2 && y < sign.y1 - 2 }
+                        return x < sign.x1 - 6 && y < sign.y1 - 6 && !(x >= figure.x0 - 6 && y < sign.y0 + 6) && !(x >= 170 && y >= 198)
+                    }
                     for y in sign.y0..<sign.y1 {
-                        for x in sign.x0..<sign.x1 where x < sign.x1 - 6 && !(x >= figure.x0 - 6 && (y < sign.y0 + 6 || y >= sign.y1 - 6)) {
+                        for x in sign.x0..<sign.x1 where counted(x, y) {
                             let i = (y * w + x) * 4
                             for k in 0..<3 { worst = max(worst, abs(Int(result[i + k]) - Int(px[i + k]))) }
                         }
@@ -113,6 +128,17 @@ enum SelfTest {
                 check(changed <= 3 && changedBefore > 40 && body < 0.02 && edge < 0.02,
                       String(format: "\(method.title): removing a figure from behind a sign leaves the sign as it was (changed by up to %d; all that's grown filled: %d) and takes all of the figure (%.1f%% left; %.1f%% of the edge its mask missed)",
                              changed, changedBefore, body * 100, edge * 100))
+                // With the sign found as an object in front (as a click does on macOS 27), all of it is left exactly as
+                // it was, its corner between the legs too.
+                if #available(macOS 27, *) {
+                    let front = await ObjectRemover.objectsInFront(of: mask, in: made, ring: grow)
+                    let found = try await removed(keepAround: true, inFront: front)
+                    let changedFound = signChange(found, whole: true), cornerBefore = signChange(kept, corner: true)
+                    let bodyFound = left(found, edge: false), edgeFound = left(found, edge: true)
+                    check(front != nil && changedFound <= 1 && cornerBefore > 40 && bodyFound < 0.02 && edgeFound < 0.02,
+                          String(format: "\(method.title): with the sign found in front of the figure, removing the figure leaves all of the sign as it was (%@; changed by up to %d; its corner between the legs, kept only by color: %d) and takes all of the figure (%.1f%% left; %.1f%% of its edge)",
+                                 front == nil ? "not found" : "found", changedFound, cornerBefore, bodyFound * 100, edgeFound * 100))
+                }
             }
         } catch {
             check(false, "removing a figure from behind a sign: \(error.localizedDescription)")
