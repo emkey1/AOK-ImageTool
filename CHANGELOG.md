@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.12.2
 
 - **Fix Blur keeps the photo's colors.** Camera Shake could turn a saturated flower (a bright magenta one, for one) red, with a fine grid over it; it shifted other strong colors a little too (an orchid a little bluer, a fox's fur less orange), and Out of Focus lightened or tinted whole pictures slightly. The model is meant to sharpen, not to recolor: each part of the result now keeps the original's average color, with the model's sharpening on top of it, and where the model moved that color far, the original is kept there. On photos blurred by hand from sharp ones, Out of Focus's results came closer to the sharp original in all twenty tries (by up to 5.8 dB), and Camera Shake's came closer or stayed within 0.07 dB. It adds a few seconds on a 48-megapixel photo.
 - **Fix Blur: a hint for soft phone photos.** The notes under **Out of Focus** and **Camera Shake** now suggest trying both. On a phone photo that's soft without having been shaken (a sign photographed at 5×, for one), Camera Shake gave crisper edges, and Out of Focus did next to nothing.
