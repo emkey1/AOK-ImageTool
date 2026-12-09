@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.12.3
+
+- **Remove Objects: what a clicked object stood behind is left alone.** Clicking a person who walked behind a sign smeared the sign's edge and its lower corner: a clicked object is taken with about thirty pixels round it, to catch its soft outline and shadow, and that reached into the sign. On macOS 27 the tool now looks round the clicked object the way it finds the one you click, and an object in front of it, such as that sign, is left as it was, all but the pixel or two along its edge that are partly the person; what's filled runs up to it. This takes about a second more a click. Elsewhere round a clicked object, what looks like what's beyond it, and is clearly not the object's color, is now left as it was too, apart from a few pixels along its edge: on macOS 15 that is what keeps such a sign, though a part of it wedged between the person's legs, or one of the person's own color, can still be filled. A person standing close beside the one clicked no longer loses the edge of their clothes. Painted and circled marks are filled as before.
+
 ## 1.12.2
 
 - **Fix Blur keeps the photo's colors.** Camera Shake could turn a saturated flower (a bright magenta one, for one) red, with a fine grid over it; it shifted other strong colors a little too (an orchid a little bluer, a fox's fur less orange), and Out of Focus lightened or tinted whole pictures slightly. The model is meant to sharpen, not to recolor: each part of the result now keeps the original's average color, with the model's sharpening on top of it, and where the model moved that color far, the original is kept there. On photos blurred by hand from sharp ones, Out of Focus's results came closer to the sharp original in all twenty tries (by up to 5.8 dB), and Camera Shake's came closer or stayed within 0.07 dB. It adds a few seconds on a 48-megapixel photo.
