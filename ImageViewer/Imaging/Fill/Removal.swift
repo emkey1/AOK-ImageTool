@@ -128,6 +128,7 @@ nonisolated enum ObjectRemover {
     /// shows through a gap in it), and isn't the object itself or what's round it. The result is white where they are, in
     /// `picture`'s pixels (Core Image's y up), or nil when there are none. They're left exactly as they are.
     @available(macOS 27, *)
+    @concurrent
     static func objectsInFront(of object: CIImage, in picture: CGImage, ring: CGFloat) async -> CIImage? {
         let size = CGSize(width: picture.width, height: picture.height)
         // Looked at small: about 512 pixels on the long side.
@@ -286,7 +287,9 @@ nonisolated enum ObjectRemover {
         if keepAround {
             let core = renderer.context.renderGray(mask, bounds: region).map { $0 > 127 ? UInt8(1) : 0 }
             let always = max(2, Int((grow / 8).rounded()))
-            if iv_removal_band(pixels, core, &shown, Int32(w), Int32(h), Int32(always), Int32(grow), Int32(Self.bandMatch), Int32(Self.bandApart)) > 0 {
+            if iv_removal_band(pixels, core, &shown, Int32(w), Int32(h), Int32(always), Int32(grow), Int32(Self.bandMatch), Int32(Self.bandApart)) >= 0 {
+                // (Even when nothing's put back: what's found in front is left out below, and a fade beside it let
+                // the object show through.)
                 sure = shown.map { $0 == 2 ? 255 : 0 }
             }
             for i in shown.indices where shown[i] == 2 { shown[i] = 1 }

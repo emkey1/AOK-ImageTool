@@ -740,7 +740,10 @@ struct RemoveObjectsEditor: View {
                     let ring = grow * max(size.width, size.height) / max(d.pixelSize.width, d.pixelSize.height)
                     inFront = await ObjectRemover.objectsInFront(of: found, in: picture, ring: ring).map(sourceMask)
                 }
-                guard !Task.isCancelled else { return busy = false }
+                guard !Task.isCancelled else {
+                    outline = nil
+                    return busy = false
+                }
                 busy = false
                 remove(RemovalMark(mask: sourceMask(found), grow: grow, keepAround: true, inFront: inFront))
             } catch {
