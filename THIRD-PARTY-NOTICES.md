@@ -1,7 +1,7 @@
 # Third-party notices
 
 AOK-ImageTool itself is MIT licensed (see [LICENSE](LICENSE)). It uses only Apple's frameworks and bundles no
-third-party code. Two optional features use machine-learning models that are **not** part of the app: you
+third-party code. Some optional features use machine-learning models that are **not** part of the app: you
 download them separately, from Settings ▸ Editing or when you first use the feature, and their own licenses
 apply to them.
 
@@ -62,6 +62,15 @@ apply to them.
   operators. The model was trained on FFHQ, whose images are under CC BY-NC-SA 4.0. The full license comes with the
   download (LICENSE.txt and NOTICE.txt in the archive).
 
+### DSIT (Remove Reflections)
+
+- Source: DSIT (dual-stream interactive transformers for single-image reflection removal) from the
+  [hainuo-wang/XReflection](https://github.com/hainuo-wang/XReflection) toolbox at commit 38512e1, its layer
+  definitions and the dsit-26.6959.ckpt weights its README links to, converted to Core ML (half precision,
+  768 × 768) with [scripts/convert-reflection-model.sh](scripts/convert-reflection-model.sh).
+- License: Apache License 2.0, as XReflection's README states (the repository has no LICENSE file of its own). The
+  license comes with the download (LICENSE.txt and NOTICE.txt in the archive).
+
 ## Conversion scripts
 
 The scripts in [scripts/](scripts) download and run, in a throwaway Python environment, tools that aren't part
@@ -74,6 +83,9 @@ of this repository:
 - [swz30/Restormer](https://github.com/swz30/Restormer) (its layer definitions and weights): MIT License.
 - [TencentARC/GFPGAN](https://github.com/TencentARC/GFPGAN) (its layer definitions and weights): Apache License 2.0,
   with the exceptions above.
+- [hainuo-wang/XReflection](https://github.com/hainuo-wang/XReflection) (DSIT's layer definitions and weights): Apache
+  License 2.0, by its README.
+- timm (PyTorch Image Models, which DSIT's layer definitions use): Apache License 2.0.
 - einops: MIT License.
 - PyTorch, Core ML Tools, Hugging Face libraries and their dependencies, under their own licenses.
 

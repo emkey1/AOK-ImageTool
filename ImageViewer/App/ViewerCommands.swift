@@ -334,6 +334,10 @@ struct ViewerCommands: Commands {
                 .disabled(!(viewer?.canRemoveObjects ?? false))
             Button("Remove Shadows…") { viewer?.beginRemoveShadows() }
                 .disabled(!(viewer?.canRemoveObjects ?? false))
+            if GenerativeModel.isSupported {
+                Button("Remove Reflections…") { viewer?.beginRemoveReflections() }
+                    .disabled(!(viewer?.canRemoveObjects ?? false))
+            }
             Button("Adjust Objects…") { viewer?.beginAdjustingObjects() }
                 .disabled(!canEdit)
             Divider()

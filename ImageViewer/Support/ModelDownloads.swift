@@ -9,6 +9,17 @@ nonisolated struct DownloadableModel: Identifiable, Sendable {
         let file: String
         let size: Int64
         let sha256: String
+        /// The release it's in (each `models-N` keeps what it was made with; a new model goes in a new one).
+        var release = "models-1"
+
+        var url: URL {
+            #if DEBUG
+            if let override = ProcessInfo.processInfo.environment["AOK_MODELS_URL"] {
+                return URL(string: override)!.appendingPathComponent(file)
+            }
+            #endif
+            return URL(string: "https://github.com/emkey1/AOK-ImageTool/releases/download/\(release)/")!.appendingPathComponent(file)
+        }
     }
 
     let id: String
@@ -25,13 +36,6 @@ nonisolated struct DownloadableModel: Identifiable, Sendable {
 
     var downloadSize: Int64 { archives.reduce(0) { $0 + $1.size } }
     var formattedSize: String { ByteCountFormatter.string(fromByteCount: downloadSize, countStyle: .file) }
-
-    static let release: URL = {
-        #if DEBUG
-        if let override = ProcessInfo.processInfo.environment["AOK_MODELS_URL"] { return URL(string: override)! }
-        #endif
-        return URL(string: "https://github.com/emkey1/AOK-ImageTool/releases/download/models-1/")!
-    }()
 
     static let generativeFill = DownloadableModel(
         id: "generative-fill",
@@ -108,6 +112,21 @@ nonisolated struct DownloadableModel: Identifiable, Sendable {
         ],
         install: { try RemovalModel.install(from: $0) },
         isInstalled: { RemovalModel.isInstalled }
+    )
+
+    static let reflections = DownloadableModel(
+        id: "remove-reflections",
+        purpose: "reflection removal",
+        modelName: ReflectionModel.displayName,
+        licenseName: "Apache 2.0",
+        licenseURL: URL(string: "https://github.com/hainuo-wang/XReflection/blob/main/README.md#-license-and-acknowledgement")!,
+        licenseRestrictsUse: false,
+        archives: [
+            Archive(file: "AOK-DSIT.zip", size: 608_864_254,
+                    sha256: "f432f32728ea10f37fa02a2bc5b477671c22cfda72b6bed63151c6c9d065b385", release: "models-2"),
+        ],
+        install: { try ReflectionModel.install(from: $0) },
+        isInstalled: { ReflectionModel.isInstalled }
     )
 }
 
@@ -245,7 +264,7 @@ final class ModelDownloads {
         for archive in model.archives {
             let zip = work.appendingPathComponent(archive.file)
             let before = done
-            try await FileDownload.run(DownloadableModel.release.appendingPathComponent(archive.file), to: zip) { written in
+            try await FileDownload.run(archive.url, to: zip) { written in
                 progress(min(1, Double(before + written) / total))
             }
             try Task.checkCancellation()

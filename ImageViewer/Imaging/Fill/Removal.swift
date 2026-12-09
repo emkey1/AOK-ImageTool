@@ -972,7 +972,7 @@ nonisolated enum ObjectRemover {
     /// picture, a color has only a level or two left where the patch has all but faded out; in an HDR photo's
     /// color space (PQ) the step from one to the next is from black to its very brightest, and a soft edge came
     /// back as a thin bright line around the patch.
-    private static func patch(_ pixels: [UInt8], cover: [UInt8], width w: Int, height h: Int, space: CGColorSpace) -> CGImage? {
+    static func patch(_ pixels: [UInt8], cover: [UInt8], width w: Int, height h: Int, space: CGColorSpace) -> CGImage? {
         guard w > 0, h > 0, pixels.count == w * h * 4, cover.count == w * h else { return nil }
         var bytes = pixels
         bytes.withUnsafeMutableBufferPointer { px in

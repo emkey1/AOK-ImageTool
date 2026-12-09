@@ -40,10 +40,13 @@ enum ActiveTool: Equatable {
     case changeObjects
     case cloneHeal
     case removeShadows
+    case removeReflections
 
-    /// Remove and Change Objects, Clone & Heal and Remove Shadows: the tools that paint over the picture, with
-    /// their own undo, zoom and brush.
-    var paintsObjects: Bool { self == .removeObjects || self == .changeObjects || self == .cloneHeal || self == .removeShadows }
+    /// Remove and Change Objects, Clone & Heal, Remove Shadows and Remove Reflections: the tools that paint over the
+    /// picture, with their own undo, zoom and brush.
+    var paintsObjects: Bool {
+        self == .removeObjects || self == .changeObjects || self == .cloneHeal || self == .removeShadows || self == .removeReflections
+    }
 
     /// Those and Select Object: the tools with a picture of their own to zoom and a brush, whose steps ⌘Z takes
     /// back.

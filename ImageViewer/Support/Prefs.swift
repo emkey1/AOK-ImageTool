@@ -14,6 +14,7 @@ nonisolated enum PrefKey {
     static let removalBrush = "removalBrush"
     static let selectionBrush = "selectionBrush"
     static let shadowBrush = "shadowBrush"
+    static let reflectionBrush = "reflectionBrush"
     static let selectionLook = "selectionLook"
     static let cloneHeals = "cloneHeals"
     static let checkerboard = "checkerboardForTransparency"
@@ -87,7 +88,7 @@ nonisolated enum CanvasBackground: String, CaseIterable, Identifiable {
 /// What makes a new picture: whether it saves it as a copy, stacked on the original (the default), or puts it
 /// in place of the image (Settings ▸ Editing ▸ Copies).
 nonisolated enum CopyOperation: String, CaseIterable, Identifiable, Sendable {
-    case upscale, colorize, blackAndWhite, fixBlur, extend, removeObjects, changeObjects, cloneHeal, removeShadows, adjustObjects
+    case upscale, colorize, blackAndWhite, fixBlur, extend, removeObjects, changeObjects, cloneHeal, removeShadows, removeReflections, adjustObjects
 
     var id: String { rawValue }
     var key: String { "makesCopy." + rawValue }
@@ -103,6 +104,7 @@ nonisolated enum CopyOperation: String, CaseIterable, Identifiable, Sendable {
         case .changeObjects: "Change Objects"
         case .cloneHeal: "Clone & Heal"
         case .removeShadows: "Remove Shadows"
+        case .removeReflections: "Remove Reflections"
         case .adjustObjects: "Adjust Objects"
         }
     }
@@ -198,6 +200,12 @@ nonisolated enum Prefs {
     static var shadowBrush: Double {
         let v = d.double(forKey: PrefKey.shadowBrush)
         return v > 0 ? v : 60
+    }
+
+    /// Remove Reflections' brush diameter, in points on screen (big: it paints over windows).
+    static var reflectionBrush: Double {
+        let v = d.double(forKey: PrefKey.reflectionBrush)
+        return v > 0 ? v : 120
     }
 
     /// Select Object's brush diameter, in points on screen, and how it shows the selection.

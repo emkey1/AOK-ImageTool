@@ -241,6 +241,12 @@ struct IntelligencePanel: View {
                     model.beginRemoveShadows()
                 }
                 .disabled(!model.canRemoveObjects)
+                if GenerativeModel.isSupported {
+                    ActionButton("Remove Reflections…", systemImage: "window.casement") {
+                        model.beginRemoveReflections()
+                    }
+                    .disabled(!model.canRemoveObjects)
+                }
                 ActionButton("Copy Subject", systemImage: "doc.on.clipboard") {
                     ai.copySubject()
                 }

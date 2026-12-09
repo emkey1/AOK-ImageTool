@@ -112,6 +112,7 @@ private struct EditingSettings: View {
     @AppStorage(CopyOperation.changeObjects.key) private var copyChangeObjects = true
     @AppStorage(CopyOperation.cloneHeal.key) private var copyCloneHeal = true
     @AppStorage(CopyOperation.removeShadows.key) private var copyRemoveShadows = true
+    @AppStorage(CopyOperation.removeReflections.key) private var copyRemoveReflections = true
     @AppStorage(CopyOperation.adjustObjects.key) private var copyAdjustObjects = true
 
     var body: some View {
@@ -136,11 +137,12 @@ private struct EditingSettings: View {
                 Toggle("Change Objects makes a copy", isOn: $copyChangeObjects)
                 Toggle("Clone & Heal makes a copy", isOn: $copyCloneHeal)
                 Toggle("Remove Shadows makes a copy", isOn: $copyRemoveShadows)
+                Toggle("Remove Reflections makes a copy", isOn: $copyRemoveReflections)
                 Toggle("Adjust Objects makes a copy", isOn: $copyAdjustObjects)
             } header: {
                 Text("Copies")
             } footer: {
-                Text("A copy is saved next to the original and stacked on it; the original stays as it was. Turned off, Upscale, Colorize, Black & White and Fix Blur replace the image when they're done (the original goes to the Trash as when saving), and Extend, Remove Objects, Change Objects, Clone & Heal and Adjust Objects become edits you save. Photos from your Photos library and animations always get copies.")
+                Text("A copy is saved next to the original and stacked on it; the original stays as it was. Turned off, Upscale, Colorize, Black & White and Fix Blur replace the image when they're done (the original goes to the Trash as when saving), and Extend, Remove Objects, Change Objects, Clone & Heal, Remove Shadows, Remove Reflections and Adjust Objects become edits you save. Photos from your Photos library and animations always get copies.")
                     .font(.caption).foregroundStyle(.secondary)
             }
             ModelSettings(model: .generativeFill, title: "Generative Fill",
@@ -168,6 +170,11 @@ private struct EditingSettings: View {
                           folder: RemovalModel.directory, sizeOnDisk: { RemovalModel.sizeOnDisk },
                           remove: { try RemovalModel.remove() }, installFromFolder: { try RemovalModel.install(from: $0) },
                           folderPrompt: "Choose LaMa.mlmodelc (made by scripts/convert-removal-model.sh), or the folder that holds it.")
+            ModelSettings(model: .reflections, title: "Remove Reflections",
+                          footer: "Remove Reflections takes what a window or a glass case reflected off it with \(ReflectionModel.displayName), a model made for it, on this Mac.",
+                          folder: ReflectionModel.directory, sizeOnDisk: { ReflectionModel.sizeOnDisk },
+                          remove: { try ReflectionModel.remove() }, installFromFolder: { try ReflectionModel.install(from: $0) },
+                          folderPrompt: "Choose Reflections.mlmodelc (made by scripts/convert-reflection-model.sh), or the folder that holds it.")
         }
         .formStyle(.grouped)
     }

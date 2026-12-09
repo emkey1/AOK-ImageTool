@@ -244,6 +244,37 @@ enum ExtendLab {
             }
             exit(0)
         }
+        // `-extendTest -reflections <image> <out.png> [x y w h] [hdr]`: Remove Reflections on the whole picture, or
+        // on a rectangle (normalized, top-left origin) painted with a soft edge; the result is written, with how
+        // long it took. `hdr` opens an HDR photo as the app does.
+        if let i = args.firstIndex(of: "-reflections"), i + 2 < args.count {
+            let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])
+            let rest = Array(args.dropFirst(i + 3))
+            guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: rest.contains("hdr")) else { exit(1) }
+            let size = d.pixelSize
+            var area = CGRect(origin: .zero, size: size)
+            let numbers = rest.compactMap(Double.init)
+            if numbers.count == 4 {
+                area = CGRect(x: numbers[0] * size.width, y: (1 - numbers[1] - numbers[3]) * size.height,
+                              width: numbers[2] * size.width, height: numbers[3] * size.height)
+            }
+            let mask = CIImage(color: .white).cropped(to: area)
+                .applyingGaussianBlur(sigma: numbers.count == 4 ? 0.01 * max(size.width, size.height) : 0)
+                .cropped(to: CGRect(origin: .zero, size: size))
+            let t0 = Date()
+            do {
+                let removal = try await ObjectRemover.removeReflections(d, after: [], mask: mask)
+                var e = EditState()
+                e.removals = [removal]
+                guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
+                try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                print(String(format: "%d×%d (HDR %@) in %.1f s", made.width, made.height, d.isHDR ? "yes" : "no", Date().timeIntervalSince(t0)))
+            } catch {
+                print("failed:", error.localizedDescription)
+                exit(1)
+            }
+            exit(0)
+        }
         // `-extendTest -clone <image> <out.png> <from x> <from y> <to x> <to y> <radius> [copy] [hdr]`: Clone & Heal
         // paints a square dab with a soft edge (normalized, top-left origin; half its side in fractions of the width)
         // with what's at "from".
@@ -611,10 +642,10 @@ enum ExtendLab {
             }
             exit(0)
         }
-        // `-extendTest -download <generative-fill|colorize>`: downloads and installs a model (AOK_MODELS_URL and
+        // `-extendTest -download <generative-fill|colorize|remove-reflections>`: downloads and installs a model (AOK_MODELS_URL and
         // AOK_MODELS_DIR point it at another server and folder).
         if let i = args.firstIndex(of: "-download"), i + 1 < args.count,
-           let model = [DownloadableModel.generativeFill, .colorize].first(where: { $0.id == args[i + 1] }) {
+           let model = [DownloadableModel.generativeFill, .colorize, .reflections].first(where: { $0.id == args[i + 1] }) {
             let downloads = ModelDownloads.shared
             let t0 = Date()
             downloads.start(model)

@@ -41,13 +41,22 @@ extension ViewerModel {
         activeTool = .removeShadows
     }
 
-    /// Done in Remove Objects (or Change Objects, Clone & Heal, or Remove Shadows: `operation`) with `removals`
-    /// made: saved as "<name> (Retouched)" ("(Changed)", "(Shadows Removed)"), stacked on the original (which stays
+    /// Intelligence ▸ Remove Reflections…: opens Remove Objects' tool for taking reflections off glass: paint over a
+    /// window, and what it reflected is taken away there.
+    func beginRemoveReflections() {
+        guard canRemoveObjects else { return }
+        viewMode = .viewer
+        activeTool = .removeReflections
+    }
+
+    /// Done in Remove Objects (or Change Objects, Clone & Heal, Remove Shadows or Remove Reflections: `operation`)
+    /// with `removals` made: saved as "<name> (Retouched)" ("(Changed)", "(Shadows Removed)", "(Reflections
+    /// Removed)"), stacked on the original (which stays
     /// as it was), or, with its copies turned off, kept as an edit of the image to save. The copy of a picture
     /// that's been cropped or straightened is the whole picture, with that as the copy's own edit: the crop can
     /// still be changed, and what was painted stays (see `EditState.copyParts`).
     func finishRemovingObjects(_ removals: [Removal], url: URL, decoded d: DecodedImage, operation: CopyOperation = .removeObjects) {
-        let changed = operation == .changeObjects, shadows = operation == .removeShadows
+        let changed = operation == .changeObjects, shadows = operation == .removeShadows, reflections = operation == .removeReflections
         guard !removals.isEmpty, d.url == url else { return }
         let previous = edits[url] ?? .identity
         var result = previous
@@ -55,11 +64,14 @@ extension ViewerModel {
         if Prefs.makesCopy(operation) {
             let kind = changed ? "changed" : "retouched"
             let failure = shadows ? "Couldn't save a copy of “\(url.lastPathComponent)” without its shadows"
-                                  : "Couldn't save a \(kind) copy of “\(url.lastPathComponent)”"
+                        : reflections ? "Couldn't save a copy of “\(url.lastPathComponent)” without its reflections"
+                                      : "Couldn't save a \(kind) copy of “\(url.lastPathComponent)”"
             let save: (EditState) -> Void = { [weak self] e in
-                self?.saveCopy(of: url, decoded: d, edits: e, label: changed ? "Changed" : shadows ? "Shadows Removed" : "Retouched", undoName: operation.title, defaultFormat: .heic,
-                               working: shadows ? "Saving the copy without shadows…" : "Saving the \(kind) copy…",
-                               systemImage: changed ? "paintbrush" : shadows ? "sun.max" : operation == .cloneHeal ? "bandage" : "eraser",
+                self?.saveCopy(of: url, decoded: d, edits: e, label: changed ? "Changed" : shadows ? "Shadows Removed" : reflections ? "Reflections Removed" : "Retouched", undoName: operation.title, defaultFormat: .heic,
+                               working: shadows ? "Saving the copy without shadows…" : reflections ? "Saving the copy without reflections…"
+                                                : "Saving the \(kind) copy…",
+                               systemImage: changed ? "paintbrush" : shadows ? "sun.max" : reflections ? "window.casement"
+                                          : operation == .cloneHeal ? "bandage" : "eraser",
                                failure: failure, keepingShape: true) { $0 }
             }
             guard result.needsExtendFill else { return save(result) }
@@ -81,6 +93,7 @@ extension ViewerModel {
             case .changeObjects: removals.count == 1 ? "Change Object" : "Change Objects"
             case .cloneHeal: "Clone & Heal"
             case .removeShadows: removals.count == 1 ? "Remove Shadow" : "Remove Shadows"
+            case .removeReflections: "Remove Reflections"
             default: removals.count == 1 ? "Remove Object" : "Remove Objects"
             }
             applyEdits(result, to: url, undoName: undoName, previous: previous)

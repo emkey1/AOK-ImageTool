@@ -5627,6 +5627,149 @@ enum SelfTest {
         faceShadowChecks()
     }
 
+    /// Remove Reflections. Without its model only the parts that need none are checked. With it: a known answer
+    /// (Harbor Village seen through glass that reflects a quarter of Rainy Street's light, mirrored and soft),
+    /// on the whole picture and painted on half of it (the other half stays exactly as it was), and Done's copy.
+    private static func reflectionChecks(decodedByName: [String: DecodedImage], out: URL) async {
+        // The reflection is only light the glass added (what the model made brighter isn't put back), and the layer
+        // is opaque (Core Image's subtract blend mixes by its alpha).
+        let layer = ObjectRemover.reflectionLayer(seen: [200, 50, 128, 255], clean: [100, 90, 128, 0], count: 1)
+        check(layer[0] > 0.3 && layer[1] == 0 && layer[2] == 0 && layer[3] == 1,
+              "the reflection is only the light the glass added, and is opaque (\(layer.map { String(format: "%.3f", $0) }.joined(separator: " ")))")
+        // The model sees at least 512 pixels a side round a small mark, and never past the picture.
+        let full = CGRect(x: 0, y: 0, width: 2000, height: 1500)
+        let mark = CGRect(x: 10, y: 20, width: 40, height: 30), wide = CGRect(x: 100, y: 100, width: 1700, height: 1300)
+        let small = ObjectRemover.contextRect(around: mark, in: full), big = ObjectRemover.contextRect(around: wide, in: full)
+        check(small.width >= 512 && small.height >= 512 && small.contains(mark) && full.contains(small) && big.contains(wide) && full.contains(big),
+              "the model sees room round what's painted, within the picture (\(small), \(big))")
+
+        guard ReflectionModel.isInstalled else {
+            print("  – Remove Reflections' model isn't installed, so the rest is skipped")
+            return
+        }
+        guard let harbor = decodedByName["Harbor Village.heic"], let street = decodedByName["Rainy Street.heic"] else {
+            check(false, "open Harbor Village and Rainy Street for Remove Reflections")
+            return
+        }
+        let side = 768
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        let context = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!])
+        func square(_ url: URL) -> CIImage {
+            let image = CIImage(contentsOf: url) ?? CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1)), e = image.extent
+            let scale = CGFloat(side) / min(e.width, e.height)
+            return image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
+                .transformed(by: CGAffineTransform(translationX: -(e.width * scale - CGFloat(side)) / 2, y: -(e.height * scale - CGFloat(side)) / 2))
+                .cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
+        }
+        let scene = square(harbor.url)
+        let glare = square(street.url)
+            .transformed(by: CGAffineTransform(scaleX: -1, y: 1).translatedBy(x: -CGFloat(side), y: 0))
+            .clampedToExtent().applyingGaussianBlur(sigma: 3).cropped(to: scene.extent)
+        guard let truth = context.createCGImage(scene, from: scene.extent, format: .RGBA8, colorSpace: sRGB),
+              let reflected = context.createCGImage(glare, from: scene.extent, format: .RGBA8, colorSpace: sRGB) else {
+            check(false, "make the picture through glass")
+            return
+        }
+        func pixels(_ cg: CGImage) -> [UInt8] {
+            var bytes = [UInt8](repeating: 0, count: side * side * 4)
+            let ctx = CGContext(data: &bytes, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: sRGB,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(cg, in: CGRect(x: 0, y: 0, width: side, height: side))
+            return bytes
+        }
+        /// PSNR against the truth over columns `xs` (dB), and the largest difference from `other` there.
+        func compare(_ a: [UInt8], _ b: [UInt8], xs: Range<Int>) -> (psnr: Double, largest: Int) {
+            var sum = 0.0, n = 0, largest = 0
+            for y in 0..<side {
+                for x in xs {
+                    for c in 0..<3 {
+                        let d = Int(a[(y * side + x) * 4 + c]) - Int(b[(y * side + x) * 4 + c])
+                        sum += Double(d * d); n += 1; largest = max(largest, abs(d))
+                    }
+                }
+            }
+            return (10 * log10(255 * 255 / max(1e-9, sum / Double(n))), largest)
+        }
+        let fm = FileManager.default
+        let folder = out.appendingPathComponent("remove-reflections")
+        try? fm.removeItem(at: folder)
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        // What the glass adds: a quarter of the street's light, in linear light.
+        func linear(_ v: UInt8) -> Double { let c = Double(v) / 255; return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        func encoded(_ l: Double) -> UInt8 { let c = min(1, l); return UInt8((c <= 0.0031308 ? c * 12.92 : 1.055 * pow(c, 1 / 2.4) - 0.055) * 255 + 0.5) }
+        let want = pixels(truth), glass = pixels(reflected)
+        var before = want
+        for i in 0..<(side * side * 4) where i % 4 != 3 { before[i] = encoded(linear(want[i]) + 0.25 * linear(glass[i])) }
+        guard let seen = CGContext(data: &before, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: sRGB,
+                                   bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage() else {
+            check(false, "make the picture through glass")
+            return
+        }
+        let photo = folder.appendingPathComponent("Glass.png").standardizedFileURL
+        guard (try? ImageWriter.write(seen, to: photo, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)) != nil,
+              let d = try? ImageDecoder.decode(url: photo, page: 0, allowHDR: false) else {
+            check(false, "write and open the picture through glass")
+            return
+        }
+        func made(_ removal: Removal) -> [UInt8]? {
+            var e = EditState()
+            e.removals = [removal]
+            return (EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image).map(pixels)
+        }
+        let all = 0..<side
+        let whole = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
+        var wholeRemoval: Removal?
+        if let removal = try? await ObjectRemover.removeReflections(d, after: [], mask: whole), let got = made(removal) {
+            wholeRemoval = removal
+            let was = compare(before, want, xs: all).psnr, now = compare(got, want, xs: all).psnr
+            check(now > was + 4, String(format: "the whole picture's reflection is taken off (%.1f dB from what's behind the glass, %.1f before)", now, was))
+        } else {
+            check(false, "remove the reflections from the whole picture")
+        }
+        // Painted on the left half, soft-edged: the left comes nearer what's behind, the right stays as it was.
+        let left = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: side / 2, height: side))
+            .applyingGaussianBlur(sigma: 4).cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
+        if let removal = try? await ObjectRemover.removeReflections(d, after: [], mask: left), let got = made(removal) {
+            let was = compare(before, want, xs: 0..<(side / 2 - 16)).psnr, now = compare(got, want, xs: 0..<(side / 2 - 16)).psnr
+            let right = compare(got, before, xs: (side / 2 + 16)..<side).largest
+            check(now > was + 4 && right <= 1,
+                  String(format: "painted on half the picture, that half's reflection is taken off (%.1f dB, %.1f before) and the other half is as it was (it differs by %d at most)",
+                         now, was, right))
+        } else {
+            check(false, "remove the reflections from half the picture")
+        }
+
+        // Done saves "<name> (Reflections Removed)", stacked on the original, which stays as it was.
+        guard let removal = wholeRemoval else { return }
+        let original = try? Data(contentsOf: photo)
+        let model = ViewerModel()
+        model.stacksEnabled = true
+        model.openFolder(folder, selecting: photo)
+        model.select(photo)
+        for _ in 0..<100 where model.decoded?.url != photo { try? await Task.sleep(for: .milliseconds(50)) }
+        guard let shown = model.decoded, shown.url == photo else {
+            check(false, "open a picture for Remove Reflections")
+            return
+        }
+        model.beginRemoveReflections()
+        let opened = model.activeTool == .removeReflections && model.activeTool?.paintsObjects == true
+        model.activeTool = nil
+        model.finishRemovingObjects([removal], url: photo, decoded: shown, operation: .removeReflections)
+        let copy = folder.appendingPathComponent("Glass (Reflections Removed).png")
+        for _ in 0..<300 where !fm.fileExists(atPath: copy.path) || model.items.count < 2 { try? await Task.sleep(for: .milliseconds(100)) }
+        check(opened && fm.fileExists(atPath: copy.path) && (try? Data(contentsOf: photo)) == original && model.edits[photo] == nil
+              && ImageStacks.source(of: copy) == "Glass.png",
+              "Remove Reflections opens as a retouching tool, and Done saves “Glass (Reflections Removed)”, stacked on the original, which stays as it was")
+        check(ImageStacks.sourceStem(fromName: "Glass (Reflections Removed)") == "Glass" && ImageStacks.sourceStem(fromName: "Glass (Reflections Removed) 2") == "Glass",
+              "a copy without reflections is stacked on its original by its name too, when its file has lost what it was made from")
+        if let c = try? ImageDecoder.decode(url: copy, page: 0, allowHDR: false), c.cgImage.width == side {
+            let now = compare(pixels(c.cgImage), want, xs: all).psnr, was = compare(before, want, xs: all).psnr
+            check(now > was + 4, String(format: "the copy has the reflection taken off (%.1f dB, %.1f before)", now, was))
+        } else {
+            check(false, "open the copy without reflections")
+        }
+    }
+
     /// A shadow across a face, as the engine plans one (`iv_shadow_plan_make_face`; finding the face is Vision's
     /// part, and isn't tried here): a made face, skin of one color with some grain, a hard shadow across a third
     /// of it, dark glasses, hair above. The shade comes up near the sunlit skin's level and hue; the sunlit side,
@@ -6661,11 +6804,11 @@ enum SelfTest {
                 check(false, "\(item.name): \(error.localizedDescription)")
             }
         }
-        // `AOK_SELFTEST_ONLY=download` (with AOK_MODELS_URL and a scratch AOK_MODELS_DIR): the object removal and
-        // Fix Blur models' archives download, match their checksums and install.
+        // `AOK_SELFTEST_ONLY=download` (with AOK_MODELS_URL and a scratch AOK_MODELS_DIR): the object removal, Fix Blur
+        // and reflection removal models' archives download, match their checksums and install.
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "download" {
             print("\n[Model download]")
-            for model in [DownloadableModel.removal, .fixBlur, .restoreFaces] {
+            for model in [DownloadableModel.removal, .fixBlur, .restoreFaces, .reflections] {
                 let started = Date()
                 ModelDownloads.shared.start(model)
                 for _ in 0..<3000 where ModelDownloads.shared.status[model.id] != nil { try? await Task.sleep(for: .milliseconds(100)) }
@@ -6746,6 +6889,16 @@ enum SelfTest {
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "shadow" {
             print("\n[Remove Shadows]")
             await shadowChecks(out: out)
+            for (key, value) in savedPrefs {
+                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "reflection" {
+            print("\n[Remove Reflections]")
+            await reflectionChecks(decodedByName: decodedByName, out: out)
             for (key, value) in savedPrefs {
                 if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
             }

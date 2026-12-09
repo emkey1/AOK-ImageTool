@@ -48,7 +48,8 @@ ImageViewer/
                  (StableDiffusion.swift: Core ML inpainting; GenerativeExtend.swift: windows, cache, model install);
                  Removal.swift (Remove and Change Objects: LaMa, Match Photo, Generate, recolor; patches in
                  RemovalStore, and Clone & Heal); Change.swift (reading Change Objects' instructions); Recolor.c; Heal.c;
-                 Shadow.c (Remove Shadows: finding a shadow and what lifting it takes); Colorize.swift
+                 Shadow.c (Remove Shadows: finding a shadow and what lifting it takes); Reflections.swift (Remove
+                 Reflections: DSIT on the painted glass, what it took off subtracted at full size); Colorize.swift
     Stitch/      Stitch Pictures: Stitch.c (corners, matching, RANSAC homography, the two-band renderer),
                  Stitch.swift (how the pictures lie on each other, leveling, the view), StitchFill.swift (crop, fills),
                  StitchDetail.c (the pictures' fine texture for what's filled in)
@@ -83,8 +84,9 @@ The project uses Xcode's synchronized folder, so new files under `ImageViewer/` 
 ## Models
 
 The optional models aren't in the repository or the app. The app downloads them from this repository's
-[`models-1` release](https://github.com/emkey1/AOK-ImageTool/releases/tag/models-1) (a prerelease, so the updater
-never takes it for a new version of the app):
+[`models-1`](https://github.com/emkey1/AOK-ImageTool/releases/tag/models-1) and
+[`models-2`](https://github.com/emkey1/AOK-ImageTool/releases/tag/models-2) releases (prereleases, so the updater
+never takes one for a new version of the app; each archive names its release in `ModelDownloads.swift`):
 
 | Archive | Contents | License |
 | --- | --- | --- |
@@ -93,6 +95,7 @@ never takes it for a new version of the app):
 | `AOK-LaMa.zip` | Big LaMa for Core ML (full precision, 800 × 800) | Apache 2.0 (LICENSE.txt and NOTICE.txt inside) |
 | `AOK-Restormer.zip` | Restormer's motion and defocus deblurring for Core ML (half precision, 384 × 384 tiles) | MIT (LICENSE.txt and NOTICE.txt inside) |
 | `AOK-GFPGAN.zip` | GFPGAN v1.4 for Core ML (full precision, 512 × 512 aligned faces) | Apache 2.0 with listed exceptions (LICENSE.txt and NOTICE.txt inside) |
+| `AOK-DSIT.zip` (`models-2`) | DSIT from XReflection for Core ML (half precision, 768 × 768) | Apache 2.0 by XReflection's README (LICENSE.txt and NOTICE.txt inside) |
 
 Each archive's size and SHA-256 are in `Support/ModelDownloads.swift`; a download that doesn't match isn't installed.
 Splitting Stable Diffusion in two keeps each file under GitHub's 2 GB limit per release asset.
@@ -104,6 +107,7 @@ scripts/convert-inpainting-model.sh ~/Downloads/sd-inpainting --install
 scripts/convert-colorize-model.sh ~/Downloads/ddcolor --install
 scripts/convert-removal-model.sh ~/Downloads/lama --install
 scripts/convert-sharpen-models.sh ~/Downloads/sharpen --install
+scripts/convert-reflection-model.sh ~/Downloads/reflections --install
 ```
 
 Each script uses a throwaway Python environment inside the folder you name and pinned versions of the converters
@@ -1074,6 +1078,22 @@ maps (skin, shade, sun, protect, within, support, up). The self-test's face chec
 of the shade, the hair, sunlit skin; a face on its side); finding the face is Vision's
 part and isn't covered there.
 
+**Remove Reflections** is the editor's `.reflection` mode and `ObjectRemover.removeReflections` (`Fill/Reflections.swift`).
+A stroke (or Whole Picture) is a soft mask. The model sees the mask's bounds with a tenth of their size round them, at
+least 512 px a side (moved inward at the picture's edge, not cut short), scaled to fit 768 and mirrored out to the
+square, in sRGB. What it took away, `max(0, seen − clean)` in linear light (a reflection only adds light, so nothing the
+model brightened or recolored is kept), is scaled back up as an opaque float layer (Core Image's blend modes mix by
+the layer's alpha) and subtracted from the full-size source with `CISubtractBlendMode`; the result, covered by the mask,
+is an ordinary patch (`Removal`), so Strength, undo, Done's copy and saving work as for Remove Shadows. Working only
+where painted is deliberate: on the trial photos without glass DSIT lightened a sharp shadow and stripped distance haze,
+and it darkens a little overall. The 768 model was kept over a 1024 conversion, which took twice as long and left more
+of a reflected hand. Peak memory on a 48-megapixel photo is about 3 GB, mostly the photo. *Trying it:*
+`-extendTest -reflections <image> <out.png> [x y w h] [hdr]` runs it on the whole picture or a soft-edged rectangle
+(normalized, top-left origin). The self-test's `reflection` group checks the layer, the context area, a known answer
+(Harbor Village behind glass reflecting a quarter of Rainy Street's light, mirrored and soft: about 19 dB to 26 dB on
+the whole picture), half the picture painted (the other half unchanged), and Done's stacked copy; without the model
+only the first two run.
+
 **Fix Blur** (`Imaging/Sharpen.swift`, `Views/Sheets/FixBlurSheet.swift`). Restormer (Out of Focus or Camera Shake)
 runs over the whole picture in 384 × 384 tiles that overlap by 48 px and fade into each other; a tile that comes back
 far from its input keeps the original. Then `keepColors` puts each part's average color (4 × 4 blocks, three box blurs
@@ -1283,7 +1303,7 @@ The self-test uses its own temporary storage and restores any preferences it cha
 
 The Guide's and the README's screenshots come from `-debugScene viewer|grid|adjust|adjust-object|colors|presets|pictureonly|intelligence|info|stack-open|crop|crop-grid|select|select-alone|select-touchup|select-adjust|remove|change|clone|shadow|shadow-lift|shadow-paint|fixblur|blackwhite|newimage|combine|stitch` (`shadow` opens Remove Shadows with the brush over `-debugPoint x,y` (0 to 1 from the top left), `shadow-lift` clicks there and `shadow-paint` circles the lower left: on a demo photo given a shadow with `-extendTest -castShadow`, as the Guide's picture is, Harbor Village; `select` opens Select Object and clicks a spot chosen for Red Fox, where the fox is (`showSceneForGuide` in `ObjectSelectEditor`), `select-alone` shows it on its own, and `select-touchup`, the Guide's picture, has part of it painted out and being painted back in; `select-adjust` opens Adjust Objects on selecting an object, and `combine` Combine Pictures with Mountain Lake behind; `crop` opens the Crop tool on the picture tilted a little, and `crop-grid` shows the finer grid a dragged slider brings up; `adjust-object` selects the picture's subject and adjusts it on its own; `colors` scrolls the Adjust panel to the eight colors, with the blues deepened and the greens' hue turned; `presets` saves two presets in the run's temporary storage and puts the first on the picture; `pictureonly` is F's full screen as far as a window in the background can show it, with the toolbar, sidebar, inspector and filmstrip put away and the picture on black, but the window left a window). The tool scenes set the tool part way through on particular demo photos (`showSceneForGuide` in `RemoveObjectsEditor`: the boat in Sailboat outlined, the apple in Fruit Bowl selected with "green" typed, a Clone & Heal stroke over Desert Canyon's shrubs); `newimage` opens New Image from Description and paints its previews; `stack-open` wants a folder with a stack in it. They're captured with `screencapture -l` of the window (with its sheet, for the sheets), with `-debugAppearance light|dark` and `-debugWindowSize 1280x800`. Runs with any of these switches use temporary storage and never save preferences. The screenshots were taken with a copy of the app under its own bundle ID, so its recents and window positions stay apart from yours. The demo photos in them were generated by the app's own model.
 
-In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|smartcrop|shadow|hdr|extendhdr|detail|wb|colors|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`colors`: the Adjust panel's eight colors, each changed on its own; `local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `hdr`: a 48-megapixel gain-map JPEG made on the spot, decoded as the viewer decodes it and drawn by CoreGraphics twenty times (macOS 27.2.1 reads past the end of ImageIO's buffer for such a picture, which took 1.8.0 down from the Info panel's histogram; `ImageDecoder.detached` copies its pixels out, which the check counts, since without the copy the run ends in that fault only about every other time); it also makes gain-map ramps to several times white and checks what Brightness, Highlights, the headroom, saving and a vignette do with what's brighter than white; `extendhdr`: an HDR picture folded for Extend and back, and Extend on a made HDR photo with a known answer; `detail`: Sharpness and Noise Reduction on a made picture, with known noise and at several sizes; `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer and GFPGAN archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
+In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize|remove-reflections` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|smartcrop|shadow|reflection|hdr|extendhdr|detail|wb|colors|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`colors`: the Adjust panel's eight colors, each changed on its own; `local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `hdr`: a 48-megapixel gain-map JPEG made on the spot, decoded as the viewer decodes it and drawn by CoreGraphics twenty times (macOS 27.2.1 reads past the end of ImageIO's buffer for such a picture, which took 1.8.0 down from the Info panel's histogram; `ImageDecoder.detached` copies its pixels out, which the check counts, since without the copy the run ends in that fault only about every other time); it also makes gain-map ramps to several times white and checks what Brightness, Highlights, the headroom, saving and a vignette do with what's brighter than white; `extendhdr`: an HDR picture folded for Extend and back, and Extend on a made HDR photo with a known answer; `detail`: Sharpness and Noise Reduction on a made picture, with known noise and at several sizes; `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer, GFPGAN and DSIT archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
 
 **Full screen (F)** hides the toolbar with the window's own `NSToolbar.isVisible`, not SwiftUI's `.toolbar(.hidden, for: .windowToolbar)`: on macOS 27 the SwiftUI modifier empties the toolbar but keeps its height, which would leave a blank band across the top of the screen. The self-test covers the model's side; the window's side (really going full screen, a window that was already full screen, F during a slideshow, the pointer at the top of the screen) is checked by hand in the macOS 15 VM, where plain keys like F pass through VNC.
 

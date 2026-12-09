@@ -3,7 +3,7 @@
 # AOK-ImageTool
 
 A fast, keyboard-first photo viewer and editor for the Mac: browse a folder with the arrow keys, pick the keepers,
-edit without touching the original, extend a photo past its edges, remove objects and shadows, fix blur, cut out subjects, and use
+edit without touching the original, extend a photo past its edges, remove objects, shadows and reflections, fix blur, cut out subjects, and use
 Apple's on-device intelligence, on files or on your Photos library. Your pictures never leave your Mac.
 
 <p align="center">
@@ -43,6 +43,8 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   click doesn't find. No model needed.
   A shadow across a face (the far side of a face in hard sun, a hat brim's over the eyes) is lifted too: click
   the face, or paint over its shaded part.
+- **Remove reflections:** paint over a window or a glass case and what the glass reflected (your hand or phone, the
+  street behind you) is taken off, with DSIT (a model made for this) running on your Mac. Only what you paint changes.
 - **New images from a description:** “a lighthouse on a rocky coast at sunset”, painted on your Mac in the shape you
   choose; pick from four previews and it's finished at full size (or make it an illustration with Image Playground).
 - **White balance:** click something that should be white or gray and the color cast is gone; or Auto, or correct
@@ -59,7 +61,7 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
 - **Change objects:** click a shirt and say “blue”, or “a red plaid flannel shirt”: colors change in place keeping
   their shading, anything more is painted in by the generative model, on your Mac.
 - **Copies that stack.** Black & White (with darkroom filters and toning), Colorize, Fix Blur, Upscale with AI (animated
-  GIFs too), Extend, Remove and Change Objects, Remove Shadows, Clone & Heal, Adjust Objects, Combine, Stitch and Reimagine save new copies,
+  GIFs too), Extend, Remove and Change Objects, Remove Shadows and Reflections, Clone & Heal, Adjust Objects, Combine, Stitch and Reimagine save new copies,
   stacked with the original in the filmstrip so a folder stays tidy, and Undo takes a copy back. (Settings can have
   most of them change the image itself instead.)
 - **Paste a picture** (⌘V) from anywhere as a new image in the folder.
@@ -157,6 +159,8 @@ need a Mac with Apple silicon:
   limits how the model may be used, so the app asks you to accept it first.
 - **Colorize** uses [DDColor](https://github.com/piddnad/DDColor), about 425 MB, under the Apache 2.0 license.
 - **Erase** (Remove Objects) uses [LaMa](https://github.com/advimman/lama), about 190 MB, under the Apache 2.0 license.
+- **Remove Reflections** uses DSIT, from [XReflection](https://github.com/hainuo-wang/XReflection), about 610 MB, under
+  the Apache 2.0 license.
 - **Fix Blur** uses [Restormer](https://github.com/swz30/Restormer), about 100 MB, under the MIT license, for focus and
   camera shake, and [GFPGAN](https://github.com/TencentARC/GFPGAN), about 315 MB, under the Apache 2.0 license with the
   exceptions in the notices below, for faces.
