@@ -144,6 +144,24 @@ decoded pixels, grown a little, and the area around it (at least 800 px, square 
 what changed is kept, as a PNG patch with a soft edge (`RemovalStore`, an `EditState.removals` entry with its rect),
 drawn first in the pipeline, so later crops, turns, Extend and adjustments keep it.
 
+A clicked object's mask is grown a long way (`ObjectRemover.objectGrow`: 2% of the object's size plus 0.3% of the
+photo's, about 30 px on a 12 MP photo), because Vision's outlines are tight and soft and leave a rim and shadow. Grown
+that far it also took the edge of whatever the object was behind: a person walking behind a sign had the sign's corner
+and logo smeared (2026-12-09, the user's report). So for a click (`keepAround`), `iv_removal_band`
+(`RemovalBand.c`) puts back the pixels of the grown band that look like what's beyond it (within 12 of 255 of a pixel
+just past the band) and are clearly not the object's color (48 further from every object pixel nearby), less 2 px
+where they meet what's filled (an object's blurred edge kept as a faint line otherwise), plus anything left to fill
+that's cut off from the object by what's kept (lettering on the sign the object's color). The first eighth of the
+grow is always filled. The fill itself still covers all of the grown area, as if the object weren't there: with the
+sign's straight edge left beside a tall hole, LaMa carried it on through the hole as a post. What's filled within half
+the grow is covered fully, since a fade next to what's kept let the object show through. Measured: the self-test's
+figure behind a sign (the sign changed by 0 against 135 and 190 before; it fails with the island step off, and its
+missed blurred edge, beside a post of nearly its gray, stays without the 48 rule); on the user's photo the sign is
+intact; on a street of people, a man beside the removed woman kept his jeans and bag, which the grow used to eat.
+Limits: an occluder the object's color (a dark sign behind a dark coat) is still filled over, and a part of the object
+Vision missed that's unlike the rest of it and continues past the band (a sandwich board's thin white frame) is kept,
+as it was half-kept before. Painted and circled marks are filled whole, as before.
+
 A patch is put together with straight alpha (`ObjectRemover.patch`: its color in 8 bits, and how much of it shows
 beside it), never faded out by Core Image into 8 premultiplied bits. Premultiplied, a color has one or two levels left
 where the patch has all but faded out, and an HDR photo's patch is in its PQ color space, where the step from one

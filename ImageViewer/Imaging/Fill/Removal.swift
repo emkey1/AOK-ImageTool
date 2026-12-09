@@ -107,6 +107,20 @@ nonisolated enum ObjectRemover {
     /// resolution with plenty around them; LaMa looks at it at this size.
     static let minRegion: CGFloat = 800
     /// Match Photo works on bigger areas at this size, then enlarges the fill.
+    /// How far past a clicked object's outline Remove Objects fills: objects' outlines are tight, so past their
+    /// edges (and a little shadow). `bounds` is the object's, in a picture `shown` big (turned as shown: long sides
+    /// are compared); the result is in the image's own pixels.
+    static func objectGrow(bounds: CGRect, shown: CGSize, pixelSize: CGSize) -> CGFloat {
+        let scale = max(pixelSize.width, pixelSize.height) / max(shown.width, shown.height)
+        return 0.02 * max(bounds.width, bounds.height) * scale + 0.003 * max(pixelSize.width, pixelSize.height)
+    }
+
+    /// How near in color (of 255, the most of red, green and blue) a pixel round a clicked object must be to
+    /// what's beyond it to be left as it is (see `iv_removal_band`).
+    static let bandMatch = 12
+    /// …and how much further from it the object's own colors near it must be.
+    static let bandApart = 48
+
     static let matchMaxSide = 2048
     /// How much Change Objects' Generate redraws what's there: enough for a new look, little enough to keep its
     /// shape and folds.
@@ -121,7 +135,7 @@ nonisolated enum ObjectRemover {
     @concurrent
     static func remove(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage, grow: CGFloat, method: RemovalMethod,
                        seed: UInt64, prompt: String? = nil, keepShape: Bool = false, tint: ChangeRequest.Color? = nil,
-                       progress: (@Sendable (Double) -> Bool)? = nil) async throws -> Removal {
+                       keepAround: Bool = false, progress: (@Sendable (Double) -> Bool)? = nil) async throws -> Removal {
         let text = (prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if method == .generate, text.isEmpty { throw RemovalError.noDescription }
         let renderer = EditRenderer.shared
@@ -147,6 +161,21 @@ nonisolated enum ObjectRemover {
         renderer.context.render(source, toBitmap: &pixels, rowBytes: w * 4, bounds: region, format: .RGBA8, colorSpace: space)
         let hole = renderer.context.renderGray(grown, bounds: region).map { $0 > 127 ? UInt8(1) : 0 }
         guard hole.contains(1) else { throw RemovalError.nothingMarked }
+        // What's grown round an object found under a click, and looks like what's beyond it (a sign or a post
+        // the object stood behind), is put back once it's filled; its outline and shadow stay filled. (All of
+        // `hole` is still filled, as if the object weren't there: with the sign's edge left beside it, LaMa
+        // carried that edge on through the hole as a post.) The object and the inner half of what's filled
+        // round it are then covered fully: next to what's put back, a fade let the object show through.
+        var shown = hole
+        var sure: [UInt8]?
+        if keepAround {
+            let core = renderer.context.renderGray(mask, bounds: region).map { $0 > 127 ? UInt8(1) : 0 }
+            let always = max(2, Int((grow / 8).rounded()))
+            if iv_removal_band(pixels, core, &shown, Int32(w), Int32(h), Int32(always), Int32(grow), Int32(Self.bandMatch), Int32(Self.bandApart)) > 0 {
+                sure = shown.map { $0 == 2 ? 255 : 0 }
+            }
+            for i in shown.indices where shown[i] == 2 { shown[i] = 1 }
+        }
 
         let filled: [UInt8]
         do {
@@ -178,11 +207,11 @@ nonisolated enum ObjectRemover {
         }
 
         // The fill where the mark is and the photo around it, fading from one to the other just past the mark.
-        // Blended by exactly the area that was filled (`hole`), all of it: a selected object's mask is soft (and
-        // Core Image takes a gray mask's values as gray levels, making them lower), so blended by the mark itself
-        // the fill covered a person at 50–90% and the rest showed through as a ghost.
+        // Blended by exactly the area that was filled (`hole`, less what's put back), all of it: a selected
+        // object's mask is soft (and Core Image takes a gray mask's values as gray levels, making them lower), so
+        // blended by the mark itself the fill covered a person at 50–90% and the rest showed through as a ghost.
         guard let fillImage = image(filled, width: w, height: h, space: space),
-              let area = maskImage(hole.map { $0 * 255 }, width: w, height: h)?
+              let area = maskImage(shown.map { $0 * 255 }, width: w, height: h)?
                   .transformed(by: CGAffineTransform(translationX: region.minX, y: region.minY))
                   .composited(over: CIImage(color: .black))
         else { throw RemovalError.failed }
@@ -191,7 +220,13 @@ nonisolated enum ObjectRemover {
         let pw = Int(patchRect.width), ph = Int(patchRect.height)
         var color = [UInt8](repeating: 0, count: pw * ph * 4)
         renderer.context.render(fill, toBitmap: &color, rowBytes: pw * 4, bounds: patchRect, format: .RGBA8, colorSpace: space)
-        let fade = renderer.context.renderGray(area.applyingGaussianBlur(sigma: feather), bounds: patchRect)
+        var fade = renderer.context.renderGray(area.applyingGaussianBlur(sigma: feather), bounds: patchRect)
+        if let sure, let sureImage = maskImage(sure, width: w, height: h)?
+            .transformed(by: CGAffineTransform(translationX: region.minX, y: region.minY)).composited(over: CIImage(color: .black)) {
+            // (Softened by a pixel or two where it meets what's put back, so there's no seam.)
+            let full = renderer.context.renderGray(sureImage.applyingGaussianBlur(sigma: 1.5), bounds: patchRect)
+            for i in fade.indices { fade[i] = max(fade[i], full[i]) }
+        }
         guard let picture = patch(color, cover: fade, width: pw, height: ph, space: space) else { throw RemovalError.failed }
         let path = try RemovalStore.save(picture)
         let rect = CGRect(x: patchRect.minX / full.width, y: 1 - patchRect.maxY / full.height,

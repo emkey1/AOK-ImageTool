@@ -7,6 +7,8 @@ import SwiftUI
 private struct RemovalMark: @unchecked Sendable {
     let mask: CIImage
     let grow: CGFloat
+    /// An object found under a click: what's grown round it and looks like what's beyond is left alone.
+    var keepAround = false
     var selection: CIImage? = nil
     var shownReach: CIImage? = nil
     var reach: CIImage? = nil
@@ -730,12 +732,9 @@ struct RemoveObjectsEditor: View {
                 guard let d = model.decoded, let bounds = VisionServices.maskBounds(found, imageSize: size) else {
                     throw VisionError.noSelection
                 }
-                // Objects' outlines are tight: grow them past their edges (and a little shadow).
-                // (The picture is turned as shown: compare long sides.)
-                let scale = max(d.pixelSize.width, d.pixelSize.height) / max(size.width, size.height)
-                let grow = 0.02 * max(bounds.width, bounds.height) * scale + 0.003 * max(d.pixelSize.width, d.pixelSize.height)
+                let grow = ObjectRemover.objectGrow(bounds: bounds, shown: size, pixelSize: d.pixelSize)
                 busy = false
-                remove(RemovalMark(mask: sourceMask(found), grow: grow))
+                remove(RemovalMark(mask: sourceMask(found), grow: grow, keepAround: true))
             } catch {
                 busy = false
                 outline = nil
@@ -790,7 +789,7 @@ struct RemoveObjectsEditor: View {
                                                               prompt: change.description, keepShape: true, tint: change.tint, progress: progress)
                     case nil:
                         return try await ObjectRemover.remove(d, after: earlier, mask: mark.mask, grow: mark.grow, method: method, seed: seed,
-                                                              prompt: prompt, progress: progress)
+                                                              prompt: prompt, keepAround: mark.keepAround, progress: progress)
                     }
                 } onCancel: {
                     flag.set()

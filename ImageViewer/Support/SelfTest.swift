@@ -25,6 +25,100 @@ enum SelfTest {
         CGImageDestinationFinalize(dest)
     }
 
+    /// Remove Objects: a dark figure walking behind a white sign, clicked (its outline grown as a click grows it,
+    /// and missing a strip of its blurred edge, as Vision's masks do) and removed. The sign isn't painted over (it
+    /// was, up to 1.12.2: the grown outline took its edge and corner), the figure is all gone, strip included, though
+    /// a post beyond it is the strip's gray.
+    private static func removeBehindSignChecks(methods: [RemovalMethod], out: URL) async {
+        let w = 400, h = 300, grow: CGFloat = 20
+        // (Top-down pixels.) The figure; the sign in front of it; the strip of the figure's edge the mask misses,
+        // blurred to gray.
+        let figure = (x0: 180, x1: 260, y0: 40, y1: 290), sign = (x0: 60, x1: 200, y0: 80, y1: 220), missed = 10
+        func inFigure(_ x: Int, _ y: Int) -> Bool { x >= figure.x0 && x < figure.x1 && y >= figure.y0 && y < figure.y1 }
+        func inSign(_ x: Int, _ y: Int) -> Bool { x >= sign.x0 && x < sign.x1 && y >= sign.y0 && y < sign.y1 }
+        var px = [UInt8](repeating: 255, count: w * h * 4)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = (y * w + x) * 4
+                // Pavement: gray-green, with a little texture.
+                let n = Int((UInt32(truncatingIfNeeded: x &* 73856093) ^ UInt32(truncatingIfNeeded: y &* 19349663)) % 13) - 6
+                var c = (110 + n, 122 + n, 100 + n)
+                if inFigure(x, y) { c = x < figure.x1 - missed ? (22, 22, 28) : (50, 52, 48) }
+                // A post beside the figure, near the gray of its blurred edge.
+                if x >= 274 && x < 284 && y >= 20 { c = (60, 62, 58) }
+                if inSign(x, y) {
+                    // White, a blue stripe, a line of dark "text".
+                    c = (236, 238, 240)
+                    if y >= 180 && y < 196 { c = (20, 110, 180) }
+                    if y >= 110 && y < 118 && (x / 5) % 3 != 0 && x < sign.x1 - 12 { c = (30, 30, 34) }
+                }
+                px[i] = UInt8(c.0); px[i + 1] = UInt8(c.1); px[i + 2] = UInt8(c.2)
+            }
+        }
+        do {
+            guard let provider = CGDataProvider(data: Data(px) as CFData),
+                  let made = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                     space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                     provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { throw RemovalError.failed }
+            let scene = DecodedImage(url: out.appendingPathComponent("behind-sign.png"), cgImage: made, isHDR: false, isAnimated: false, pageCount: 1,
+                                     pageIndex: 0, typeIdentifier: nil, properties: [:], sourceOrientation: .up, isVector: false)
+            writeJPEG(made, to: out.appendingPathComponent("behind-sign.jpg"))
+            // The figure as seen (less what the sign hides), less its missed strip; Core Image's y is up.
+            let all = CGRect(x: 0, y: 0, width: w, height: h)
+            func ci(_ x0: Int, _ x1: Int, _ y0: Int, _ y1: Int) -> CGRect { CGRect(x: x0, y: h - y1, width: x1 - x0, height: y1 - y0) }
+            let seen = [ci(figure.x0, figure.x1 - missed, figure.y0, sign.y0), ci(sign.x1, figure.x1 - missed, sign.y0, sign.y1),
+                        ci(figure.x0, figure.x1 - missed, sign.y1, figure.y1)]
+            let mask = seen.reduce(CIImage(color: .black).cropped(to: all)) { CIImage(color: .white).cropped(to: $1).composited(over: $0) }
+            for method in methods {
+                func removed(keepAround: Bool) async throws -> [UInt8] {
+                    let removal = try await ObjectRemover.remove(scene, after: [], mask: mask, grow: grow, method: method, seed: 7, keepAround: keepAround)
+                    var e = EditState()
+                    e.removals = [removal]
+                    guard let after = EditRenderer.shared.renderSync(scene, edits: e, maxDimension: nil)?.image else { throw RemovalError.failed }
+                    if keepAround { writeJPEG(after, to: out.appendingPathComponent("behind-sign-\(method.rawValue).jpg")) }
+                    var result = [UInt8](repeating: 0, count: w * h * 4)
+                    let ctx = CGContext(data: &result, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                        space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    ctx.draw(after, in: all)
+                    return result
+                }
+                /// The most any of the sign's pixels changed, short of the few beside the figure (always filled).
+                func signChange(_ result: [UInt8]) -> Int {
+                    var worst = 0
+                    for y in sign.y0..<sign.y1 {
+                        for x in sign.x0..<sign.x1 where x < sign.x1 - 6 && !(x >= figure.x0 - 6 && (y < sign.y0 + 6 || y >= sign.y1 - 6)) {
+                            let i = (y * w + x) * 4
+                            for k in 0..<3 { worst = max(worst, abs(Int(result[i + k]) - Int(px[i + k]))) }
+                        }
+                    }
+                    return worst
+                }
+                /// The share of the figure (where it isn't behind the sign) still there: of its black (Match copies a few
+                /// of the sign's dark letters in), or of the edge its mask missed, left as it was.
+                func left(_ result: [UInt8], edge: Bool) -> Double {
+                    var still = 0, count = 0
+                    for y in figure.y0..<figure.y1 {
+                        for x in figure.x0..<figure.x1 where !inSign(x, y) && (x >= figure.x1 - missed) == edge {
+                            let i = (y * w + x) * 4
+                            let near = edge ? 3 : 10
+                            count += 1
+                            if (0..<3).allSatisfy({ abs(Int(result[i + $0]) - Int(px[i + $0])) <= near }) { still += 1 }
+                        }
+                    }
+                    return Double(still) / Double(max(count, 1))
+                }
+                let kept = try await removed(keepAround: true), before = try await removed(keepAround: false)
+                let changed = signChange(kept), changedBefore = signChange(before)
+                let body = left(kept, edge: false), edge = left(kept, edge: true)
+                check(changed <= 3 && changedBefore > 40 && body < 0.02 && edge < 0.02,
+                      String(format: "\(method.title): removing a figure from behind a sign leaves the sign as it was (changed by up to %d; all that's grown filled: %d) and takes all of the figure (%.1f%% left; %.1f%% of the edge its mask missed)",
+                             changed, changedBefore, body * 100, edge * 100))
+            }
+        } catch {
+            check(false, "removing a figure from behind a sign: \(error.localizedDescription)")
+        }
+    }
+
     /// Remove Objects: the boat taken off the lake by each fill; a patch changes only what it covers.
     /// (`AOK_SELFTEST_ONLY=remove` runs just these.)
     private static func removeObjectsChecks(_ boat: DecodedImage, out: URL) async {
@@ -103,6 +197,7 @@ enum SelfTest {
                     check(false, "\(method.title) removes the boat: \(error.localizedDescription)")
                 }
             }
+            await removeBehindSignChecks(methods: methods, out: out)
             // Generate replaces: it needs to be told with what.
             do {
                 _ = try await ObjectRemover.remove(boat, after: [], mask: mask, grow: 6, method: .generate, seed: 7, prompt: " ")

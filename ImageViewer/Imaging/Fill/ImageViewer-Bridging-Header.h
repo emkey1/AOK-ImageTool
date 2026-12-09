@@ -4,6 +4,7 @@
 #include "Recolor.h"
 #include "Heal.h"
 #include "Shadow.h"
+#include "RemovalBand.h"
 #include "../Stitch/Stitch.h"
 #include "../Stitch/StitchCut.h"
 #include "../Stitch/StitchDetail.h"

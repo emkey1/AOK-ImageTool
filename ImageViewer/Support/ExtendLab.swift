@@ -508,6 +508,42 @@ enum ExtendLab {
         }
         // `-extendTest -change <image> <out.png> <x> <y> "<instruction>"`: Change Objects on what Vision finds at
         // (x, y) (normalized, top-left origin; macOS 27), as the tool does it.
+        // `-extendTest -remove <image> <out.png> <x> <y> [erase|match]`: Remove Objects' click at (x, y) (0…1,
+        // top-left origin) as the tool does it: the object found there, grown as the tool grows it, removed.
+        // MASK_OUT=<file.png> also writes the object's mask; HDR=1 decodes HDR; KEEP_AROUND=0 fills all that's grown, as it used to.
+        if let i = args.firstIndex(of: "-remove"), i + 4 < args.count, #available(macOS 27, *) {
+            let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])
+            guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: ProcessInfo.processInfo.environment["HDR"] == "1"),
+                  let x = Double(args[i + 3]), let y = Double(args[i + 4]) else { exit(1) }
+            let method = i + 5 < args.count ? RemovalMethod(rawValue: args[i + 5]) ?? .erase : .erase
+            let t0 = Date()
+            do {
+                guard let picture = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 4096, stage: .full)?.image else { exit(1) }
+                let size = CGSize(width: picture.width, height: picture.height)
+                var mask = try await VisionServices.objectMask(for: picture, included: [CGPoint(x: x, y: 1 - y)], excluded: [])
+                mask = mask.transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY))
+                    .transformed(by: CGAffineTransform(scaleX: size.width / mask.extent.width, y: size.height / mask.extent.height))
+                guard let bounds = VisionServices.maskBounds(mask, imageSize: size) else { exit(1) }
+                let grow = ObjectRemover.objectGrow(bounds: bounds, shown: size, pixelSize: d.pixelSize)
+                mask = ObjectRemover.sourceMask(mask, shownWith: EditState(), size: d.pixelSize)
+                if let path = ProcessInfo.processInfo.environment["MASK_OUT"],
+                   let cg = ImageDecoder.ciContext.createCGImage(mask, from: CGRect(origin: .zero, size: d.pixelSize), format: .L8,
+                                                                 colorSpace: CGColorSpaceCreateDeviceGray()) {
+                    try? ImageWriter.write(cg, to: URL(fileURLWithPath: path), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                }
+                let keep = ProcessInfo.processInfo.environment["KEEP_AROUND"] != "0"
+                let removal = try await ObjectRemover.remove(d, after: [], mask: mask, grow: grow, method: method, seed: 7, keepAround: keep)
+                print("grow:", grow, "patch:", EditRenderer.pixelRect(removal.rect, in: CGRect(origin: .zero, size: d.pixelSize)))
+                var e = EditState()
+                e.removals = [removal]
+                guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
+                try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                print(String(format: "%d×%d in %.1f s", made.width, made.height, Date().timeIntervalSince(t0)))
+            } catch {
+                print("failed:", error.localizedDescription)
+            }
+            exit(0)
+        }
         if let i = args.firstIndex(of: "-change"), i + 5 < args.count, #available(macOS 27, *) {
             let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])
             guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false),
