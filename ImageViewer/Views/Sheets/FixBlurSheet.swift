@@ -72,6 +72,7 @@ struct FixBlurSheet: View {
                             if !blurInstalled { needsModel }
                         }
                         Text(blurHelp).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
                 GridRow {
@@ -142,8 +143,8 @@ struct FixBlurSheet: View {
 
     private var blurHelp: String {
         switch options.blur {
-        case .focus: "For soft, slightly out-of-focus pictures, and scans of prints. Uses \(BlurFixer.blurModelName)."
-        case .shake: "For pictures smeared by a moving camera. Uses \(BlurFixer.blurModelName)."
+        case .focus: "For soft, slightly out-of-focus pictures, and scans of prints. Not sure? Try both: on a soft phone photo, Camera Shake can give crisper edges even when nothing moved. Uses \(BlurFixer.blurModelName)."
+        case .shake: "For pictures smeared by a moving camera. On a soft phone photo it can give crisper edges even when nothing moved: compare it with Out of Focus. Uses \(BlurFixer.blurModelName)."
         case .none: "Only faces are restored."
         }
     }

@@ -2732,7 +2732,7 @@ enum SelfTest {
 
     /// Fix Blur: a softened and a shaken detail come back closer to the original; faces are aligned to the
     /// template right; a copy is saved and stacked. (`AOK_SELFTEST_ONLY=blur` runs just these.)
-    private static func fixBlurChecks(_ photo: DecodedImage, out: URL) async {
+    private static func fixBlurChecks(_ photo: DecodedImage, bird: DecodedImage?, out: URL) async {
         let ctx = EditRenderer.shared.context
         let space = photo.cgImage.colorSpace ?? CGColorSpace(name: CGColorSpace.sRGB)!
         // The face template's points, turned, scaled and moved, are found again.
@@ -2809,6 +2809,33 @@ enum SelfTest {
                                                     blur.title, title, before, after, Date().timeIntervalSince(started)))
             } catch {
                 check(false, "\(blur.title) fixes \(title): \(error.localizedDescription)")
+            }
+        }
+        // Camera Shake turned the hummingbird's magenta flower red, with a grid over it: the model's colors aren't kept.
+        if BlurFixer.shakeModel.isInstalled, let flower = bird?.cgImage.cropping(to: CGRect(x: 640, y: 640, width: 640, height: 640)) {
+            /// The most any 32 × 32 block's average red, green or blue differs between the two (steps of 255).
+            func drift(_ a: CGImage, _ b: CGImage) -> Int {
+                func blocks(_ image: CGImage) -> [UInt8] {
+                    let n = image.width / 32, m = image.height / 32
+                    var px = [UInt8](repeating: 0, count: n * m * 4)
+                    let c = CGContext(data: &px, width: n, height: m, bitsPerComponent: 8, bytesPerRow: n * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+                    c.interpolationQuality = .high
+                    c.draw(image, in: CGRect(x: 0, y: 0, width: n, height: m))
+                    return px
+                }
+                let pa = blocks(a), pb = blocks(b)
+                return stride(from: 0, to: pa.count, by: 4).map { i in (0..<3).map { abs(Int(pa[i + $0]) - Int(pb[i + $0])) }.max()! }.max() ?? 999
+            }
+            var options = BlurFixer.Options()
+            options.blur = .shake
+            options.faces = false
+            if let fixed = try? await BlurFixer.fix(flower, options) {
+                writeJPEG(fixed, to: out.appendingPathComponent("fixblur-flower.jpg"))
+                let moved = drift(flower, fixed)
+                check(moved <= 12, "Camera Shake keeps a saturated flower's color (its averages moved by up to \(moved) of 255)")
+            } else {
+                check(false, "Camera Shake on a saturated flower")
             }
         }
         if BlurFixer.faceModel.isInstalled {
@@ -6548,7 +6575,7 @@ enum SelfTest {
         }
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "blur", let harbor = decodedByName["Harbor Village.heic"] {
             print("\n[Fix Blur]")
-            await fixBlurChecks(harbor, out: out)
+            await fixBlurChecks(harbor, bird: decodedByName["Hummingbird.heic"], out: out)
             for (key, value) in savedPrefs {
                 if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
             }
@@ -7821,7 +7848,7 @@ enum SelfTest {
 
         // 6e. Fix Blur.
         print("\n[Fix Blur]")
-        if let harbor = decodedByName["Harbor Village.heic"] { await fixBlurChecks(harbor, out: out) }
+        if let harbor = decodedByName["Harbor Village.heic"] { await fixBlurChecks(harbor, bird: decodedByName["Hummingbird.heic"], out: out) }
 
         // 7. Vision.
         print("\n[Vision]")

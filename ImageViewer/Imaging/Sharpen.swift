@@ -189,8 +189,99 @@ nonisolated enum BlurFixer {
                 done += 1
             }
         }
+        keepColors(of: picture, in: ctx, space: space)
         guard let made = ctx.makeImage() else { throw Failure.failed }
         return made
+    }
+
+    /// How far the model may move a part's average color (in steps of 255, the most of red, green and blue) before
+    /// the original is faded back in; it's all back at twice that.
+    static let colorDrift: Float = 12
+
+    /// The model is to sharpen, not to change colors, but it does: Camera Shake turned a saturated magenta flower
+    /// red with a grid over it, and Out of Focus shifts a whole picture's level a little. So each part's average
+    /// color (taken over about fourteen pixels each side) is put back to the original's, leaving the model's detail
+    /// on it; and where the model had moved that average far, its detail is wrong too, and the original is kept.
+    /// On pictures blurred by hand from sharp ones, Out of Focus came closer to the sharp original in all 20 tries
+    /// and Camera Shake in 13, further in 4 by at most 0.07 dB (DEVELOPMENT.md). `ctx` holds the model's picture,
+    /// the same size as `picture`, eight bits a color in `space`.
+    static func keepColors(of picture: CGImage, in ctx: CGContext, space: CGColorSpace) {
+        let w = ctx.width, h = ctx.height, rowBytes = ctx.bytesPerRow
+        guard let sharpBase = ctx.data, w == picture.width, h == picture.height,
+              let originalCtx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: rowBytes, space: space,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue),
+              let originalBase = originalCtx.data else { return }
+        originalCtx.interpolationQuality = .none
+        originalCtx.draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let sharp = sharpBase.assumingMemoryBound(to: UInt8.self), original = originalBase.assumingMemoryBound(to: UInt8.self)
+        // The averages, made small: 4 × 4 blocks, then three box blurs 7 blocks wide (as one about 14 pixels each side).
+        let f = 4, lw = (w + f - 1) / f, lh = (h + f - 1) / f
+        func averages(_ px: UnsafeMutablePointer<UInt8>) -> [Float] {
+            var sums = [Float](repeating: 0, count: lw * lh * 3), counts = [Float](repeating: 0, count: lw * lh)
+            for y in 0..<h {
+                let row = px + y * rowBytes, ly = y / f
+                for x in 0..<w {
+                    let i = ly * lw + x / f
+                    sums[i * 3] += Float(row[x * 4]); sums[i * 3 + 1] += Float(row[x * 4 + 1]); sums[i * 3 + 2] += Float(row[x * 4 + 2])
+                    counts[i] += 1
+                }
+            }
+            for i in 0..<(lw * lh) { for c in 0..<3 { sums[i * 3 + c] /= max(counts[i], 1) } }
+            for _ in 0..<3 { boxBlur(&sums, width: lw, height: lh, reach: 3) }
+            return sums
+        }
+        let low = (sharp: averages(sharp), original: averages(original))
+        let drift = colorDrift
+        for y in 0..<h {
+            let sy = min(max((Float(y) + 0.5) / Float(f) - 0.5, 0), Float(lh - 1))
+            let y0 = Int(sy), y1 = min(y0 + 1, lh - 1), ty = sy - Float(y0)
+            let srow = sharp + y * rowBytes, orow = original + y * rowBytes
+            for x in 0..<w {
+                let sx = min(max((Float(x) + 0.5) / Float(f) - 0.5, 0), Float(lw - 1))
+                let x0 = Int(sx), x1 = min(x0 + 1, lw - 1), tx = sx - Float(x0)
+                func at(_ v: [Float], _ c: Int) -> Float {
+                    let top = v[(y0 * lw + x0) * 3 + c] * (1 - tx) + v[(y0 * lw + x1) * 3 + c] * tx
+                    let bottom = v[(y1 * lw + x0) * 3 + c] * (1 - tx) + v[(y1 * lw + x1) * 3 + c] * tx
+                    return top * (1 - ty) + bottom * ty
+                }
+                let s0 = at(low.sharp, 0), s1 = at(low.sharp, 1), s2 = at(low.sharp, 2)
+                let o0 = at(low.original, 0), o1 = at(low.original, 1), o2 = at(low.original, 2)
+                let moved = max(abs(s0 - o0), abs(s1 - o1), abs(s2 - o2))
+                let back = min(max((moved - drift) / drift, 0), 1)
+                let i = x * 4, top = Float(srow[i + 3])
+                func keep(_ c: Int, _ s: Float, _ o: Float) {
+                    let kept = (Float(srow[i + c]) - s + o) * (1 - back) + Float(orow[i + c]) * back
+                    srow[i + c] = UInt8(min(max(kept, 0), top).rounded())
+                }
+                keep(0, s0, o0); keep(1, s1, o1); keep(2, s2, o2)
+            }
+        }
+    }
+
+    /// A box blur, `reach` each side, edges repeated; `v` is RGB.
+    private static func boxBlur(_ v: inout [Float], width w: Int, height h: Int, reach r: Int) {
+        var t = v
+        let n = Float(2 * r + 1)
+        for y in 0..<h {
+            for c in 0..<3 {
+                var s: Float = 0
+                for d in -r...r { s += v[(y * w + min(max(d, 0), w - 1)) * 3 + c] }
+                for x in 0..<w {
+                    t[(y * w + x) * 3 + c] = s / n
+                    s += v[(y * w + min(x + r + 1, w - 1)) * 3 + c] - v[(y * w + max(x - r, 0)) * 3 + c]
+                }
+            }
+        }
+        for x in 0..<w {
+            for c in 0..<3 {
+                var s: Float = 0
+                for d in -r...r { s += t[(min(max(d, 0), h - 1) * w + x) * 3 + c] }
+                for y in 0..<h {
+                    v[(y * w + x) * 3 + c] = s / n
+                    s += t[(min(y + r + 1, h - 1) * w + x) * 3 + c] - t[(max(y - r, 0) * w + x) * 3 + c]
+                }
+            }
+        }
     }
 
     /// Whether two pictures of the same place differ by far more than sharpening changes (compared small).

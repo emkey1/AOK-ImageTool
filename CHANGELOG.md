@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Fix Blur keeps the photo's colors.** Camera Shake could turn a saturated flower (a bright magenta one, for one) red, with a fine grid over it; it shifted other strong colors a little too (an orchid a little bluer, a fox's fur less orange), and Out of Focus lightened or tinted whole pictures slightly. The model is meant to sharpen, not to recolor: each part of the result now keeps the original's average color, with the model's sharpening on top of it, and where the model moved that color far, the original is kept there. On photos blurred by hand from sharp ones, Out of Focus's results came closer to the sharp original in all twenty tries (by up to 5.8 dB), and Camera Shake's came closer or stayed within 0.07 dB. It adds a few seconds on a 48-megapixel photo.
+- **Fix Blur: a hint for soft phone photos.** The notes under **Out of Focus** and **Camera Shake** now suggest trying both. On a phone photo that's soft without having been shaken (a sign photographed at 5×, for one), Camera Shake gave crisper edges, and Out of Focus did next to nothing.
+
 ## 1.12.1
 
 - **Remove Shadows: no band round a sunlit head.** Where something sunlit reached into the shadow being lifted (an animal lying at the shadow's edge with its head and horns in the sun, a post, a rail), its outline against the shade was taken for the shadow's own soft edge: the ground in a band round it was brought to the thing's level and color, a flat gray border, and the thing itself was lit a second time and washed out. Such an outline is now told from the light's edge (the sunlit side is only a patch, and the step is sharp) and the shade is lifted up to it with nothing done beyond. And the strip of shade between two horns, and beside each, was left dark; it's now lifted with the rest (where the shadow is found the third way, at the foot of a wall). A thin dark line can stay along such an outline, and shade where horns cross the wall's foot can stay dark.

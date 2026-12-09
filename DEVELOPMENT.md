@@ -1034,7 +1034,15 @@ part and isn't covered there.
 
 **Fix Blur** (`Imaging/Sharpen.swift`, `Views/Sheets/FixBlurSheet.swift`). Restormer (Out of Focus or Camera Shake)
 runs over the whole picture in 384 × 384 tiles that overlap by 48 px and fade into each other; a tile that comes back
-far from its input keeps the original. For faces, Vision's landmarks (eyes, nose, mouth corners) are fitted to GFPGAN's
+far from its input keeps the original. Then `keepColors` puts each part's average color (4 × 4 blocks, three box blurs
+of 7 blocks: about 14 px each side) back to the original's, keeping the model's detail on it, and fades back to the
+original where the model moved that average by more than `colorDrift` (12 of 255; all of it at 24). Restormer is
+trained on ordinary street scenes: on saturated magenta, Camera Shake gave red with an 8-px grid, the same at full
+precision everywhere (so not the fp16 problem below), and Out of Focus shifted whole crops' level by about 9 of 255.
+On hand-blurred crops of 10 sharp photos (known answers), the app with this against the app without, PSNR against the original: Out of Focus closer in all
+20 runs (+1.8 dB on average, up to +5.8), Camera Shake closer in 13 and further in 4 by at most 0.07 dB. A
+second pass of the model over its own result was tried (2026-12-09) and dropped: it moved 38 of those 40 results
+further from the original, adding edge contrast and grain in smooth areas, not detail. For faces, Vision's landmarks (eyes, nose, mouth corners) are fitted to GFPGAN's
 512 × 512 template with a least-squares similarity transform; the restored face is mapped back and blended in with soft
 edges, as much as the strength says.
 
