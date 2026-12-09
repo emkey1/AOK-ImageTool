@@ -1081,7 +1081,10 @@ part and isn't covered there.
 **Remove Reflections** is the editor's `.reflection` mode and `ObjectRemover.removeReflections` (`Fill/Reflections.swift`).
 A stroke (or Whole Picture) is a soft mask. The model sees the mask's bounds with a tenth of their size round them, at
 least 512 px a side (moved inward at the picture's edge, not cut short), scaled to fit 768 and mirrored out to the
-square, in sRGB. What it took away, `max(0, seen − clean)` in linear light (a reflection only adds light, so nothing the
+square, in sRGB: the light is drawn as floats in extended linear sRGB and encoded here, cut off at white, since drawn
+straight into sRGB Core Image tone-maps an HDR photo (see the Extend HDR notes) and the reflection was measured on a
+picture dimmer than the one it's taken off (the bakery photo read as HDR: a mean of 105.8 straight, 116.7 as light).
+What it took away, `max(0, seen − clean)` in linear light (a reflection only adds light, so nothing the
 model brightened or recolored is kept), is scaled back up as an opaque float layer (Core Image's blend modes mix by
 the layer's alpha) and subtracted from the full-size source with `CISubtractBlendMode`; the result, covered by the mask,
 is an ordinary patch (`Removal`), so Strength, undo, Done's copy and saving work as for Remove Shadows. Working only
@@ -1092,7 +1095,9 @@ of a reflected hand. Peak memory on a 48-megapixel photo is about 3 GB, mostly t
 (normalized, top-left origin). The self-test's `reflection` group checks the layer, the context area, a known answer
 (Harbor Village behind glass reflecting a quarter of Rainy Street's light, mirrored and soft: about 19 dB to 26 dB on
 the whole picture), half the picture painted (the other half unchanged), and Done's stacked copy; without the model
-only the first two run.
+only the first two run. It runs in the full self-test too. Not covered by a check: HDR photos (measured by hand with
+`AOK_REFLECTION_TRACE=1`, which prints the model's input both ways). Not changed: like the other patch tools, a
+step's patch is 8-bit in the photo's own space, which for Whole Picture on an HDR photo is the whole frame in 8-bit PQ.
 
 **Fix Blur** (`Imaging/Sharpen.swift`, `Views/Sheets/FixBlurSheet.swift`). Restormer (Out of Focus or Camera Shake)
 runs over the whole picture in 384 × 384 tiles that overlap by 48 px and fade into each other; a tile that comes back

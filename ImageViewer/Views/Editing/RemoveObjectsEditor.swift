@@ -654,7 +654,7 @@ struct RemoveObjectsEditor: View {
             .foregroundStyle(.secondary)
             .help("Paint over a window or a glass case (circle it to take all inside). Only what's painted changes: elsewhere, shadows and haze could be taken for a reflection.")
         Button("Whole Picture") { removeReflectionsEverywhere() }
-            .disabled(busy || !reflectionInstalled)
+            .disabled(busy || showOriginal || !reflectionInstalled)
             .help("Take the reflections off the whole picture, for a photo taken entirely through glass")
         if !reflectionInstalled && GenerativeModel.isSupported {
             Button("Get the Model…") { model.offerDownload(.reflections) {} }

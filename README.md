@@ -44,7 +44,7 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   A shadow across a face (the far side of a face in hard sun, a hat brim's over the eyes) is lifted too: click
   the face, or paint over its shaded part.
 - **Remove reflections:** paint over a window or a glass case and what the glass reflected (your hand or phone, the
-  street behind you) is taken off, with DSIT (a model made for this) running on your Mac. Only what you paint changes.
+  street behind you) is taken off, with DSIT (a model made for this) running on your Mac. Only what you paint changes, with a soft edge.
 - **New images from a description:** “a lighthouse on a rocky coast at sunset”, painted on your Mac in the shape you
   choose; pick from four previews and it's finished at full size (or make it an illustration with Image Playground).
 - **White balance:** click something that should be white or gray and the color cast is gone; or Auto, or correct

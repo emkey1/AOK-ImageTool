@@ -205,7 +205,7 @@ nonisolated enum Prefs {
     /// Remove Reflections' brush diameter, in points on screen (big: it paints over windows).
     static var reflectionBrush: Double {
         let v = d.double(forKey: PrefKey.reflectionBrush)
-        return v > 0 ? v : 120
+        return v > 0 ? v : 60
     }
 
     /// Select Object's brush diameter, in points on screen, and how it shows the selection.

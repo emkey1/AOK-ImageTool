@@ -40,14 +40,26 @@ extension ObjectRemover {
         let scale = CGFloat(n) / CGFloat(max(w, h))
         let sw = min(n, max(1, Int((CGFloat(w) * scale).rounded()))), sh = min(n, max(1, Int((CGFloat(h) * scale).rounded())))
 
-        // What the model sees, in sRGB (as it learned).
+        // What the model sees, in sRGB (as it learned). The light is taken as floats first and brought into sRGB
+        // here, cut off at white: drawn straight into sRGB, Core Image would tone-map an HDR photo by its own
+        // metadata, and the reflection would be measured on a dimmer picture than the one it's taken off.
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
         let small = source.cropped(to: rect)
             .transformed(by: CGAffineTransform(translationX: -rect.minX, y: -rect.minY))
             .transformed(by: CGAffineTransform(scaleX: CGFloat(sw) / rect.width, y: CGFloat(sh) / rect.height))
-        var seen = [UInt8](repeating: 0, count: sw * sh * 4)
-        renderer.context.render(small, toBitmap: &seen, rowBytes: sw * 4, bounds: CGRect(x: 0, y: 0, width: sw, height: sh),
-                                format: .RGBA8, colorSpace: sRGB)
+        var light = [Float](repeating: 0, count: sw * sh * 4)
+        renderer.context.render(small, toBitmap: &light, rowBytes: sw * 16, bounds: CGRect(x: 0, y: 0, width: sw, height: sh),
+                                format: .RGBAf, colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!)
+        let seen = encodedSRGB(light)
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["AOK_REFLECTION_TRACE"] != nil {
+            var direct = [UInt8](repeating: 0, count: sw * sh * 4)
+            renderer.context.render(small, toBitmap: &direct, rowBytes: sw * 4, bounds: CGRect(x: 0, y: 0, width: sw, height: sh),
+                                    format: .RGBA8, colorSpace: sRGB)
+            let mean = { (v: [UInt8]) in Double(v.enumerated().filter { $0.offset % 4 != 3 }.reduce(0) { $0 + Int($1.element) }) / Double(sw * sh * 3) }
+            print(String(format: "seen: mean %.1f taken as light, %.1f drawn straight into sRGB", mean(seen), mean(direct)))
+        }
+        #endif
         var square = RGBABitmap(width: n, height: n)
         for y in 0..<sh { square.paste(Array(seen[(y * sw * 4)..<((y + 1) * sw * 4)]), x: 0, y: y, width: sw, height: 1) }
         square.mirror(beyondWidth: sw, height: sh)
@@ -95,6 +107,16 @@ extension ObjectRemover {
         rect.origin.x = min(max(full.minX, marked.midX - rect.width / 2), full.maxX - rect.width)
         rect.origin.y = min(max(full.minY, marked.midY - rect.height / 2), full.maxY - rect.height)
         return rect.intersection(full).integral
+    }
+
+    /// Linear light (RGBA floats) as 8-bit sRGB, cut off at black and white; alpha opaque.
+    static func encodedSRGB(_ light: [Float]) -> [UInt8] {
+        var out = [UInt8](repeating: 255, count: light.count)
+        for i in 0..<light.count where i % 4 != 3 {
+            let c = min(max(light[i], 0), 1)
+            out[i] = UInt8((c <= 0.0031308 ? c * 12.92 : 1.055 * powf(c, 1 / 2.4) - 0.055) * 255 + 0.5)
+        }
+        return out
     }
 
     /// What the model took away (`seen` less `clean`, both 8-bit sRGB RGBA), in linear light as RGBA floats, none of

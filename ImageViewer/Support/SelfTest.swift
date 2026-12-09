@@ -8099,6 +8099,8 @@ enum SelfTest {
         await selectionChecks(decodedByName: decodedByName, out: out)
         print("\n[Remove Shadows]")
         await shadowChecks(out: out)
+        print("\n[Remove Reflections]")
+        await reflectionChecks(decodedByName: decodedByName, out: out)
         print("\n[HDR pictures]")
         await hdrBufferChecks(out: out)
         await hdrLightChecks(out: out)

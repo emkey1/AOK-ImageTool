@@ -333,11 +333,11 @@
 <p><b>Intelligence › Remove Reflections…</b> (or <b>Remove Reflections…</b> in the Intelligence panel) takes what a window, a shop window or a glass case reflected off a photo taken through it: your own hand or phone, the street behind you, the lights of the room you stood in. It uses <b>DSIT</b>, an <a href="#model">image model</a> that runs on this Mac; the first time, the app offers to download it.</p>
 <ul>
   <li><b>Paint over the glass</b> where the reflection is (<kbd>[</kbd> and <kbd>]</kbd>, or the slider, size the brush), or <b>circle</b> an area to take everything inside it. You needn't follow the reflection's edge: what's behind the glass comes through as it was, and only the reflection is taken off.</li>
-  <li><b>Whole Picture</b> does the whole photo at once, for one taken entirely through glass.</li>
+  <li><b>Whole Picture</b> does the whole photo at once (all of it that shows, inside a crop), for one taken entirely through glass.</li>
   <li><b>Each stroke is one step.</b> <b>Strength</b> eases the last one, to dim a reflection instead of removing it; <kbd>⌘Z</kbd> and <kbd>⇧⌘Z</kbd> step back and forward; <b>Original</b> compares with the picture as it was. Steps build on each other, so painting over what's left of a reflection takes more of it.</li>
   <li><b>Done</b> saves the result as a copy, “<i>name</i> (Reflections Removed)”, which <a href="#stacks">stacks</a> on the original; the original stays as it was. With <b>Remove Reflections makes a copy</b> turned off (Settings › Editing), it's an edit of the photo instead.</li>
 </ul>
-<p>The model looks at what you painted with some of the photo round it (at least 512 pixels each way), seen at no more than 768 pixels across, and says what the glass added. Only that light is taken off, at the photo's own size, so what's behind the glass keeps its detail, and nothing outside what you painted changes.</p>
+<p>The model looks at what you painted with some of the photo round it (at least 512 pixels each way, or the whole photo if it's smaller), seen at no more than 768 pixels across, and says what the glass added. Only that light is taken off, at the photo's own size, so what's behind the glass keeps its detail. The stroke's edge is soft, fading out just past the brush; beyond that nothing changes.</p>
 <ul>
   <li><b>It does best</b> with a clear reflection: a hand or a phone against the glass, a lit street across a shop window. A faint sheen over a whole pane is usually dimmed rather than removed; painting over it again takes more.</li>
   <li><b>Paint only the glass.</b> Where there's no glass, the model can take a sharp shadow or the haze over a distant view for a reflection and lighten it, and dark areas can come out a little darker.</li>
@@ -538,7 +538,7 @@
   <li><b>Licenses.</b> Stable Diffusion's license, <b>CreativeML Open RAIL-M</b>, limits how the model may be used (no illegal or harmful content, no deceiving or harassing people, among others), so the app asks you to accept it before downloading; <b>View License</b> shows it. DDColor's, LaMa's and DSIT's are <b>Apache 2.0</b>, Restormer's <b>MIT</b>, and GFPGAN's <b>Apache 2.0</b> with exceptions for code it adapted (listed in its license).</li>
   <li><b>Where they live:</b> <code>~/Library/Application Support/com.oneopa.AOK-ImageTool/Models</code>. <b>Remove…</b> in Settings deletes one; you can download it again any time.</li>
   <li><b>Memory.</b> While you use Generate its model takes about 2.5 GB of memory; it's let go after a few idle minutes. The first use after installing takes a few seconds longer while macOS prepares the model for this Mac.</li>
-  <li><b>Making them yourself.</b> The project's <code>scripts/convert-inpainting-model.sh</code>, <code>scripts/convert-colorize-model.sh</code>, <code>scripts/convert-sharpen-models.sh</code> and <code>scripts/convert-removal-model.sh</code> convert the official weights; <b>More › Install from Folder…</b> in Settings installs the result.</li>
+  <li><b>Making them yourself.</b> The project's <code>scripts/convert-inpainting-model.sh</code>, <code>scripts/convert-colorize-model.sh</code>, <code>scripts/convert-sharpen-models.sh</code>, <code>scripts/convert-removal-model.sh</code> and <code>scripts/convert-reflection-model.sh</code> convert the official weights; <b>More › Install from Folder…</b> in Settings installs the result.</li>
 </ul>
 
 <h2 id="updates">Updates</h2>
