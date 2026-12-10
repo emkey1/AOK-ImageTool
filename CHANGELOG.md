@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.15.1
 
 - **The zoom stays as you move between the picture and the tools.** Zoomed in on a picture, Remove Objects, Change Objects, Clone & Heal, Remove Shadows, Remove Reflections and Select Object open on the same part of it, as large on screen, where each started fitted; a zoom made in one goes on to the next tool, and back to the picture after Cancel or Done, onto the copy Done saves too (and the copies Upscale, Colorize, Black & White and Fix Blur show in the picture's place), where the picture went back to fitting the window. Opening a tool and cancelling leaves the picture's zoom as it was.
 - **The Intelligence panel's Select Object… waits for an open tool to be finished**, as the menu item does: clicked over Remove Objects or Clone & Heal, it put that tool away with its unsaved strokes.
