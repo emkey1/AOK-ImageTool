@@ -6456,6 +6456,99 @@ enum SelfTest {
         }
     }
 
+    /// The zoom a tool takes from the viewer and hands on (`ViewZoom`): the same picture as large on screen with
+    /// the same point of it in the middle, in a view of another size; Fit stays Fit; not onto another shape.
+    /// (`AOK_SELFTEST_ONLY=zoom` runs just these.)
+    private static func viewZoomChecks() {
+        // A 4:3 picture fitted in one tool's view, zoomed in 3× and moved.
+        let viewport = CGSize(width: 860, height: 660)
+        let fitted = CGRect(x: 30, y: 30, width: 800, height: 600)
+        let zoom: CGFloat = 3, pan = CGSize(width: -200, height: 120)
+        let carried = ViewZoom(zoom: zoom, pan: pan, fitted: fitted, viewport: viewport)
+        let back = carried.zoomAndPan(fitted: fitted, viewport: viewport, maxZoom: 16)
+        let same = back.map { abs($0.zoom - zoom) < 1e-9 && abs($0.pan.width - pan.width) < 1e-9 && abs($0.pan.height - pan.height) < 1e-9 } ?? false
+        // Where the picture's point under the view's middle is, in the first view (0…1 from its top left).
+        let w = fitted.width * zoom, h = fitted.height * zoom
+        let minX = fitted.midX - w / 2 + pan.width, minY = fitted.midY - h / 2 + pan.height
+        let middle = CGPoint(x: (viewport.width / 2 - minX) / w, y: (viewport.height / 2 - minY) / h)
+        // In a wider, lower view the picture fits smaller: it's as wide on screen, and that point is in the middle.
+        let other = CGSize(width: 1200, height: 560)
+        let otherFitted = CGRect(x: 30 + (1140 - 500 * 4 / 3) / 2, y: 30, width: 500 * 4 / 3, height: 500)
+        var there = false
+        if let t = carried.zoomAndPan(fitted: otherFitted, viewport: other, maxZoom: 16) {
+            let ow = otherFitted.width * t.zoom, oh = otherFitted.height * t.zoom
+            let oMinX = otherFitted.midX - ow / 2 + t.pan.width, oMinY = otherFitted.midY - oh / 2 + t.pan.height
+            let at = CGPoint(x: oMinX + middle.x * ow, y: oMinY + middle.y * oh)
+            there = abs(ow - w) < 1e-6 && abs(at.x - other.width / 2) < 1e-6 && abs(at.y - other.height / 2) < 1e-6
+        }
+        let fit = ViewZoom(zoom: 1, pan: .zero, fitted: fitted, viewport: viewport)
+        let fitBack = fit.zoomAndPan(fitted: otherFitted, viewport: other, maxZoom: 16)
+        let fitStays = fit.width == nil && fitBack?.zoom == 1 && fitBack?.pan == .zero
+        let otherShape = carried.zoomAndPan(fitted: CGRect(x: 30, y: 30, width: 600, height: 600), viewport: viewport, maxZoom: 16) == nil
+        check(same && there && fitStays && otherShape,
+              "a zoom handed between the viewer and the tools shows the picture as large on screen with the same point in the middle, in a view of another size; Fit stays Fit, and a picture of another shape isn't zoomed")
+
+        // The viewer's side, on real canvases: one zoomed in on the picture's upper left hands that on; another, of
+        // another size, shown it has the same point in its middle at the same size on screen; and the copy a tool's
+        // Done shows in the picture's place opens at that zoom, where any other picture opens fitted.
+        let pixels = CGContext(data: nil, width: 1200, height: 900, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                               bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!.makeImage()!
+        func display(_ name: String, _ revision: Int, width: CGFloat = 1200, height: CGFloat = 900, placeholder: Bool = false) -> DisplayImage {
+            DisplayImage(url: URL(fileURLWithPath: "/zoom-check/\(name).png"), image: pixels, logicalSize: CGSize(width: width, height: height),
+                         isPlaceholder: placeholder, isHDR: false, hasAlpha: false, animate: false, contentKey: revision, revision: revision)
+        }
+        var windows: [NSWindow] = []
+        func canvas(_ size: CGSize) -> CanvasController {
+            let c = CanvasController()
+            c.liveTextEnabled = false
+            let window = NSWindow(contentRect: CGRect(origin: .zero, size: size), styleMask: [.borderless], backing: .buffered, defer: false)
+            window.contentView = c.container
+            c.container.frame = CGRect(origin: .zero, size: size)
+            c.container.layoutSubtreeIfNeeded()
+            windows.append(window)
+            return c
+        }
+        let first = canvas(CGSize(width: 1000, height: 700)), second = canvas(CGSize(width: 900, height: 1000))
+        first.show(display("a", 1), transition: false)
+        first.zoom(byFactor: 3, at: NSPoint(x: 0.3 * 1200, y: 0.7 * 900))   // (the document's y runs up)
+        let handed = first.viewZoom()
+        second.show(display("a", 2), transition: false)
+        let applied = handed.map { second.apply($0) } ?? false
+        let shown = second.viewZoom()
+        func near(_ a: CGFloat?, _ b: CGFloat?, _ by: CGFloat) -> Bool { a != nil && b != nil && abs(a! - b!) <= by }
+        // (Zoomed about a point, the point stays where it was on screen: what's in the middle is up and to the left
+        // of the picture's middle, which reads below a half both ways from the top left, and the same on the other.)
+        let upperLeft = (handed?.center.x ?? 1) < 0.45 && (handed?.center.y ?? 1) < 0.45
+        let canvasesAgree = applied && upperLeft && near(shown?.center.x, handed?.center.x, 0.005)
+            && near(shown?.center.y, handed?.center.y, 0.005) && near(shown?.width, handed?.width, 0.5)
+        if let handed { second.carriedZoom = (URL(fileURLWithPath: "/zoom-check/copy.png"), handed) }
+        second.fit()
+        second.show(display("copy", 3), transition: false)
+        let copyZoomed = near(second.viewZoom()?.width, handed?.width, 0.5)
+        // A copy of a cropped picture is saved whole with the crop as its own edit, so it's first shown (from the
+        // file, while it loads) in the whole picture's shape: the zoom waits for the cropped picture.
+        if let handed { second.carriedZoom = (URL(fileURLWithPath: "/zoom-check/cropped-copy.png"), handed) }
+        second.fit()
+        second.show(display("cropped-copy", 5, height: 1300, placeholder: true), transition: false)
+        second.show(display("cropped-copy", 6), transition: false)
+        let croppedCopyZoomed = near(second.viewZoom()?.width, handed?.width, 0.5)
+        // Straightened, the copy keeps the picture's shape but is smaller: what's shown from the file first is the
+        // same shape and mustn't take the zoom from it.
+        if let handed { second.carriedZoom = (URL(fileURLWithPath: "/zoom-check/straight-copy.png"), handed) }
+        second.fit()
+        second.show(display("straight-copy", 7, placeholder: true), transition: false)
+        second.show(display("straight-copy", 8, width: 1100, height: 825), transition: false)
+        let straightCopyZoomed = near(second.viewZoom()?.width, handed?.width, 0.5)
+        second.carriedZoom = handed.map { (URL(fileURLWithPath: "/zoom-check/other-copy.png"), $0) }
+        second.show(display("unrelated", 4), transition: false)
+        let unrelatedFitted = second.isFitMode && second.carriedZoom == nil
+        check(canvasesAgree && copyZoomed && croppedCopyZoomed && straightCopyZoomed && unrelatedFitted,
+              String(format: "the viewer hands its zoom on and takes one back: the same point in the middle (%.3f, %.3f handed; %.3f, %.3f shown) as large on screen (%.0f, %.0f pt), the copy a tool saves opens at it (%@; of a cropped picture, %@; of a straightened one, %@), another picture fitted (%@)",
+                     handed?.center.x ?? -1, handed?.center.y ?? -1, shown?.center.x ?? -1, shown?.center.y ?? -1,
+                     handed?.width ?? -1, shown?.width ?? -1, copyZoomed ? "yes" : "no", croppedCopyZoomed ? "yes" : "no", straightCopyZoomed ? "yes" : "no", unrelatedFitted ? "yes" : "no"))
+        windows.removeAll()
+    }
+
     /// Crop's Corners and Straighten Document: a rectangle photographed from one side squared up to its true shape,
     /// corners named as the picture shows them whatever its turns and flips.
     private static func cornersChecks(out: URL) async {
@@ -7223,6 +7316,13 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "zoom" {
+            print("\n[Zoom carried between views]")
+            viewZoomChecks()
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "corners" {
             print("\n[Corners]")
             await cornersChecks(out: out)
@@ -7346,6 +7446,8 @@ enum SelfTest {
         await tiltChecks(decodedByName: decodedByName, out: out)
         print("\n[Corners]")
         await cornersChecks(out: out)
+        print("\n[Zoom carried between views]")
+        viewZoomChecks()
 
         print("\n[Export]")
         if let d = decodedByName["rotated-exif6.jpg"], let rendered = EditRenderer.shared.renderSync(d, edits: EditState(), maxDimension: 300) {

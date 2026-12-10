@@ -97,6 +97,8 @@ struct RemoveObjectsEditor: View {
     @State private var promptText = ""
     /// Zoom, relative to the picture fitting the view (1), and how far it's moved (points).
     @State private var zoom: CGFloat = 1
+    /// Whether the zoom the tool opened with has been taken (see `takeZoom`).
+    @State private var zoomTaken = false
     @State private var pan: CGSize = .zero
     @State private var zoomStart: CGFloat?
     @State private var viewport: CGSize = .zero
@@ -200,10 +202,14 @@ struct RemoveObjectsEditor: View {
                     hint.position(x: geo.size.width / 2, y: 20)
                 }
                 .clipped()
-                .onAppear { viewport = geo.size }
+                .onAppear {
+                    viewport = geo.size
+                    takeZoom()
+                }
                 .onChange(of: geo.size) {
                     viewport = geo.size
-                    setZoom(zoom, about: nil)
+                    setZoom(zoom, about: nil, handOn: false)
+                    takeZoom()
                 }
             }
             controls
@@ -302,7 +308,7 @@ struct RemoveObjectsEditor: View {
     }
 
     /// Zooms to `z` (1 = fit), keeping what's under `point` (the middle, if nil) where it is.
-    private func setZoom(_ z: CGFloat, about point: CGPoint?) {
+    private func setZoom(_ z: CGFloat, about point: CGPoint?, handOn: Bool = true) {
         guard let picture, viewport.width > 0 else { return }
         let fitted = Self.fittedRect(picture, in: viewport)
         let shown = shownRect(fitted: fitted)
@@ -313,12 +319,33 @@ struct RemoveObjectsEditor: View {
         let offset = CGSize(width: p.x - n.x * w - (fitted.midX - w / 2), height: p.y - n.y * h - (fitted.midY - h / 2))
         zoom = newZoom
         pan = Self.clamped(offset, fitted: fitted, zoom: newZoom, view: viewport)
+        // (Only a zoom you make is handed on: not this one held as the view changes size.)
+        if handOn { keepZoom() }
     }
 
     private func move(by delta: CGSize) {
         guard let picture, zoom > 1 else { return }
         let fitted = Self.fittedRect(picture, in: viewport)
         pan = Self.clamped(CGSize(width: pan.width + delta.width, height: pan.height + delta.height), fitted: fitted, zoom: zoom, view: viewport)
+        keepZoom()
+    }
+
+    /// The zoom the viewer or the tool before had (see `ViewZoom`), once the picture and the view's size are in.
+    private func takeZoom() {
+        guard !zoomTaken, let picture, viewport.width > 0 else { return }
+        zoomTaken = true
+        let fitted = Self.fittedRect(picture, in: viewport)
+        guard let carried = model.viewZoom?.zoomAndPan(fitted: fitted, viewport: viewport, maxZoom: Self.maxZoom) else { return }
+        zoom = carried.zoom
+        pan = Self.clamped(carried.pan, fitted: fitted, zoom: carried.zoom, view: viewport)
+        // (Not handed back until it's zoomed or moved here: held to this tool's range, it would change the
+        // viewer's by being opened and cancelled.)
+    }
+
+    /// This zoom, for the viewer or the next tool.
+    private func keepZoom() {
+        guard zoomTaken, let picture, viewport.width > 0 else { return }
+        model.viewZoom = ViewZoom(zoom: zoom, pan: pan, fitted: Self.fittedRect(picture, in: viewport), viewport: viewport)
     }
 
     private var pinchGesture: some Gesture {
@@ -769,6 +796,7 @@ struct RemoveObjectsEditor: View {
               generation == renderGeneration else { return }
         picture = output.image
         if initial { original = output.image }
+        takeZoom()
     }
 
     private func removeStroke() {

@@ -229,6 +229,8 @@ struct IntelligencePanel: View {
                     model.viewMode = .viewer
                     model.activeTool = .selectObject
                 }
+                // (As the menu item: not over another tool, whose unsaved strokes it would throw away.)
+                .disabled(!model.canEdit)
                 ActionButton("Remove Objects…", systemImage: "eraser") {
                     model.beginRemoveObjects()
                 }

@@ -136,7 +136,13 @@ final class CanvasController: NSObject {
         documentView.setImage(new.image, hdr: new.isHDR, checkerboard: checkerboard && new.hasAlpha, pixelated: pixelated)
 
         if urlChanged || sizeChanged || old == nil {
+            // (A copy saved in the picture's place, by a tool's Done or a command: at the zoom the picture had. It
+            // waits for the copy itself, not what's shown from the file while it loads, which is the whole
+            // picture where the copy keeps its crop or straightening as an edit: see below.)
+            let carried = carriedZoom.flatMap { $0.url == new.url.standardizedFileURL && !new.isPlaceholder ? $0.zoom : nil }
+            if carriedZoom?.url != new.url.standardizedFileURL { carriedZoom = nil }
             let keepZoom = urlChanged && old != nil && !isFitMode && (model?.lockZoom ?? false)
+            if keepZoom { carriedZoom = nil }
             let relativeCenter = keepZoom ? currentRelativeCenter() : nil
             let magnification = scrollView.magnification
             documentView.frame = CGRect(origin: .zero, size: new.logicalSize)
@@ -144,10 +150,16 @@ final class CanvasController: NSObject {
                 scrollView.magnification = magnification
                 scroll(toRelativeCenter: relativeCenter)
                 viewportChanged()
+            } else if let carried, apply(carried) {
+                carriedZoom = nil
+                zoomBeforeToggle = nil
             } else {
                 zoomBeforeToggle = nil
                 fit()
             }
+        } else if !new.isPlaceholder, let carried = carriedZoom, carried.url == new.url.standardizedFileURL, apply(carried.zoom) {
+            // (The copy, after it was shown from the file at its own size.)
+            carriedZoom = nil
         }
 
         if new.animate, animatingURL != new.url { startAnimation(new.url) }
@@ -185,6 +197,32 @@ final class CanvasController: NSObject {
     }
 
     // MARK: - Zoom
+
+    /// A zoom for the next picture shown, when it's `url`: a copy a tool's Done saved, shown in the picture's place.
+    var carriedZoom: (url: URL, zoom: ViewZoom)?
+
+    /// How far in the picture is shown, and where, for a tool to take over (see `ViewZoom`).
+    func viewZoom() -> ViewZoom? {
+        guard let size = display?.logicalSize, size.width > 0, size.height > 0, let c = currentRelativeCenter() else { return nil }
+        return ViewZoom(width: isFitMode ? nil : size.width * scrollView.magnification,
+                        center: CGPoint(x: c.x, y: documentView.isFlipped ? c.y : 1 - c.y), aspect: size.width / size.height)
+    }
+
+    /// Shows the picture as `zoom` says, when it's the same shape; false (and nothing changed) when it isn't.
+    @discardableResult
+    func apply(_ zoom: ViewZoom) -> Bool {
+        guard let size = display?.logicalSize, size.width > 0, size.height > 0,
+              ViewZoom.sameShape(zoom.aspect, size.width / size.height) else { return false }
+        guard let width = zoom.width else {
+            fit()
+            return true
+        }
+        isFitMode = false
+        scrollView.magnification = min(max(width / size.width, scrollView.minMagnification), scrollView.maxMagnification)
+        scroll(toRelativeCenter: CGPoint(x: zoom.center.x, y: documentView.isFlipped ? zoom.center.y : 1 - zoom.center.y))
+        viewportChanged()
+        return true
+    }
 
     func fit() {
         isFitMode = true

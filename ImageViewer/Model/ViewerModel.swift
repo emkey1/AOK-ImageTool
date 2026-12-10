@@ -179,6 +179,16 @@ final class ViewerModel {
     @ObservationIgnored var photosPickerDelegate: NSObject?
     var activeTool: ActiveTool? {
         didSet {
+            // The zoom goes to a tool with a picture of its own to zoom from the viewer, and back to the viewer
+            // from it (when it's still on the picture the tool was opened on).
+            let hadCanvas = oldValue?.hasCanvas ?? false, hasCanvas = activeTool?.hasCanvas ?? false
+            if !hadCanvas, hasCanvas {
+                // (Not what the original looks like, when that's what's showing.)
+                viewZoom = showOriginal ? nil : canvas?.viewZoom()
+            } else if hadCanvas, !hasCanvas {
+                if let viewZoom, toolImage == currentURL, !showOriginal { canvas?.apply(viewZoom) }
+                viewZoom = nil
+            }
             toolImage = activeTool == nil ? nil : currentURL
             if activeTool != nil {
                 pickingWhiteBalance = false
@@ -191,6 +201,9 @@ final class ViewerModel {
     }
     /// The image the open tool was opened on.
     @ObservationIgnored private var toolImage: URL?
+    /// How far in and where the picture is shown, while a tool with a picture of its own to zoom is open: the
+    /// viewer's as it opened, then the tool's (see `ViewZoom`).
+    @ObservationIgnored var viewZoom: ViewZoom?
     /// Set to open the Crop tool already extending, with this fill; the tool takes it when it appears.
     var pendingExtend: ExtendMethod?
     /// Something to do once this image has loaded (see `whenShown`).

@@ -122,6 +122,8 @@ extension ViewerModel {
     /// the copy's own edits from the start (the crop of a picture saved whole: see `saveCopy`).
     func copySaved(_ dest: URL, from original: URL, undoName: String? = nil, shape: EditState? = nil) {
         let stillHere = currentURL == original && activeTool == nil
+        // (Shown in the picture's place, at the zoom the picture had.)
+        if stillHere, let zoom = canvas?.viewZoom() { canvas?.carriedZoom = (dest.standardizedFileURL, zoom) }
         if let item = FolderScanner.item(for: dest) {
             insertItem(item, select: stillHere, edits: shape)
             // (Another folder is showing by now: the copy's crop waits for it there, as unsaved edits do.)

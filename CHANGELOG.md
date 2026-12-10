@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **The zoom stays as you move between the picture and the tools.** Zoomed in on a picture, Remove Objects, Change Objects, Clone & Heal, Remove Shadows, Remove Reflections and Select Object open on the same part of it, as large on screen, where each started fitted; a zoom made in one goes on to the next tool, and back to the picture after Cancel or Done, onto the copy Done saves too (and the copies Upscale, Colorize, Black & White and Fix Blur show in the picture's place), where the picture went back to fitting the window. Opening a tool and cancelling leaves the picture's zoom as it was.
+- **The Intelligence panel's Select Object… waits for an open tool to be finished**, as the menu item does: clicked over Remove Objects or Clone & Heal, it put that tool away with its unsaved strokes.
+
 ## 1.15.0
 
 - **Crop: Corners.** Square up something photographed from one side, such as a framed picture on a wall, a page or a sign, by its four corners. Turn on Corners in the Crop tool and drag four handles onto its corners (they start on what Vision finds, or Find puts them there), with a magnifier showing the picture round the corner being dragged; once they're placed, turning Corners off or Done cuts the picture to them and squares it up. Squaring up by how long the sides look makes a rectangle seen at a slant too narrow, so its shape is worked out from the corners and the lens: the lens from the photo's metadata when it's the whole photo the camera took, or else from the corners when the thing is slanted both ways (slanted one way only, it's squared up as it looks). Turning Corners on again shows them where they were.
