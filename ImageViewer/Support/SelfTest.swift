@@ -5650,7 +5650,7 @@ enum SelfTest {
         let side = 768
         let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
         let context = CIContext(options: [.workingColorSpace: CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!])
-        func square(_ url: URL) -> CIImage {
+        func square(_ url: URL, side: Int = side) -> CIImage {
             let image = CIImage(contentsOf: url) ?? CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: 1, height: 1)), e = image.extent
             let scale = CGFloat(side) / min(e.width, e.height)
             return image.transformed(by: CGAffineTransform(scaleX: scale, y: scale))
@@ -5719,63 +5719,102 @@ enum SelfTest {
         // reflected shirt over the sea: a tenth to a fifth of white, added), in an oval over the harbor's water.
         // Its light comes off inside, nothing changes well outside it, and nothing under it is left black. (It's
         // measured against the scene round it, so a bright thing under the selection, or crossing its edge, is
-        // taken for reflection too: over the boats it does much less. That's the Guide's warning.)
-        do {
-            let (cx, cy, rx, ry) = (Double(side) * 0.75, Double(side) * 0.72, Double(side) * 0.1, Double(side) * 0.12)
-            func inOval(_ x: Int, _ y: Int, by: Double = 0) -> Bool {
-                pow((Double(x) - cx) / (rx + by), 2) + pow((Double(y) - cy) / (ry + by), 2) < 1
-            }
-            var bright = want
-            for y in 0..<side {
-                for x in 0..<side where inOval(x, y) {
-                    for c in 0..<3 {
-                        let i = (y * side + x) * 4 + c
-                        // (Soft folds, broader than the lift's own smoothing, as a reflection out of focus is.)
-                        let fold = 0.5 + 0.5 * sin(Double(x) / 23 + Double(c)) * cos(Double(y) / 31)
-                        bright[i] = encoded(linear(want[i]) + 0.12 + 0.1 * fold)
-                    }
+        // taken for reflection too: over the boats it does much less. That's the Guide's warning.) Once on a small
+        // picture, worked at its own size, and once on a large one, worked smaller, with the oval cut off by the
+        // picture's bottom edge (where what's round it is on three sides only). In a folder of their own, so the
+        // Done check below sees only its own copy arrive.
+        let liftFolder = out.appendingPathComponent("remove-reflections-lift")
+        try? fm.removeItem(at: liftFolder)
+        try? fm.createDirectory(at: liftFolder, withIntermediateDirectories: true)
+        func liftCase(_ label: String, size n: Int, oval o: (cx: Double, cy: Double, rx: Double, ry: Double), gain: Double = 6, holeShare: Double = 0.005) async {
+            do {
+                let u = Double(n) / Double(side)
+                let (cx, cy, rx, ry) = (Double(n) * o.cx, Double(n) * o.cy, Double(n) * o.rx, Double(n) * o.ry)
+                func inOval(_ x: Int, _ y: Int, by: Double = 0) -> Bool {
+                    pow((Double(x) - cx) / (rx + by * u), 2) + pow((Double(y) - cy) / (ry + by * u), 2) < 1
                 }
-            }
-            let oval = CIImage(cgImage: CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
-                                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue).map { ctx -> CGImage in
-                ctx.setFillColor(gray: 1, alpha: 1)
-                ctx.fillEllipse(in: CGRect(x: cx - rx - 1, y: Double(side) - cy - ry - 1, width: 2 * rx + 2, height: 2 * ry + 2))
-                return ctx.makeImage()!
-            }!)
-            let shiny = folder.appendingPathComponent("Shiny.png").standardizedFileURL
-            guard let cg = CGContext(data: &bright, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: sRGB,
-                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage(),
-                  (try? ImageWriter.write(cg, to: shiny, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)) != nil,
-                  let sd = try? ImageDecoder.decode(url: shiny, page: 0, allowHDR: false) else {
-                check(false, "make the picture with a bright reflection")
-                throw RemovalError.failed
-            }
-            let removal = try await ObjectRemover.liftReflection(sd, after: [], mask: oval)
-            var e = EditState()
-            e.removals = [removal]
-            guard let got = (EditRenderer.shared.renderSync(sd, edits: e, maxDimension: nil)?.image).map(pixels) else { throw RemovalError.failed }
-            var inside = (was: 0.0, now: 0.0, n: 0), holes = 0, outsideLargest = 0
-            for y in 0..<side {
-                for x in 0..<side {
-                    for c in 0..<3 {
-                        let i = (y * side + x) * 4 + c
-                        if inOval(x, y, by: -6) {
-                            let a = Double(Int(bright[i]) - Int(want[i])), b = Double(Int(got[i]) - Int(want[i]))
-                            inside.was += a * a; inside.now += b * b; inside.n += 1
-                            if Int(got[i]) < Int(want[i]) - 60 { holes += 1 }
-                        } else if !inOval(x, y, by: 16) {
-                            outsideLargest = max(outsideLargest, abs(Int(got[i]) - Int(bright[i])))
+                guard let sceneCG = context.createCGImage(square(harbor.url, side: n), from: CGRect(x: 0, y: 0, width: n, height: n), format: .RGBA8, colorSpace: sRGB) else {
+                    throw RemovalError.failed
+                }
+                var want = [UInt8](repeating: 0, count: n * n * 4)
+                CGContext(data: &want, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: sRGB,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.draw(sceneCG, in: CGRect(x: 0, y: 0, width: n, height: n))
+                var bright = want
+                for y in 0..<n {
+                    for x in 0..<n where inOval(x, y) {
+                        for c in 0..<3 {
+                            let i = (y * n + x) * 4 + c
+                            // (Soft folds, broader than the lift's own smoothing, as a reflection out of focus is.)
+                            let fold = 0.5 + 0.5 * sin(Double(x) / (23 * u) + Double(c)) * cos(Double(y) / (31 * u))
+                            bright[i] = encoded(linear(want[i]) + 0.12 + 0.1 * fold)
                         }
                     }
                 }
+                let oval = CIImage(cgImage: CGContext(data: nil, width: n, height: n, bitsPerComponent: 8, bytesPerRow: 0,
+                                                      space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue).map { ctx -> CGImage in
+                    ctx.setFillColor(gray: 1, alpha: 1)
+                    ctx.fillEllipse(in: CGRect(x: cx - rx - 1, y: Double(n) - cy - ry - 1, width: 2 * rx + 2, height: 2 * ry + 2))
+                    return ctx.makeImage()!
+                }!)
+                let shiny = liftFolder.appendingPathComponent("Shiny \(n).png").standardizedFileURL
+                guard let cg = CGContext(data: &bright, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: sRGB,
+                                         bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage(),
+                      (try? ImageWriter.write(cg, to: shiny, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)) != nil,
+                      let sd = try? ImageDecoder.decode(url: shiny, page: 0, allowHDR: false) else {
+                    check(false, "make the picture with a bright reflection (\(label))")
+                    return
+                }
+                let removal = try await ObjectRemover.liftReflection(sd, after: [], mask: oval)
+                var e = EditState()
+                e.removals = [removal]
+                guard let image = EditRenderer.shared.renderSync(sd, edits: e, maxDimension: nil)?.image, image.width == n, image.height == n else { throw RemovalError.failed }
+                var got = [UInt8](repeating: 0, count: n * n * 4)
+                CGContext(data: &got, width: n, height: n, bitsPerComponent: 8, bytesPerRow: n * 4, space: sRGB,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.draw(image, in: CGRect(x: 0, y: 0, width: n, height: n))
+                var inside = (was: 0.0, now: 0.0, n: 0), holes = 0, outsideLargest = 0
+                for y in 0..<n {
+                    for x in 0..<n {
+                        for c in 0..<3 {
+                            let i = (y * n + x) * 4 + c
+                            if inOval(x, y, by: -6) {
+                                let a = Double(Int(bright[i]) - Int(want[i])), b = Double(Int(got[i]) - Int(want[i]))
+                                inside.was += a * a; inside.now += b * b; inside.n += 1
+                                if Int(got[i]) < Int(want[i]) - 60 { holes += 1 }
+                            } else if !inOval(x, y, by: 16) {
+                                outsideLargest = max(outsideLargest, abs(Int(got[i]) - Int(bright[i])))
+                            }
+                        }
+                    }
+                }
+                let db = { (sum: Double) in 10 * log10(255 * 255 / max(1e-9, sum / Double(max(1, inside.n)))) }
+                check(db(inside.now) > db(inside.was) + gain && outsideLargest <= 1 && Double(holes) < holeShare * Double(inside.n),
+                      String(format: "a bright reflection selected itself (%@) has its light taken off (%.1f dB from the scene under it, %.1f before), nothing changes away from it (by %d at most), and little under it goes black (%d values of %d)",
+                             label, db(inside.now), db(inside.was), outsideLargest, holes, inside.n))
+            } catch {
+                check(false, "take off a selected reflection (\(label)): \(error.localizedDescription)")
             }
-            let db = { (sum: Double) in 10 * log10(255 * 255 / max(1e-9, sum / Double(max(1, inside.n)))) }
-            check(db(inside.now) > db(inside.was) + 6 && outsideLargest <= 1 && Double(holes) < 0.005 * Double(inside.n),
-                  String(format: "a bright reflection selected itself has its light taken off (%.1f dB from the scene under it, %.1f before), nothing changes away from it (by %d at most), and nothing under it goes black (%d values)",
-                         db(inside.now), db(inside.was), outsideLargest, holes))
-        } catch {
-            check(false, "take off a selected reflection: \(error.localizedDescription)")
         }
+        // What's round a selection is carried in across it: with only a strip at one side known (as where a
+        // selection runs off the picture's edge), every pixel is filled with what's known, none left at 0.
+        do {
+            var worst = Float(0), worstAt = ""
+            for (w, h, known) in [(643, 378, "top"), (643, 378, "left"), (5, 3, "top"), (1000, 7, "right"), (300, 300, "corner")] {
+                var weight = [Float](repeating: 0, count: w * h)
+                for y in 0..<h {
+                    for x in 0..<w where known == "top" ? y < max(1, h / 20) : known == "left" ? x < max(1, w / 20)
+                        : known == "right" ? x >= w - max(1, w / 20) : (x < 8 && y < 8) { weight[y * w + x] = 1 }
+                }
+                let filled = Planes.pushPull(weight.map { $0 * 0.5 }, weight: weight, w, h)
+                let low = filled.min() ?? 0, high = filled.max() ?? 0, off = max(abs(0.5 - low), abs(high - 0.5))
+                if off > worst { worst = off; worstAt = "\(w)×\(h) known at the \(known): \(low)…\(high)" }
+            }
+            check(worst < 0.01, "what's round a selection fills all of it, even known only at one side (all 0.5 to within \(worst)\(worstAt.isEmpty ? "" : "; " + worstAt))")
+        }
+        await liftCase("768 pixels, over open water", size: side, oval: (0.75, 0.72, 0.1, 0.12))
+        await liftCase("2048 pixels, at the bottom edge", size: 2048, oval: (0.79, 1.0, 0.19, 0.2))
+        // Over the bright houses: they're darkened (the known limit), but held to the darkest light near them, not
+        // left black (without that hold, about a ninth of what's under it goes black, and it's no better than before).
+        await liftCase("over bright houses", size: side, oval: (0.6, 0.3, 0.12, 0.08), gain: 1, holeShare: 0.04)
         // All of the picture selected: there's nothing round it to go by, and it says so.
         do {
             _ = try await ObjectRemover.liftReflection(d, after: [], mask: whole)

@@ -171,7 +171,7 @@ private struct EditingSettings: View {
                           remove: { try RemovalModel.remove() }, installFromFolder: { try RemovalModel.install(from: $0) },
                           folderPrompt: "Choose LaMa.mlmodelc (made by scripts/convert-removal-model.sh), or the folder that holds it.")
             ModelSettings(model: .reflections, title: "Remove Reflections",
-                          footer: "Remove Reflections takes what a window or a glass case reflected off it with \(ReflectionModel.displayName), a model made for it, on this Mac.",
+                          footer: "Remove Reflections takes what a window or a glass case reflected off it with \(ReflectionModel.displayName), a model made for it, on this Mac, when you paint over the glass. Selecting the reflection itself needs no model.",
                           folder: ReflectionModel.directory, sizeOnDisk: { ReflectionModel.sizeOnDisk },
                           remove: { try ReflectionModel.remove() }, installFromFolder: { try ReflectionModel.install(from: $0) },
                           folderPrompt: "Choose Reflections.mlmodelc (made by scripts/convert-reflection-model.sh), or the folder that holds it.")

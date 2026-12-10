@@ -161,7 +161,7 @@ need a Mac with Apple silicon:
   limits how the model may be used, so the app asks you to accept it first.
 - **Colorize** uses [DDColor](https://github.com/piddnad/DDColor), about 425 MB, under the Apache 2.0 license.
 - **Erase** (Remove Objects) uses [LaMa](https://github.com/advimman/lama), about 190 MB, under the Apache 2.0 license.
-- **Remove Reflections** uses DSIT, from [XReflection](https://github.com/hainuo-wang/XReflection), about 610 MB, under
+- **Remove Reflections** uses DSIT when painting over the glass, from [XReflection](https://github.com/hainuo-wang/XReflection), about 610 MB, under
   the Apache 2.0 license.
 - **Fix Blur** uses [Restormer](https://github.com/swz30/Restormer), about 100 MB, under the MIT license, for focus and
   camera shake, and [GFPGAN](https://github.com/TencentARC/GFPGAN), about 315 MB, under the Apache 2.0 license with the

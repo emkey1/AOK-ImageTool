@@ -1080,16 +1080,17 @@ part and isn't covered there.
 
 The **Reflection** way (the editor's `selectsReflection`, `PrefKey.reflectionSelects`) is `ObjectRemover.liftReflection`
 (`Fill/ReflectionLift.swift`), with no model: the selection is the reflection itself (a click found by Vision as Remove
-Objects finds an object, or a soft stroke). Over the selection and a margin, at a scale where its smoothing is 4 pixels
-(0.3% of the picture's long side), in linear light: the photo's blur over the selection, less the blur of what's
+Objects finds an object, or a soft stroke). Over the selection and a margin, in linear light, with smoothing σ of 0.3% of
+the picture's long side (at least 2 pixels), worked at a scale where σ is 4 pixels when it's more (long sides over 1,333): the photo's blur over the selection, less the blur of what's
 round it carried in across it (push-pull), is the reflection, capped by the smoothed local minimum (radius 1.5 σ) so a
 bright thing under it isn't left black. That's subtracted at full size by `takingOff`, shared with DSIT's path.
 Blurs and the minimum are vImage (`Planes`), as the Debug build's plain Swift loops took 11 s. Tried and not taken
 (`build/reflection-lab/tools/liftlab.py`): measuring by the darkest light alone (keeps a bright boat, leaves most of a
 reflected shirt), and capping by a wider minimum (the same trade). Its limit is that: a bright thing under the
 selection, or crossing its edge, is taken for reflection. `-extendTest -liftReflection <image> <mask.png> <out.png>
-[hdr]` runs it; the `reflection` group checks a known answer over the harbor's water (needing no model) and that a
-whole-picture selection is declined.
+[hdr]` runs it; the `reflection` group (needing no model) checks known answers over the harbor's water at 768 pixels
+and, worked smaller, at 2048 cut off by the bottom edge, one over bright houses that fails without the cap, the fill
+known from one side only (the coarsest level once left cells at 0 there), and that a whole-picture selection is declined.
 
 **Remove Reflections** is the editor's `.reflection` mode and `ObjectRemover.removeReflections` (`Fill/Reflections.swift`).
 A stroke (or Whole Picture) is a soft mask. The model sees the mask's bounds with a tenth of their size round them, at

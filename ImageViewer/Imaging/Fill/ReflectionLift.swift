@@ -139,7 +139,15 @@ nonisolated enum Planes {
     /// `v` where `weight` is 1; where it's 0, filled smoothly from round it (a push-pull pyramid: each level half
     /// the size, averaging what's there, and the gaps filled from the level below).
     static func pushPull(_ v: [Float], weight: [Float], _ w: Int, _ h: Int) -> [Float] {
-        guard min(w, h) > 2, weight.contains(where: { $0 < 0.999 }) else { return v }
+        guard weight.contains(where: { $0 < 0.999 }) else { return v }
+        guard min(w, h) > 2 else {
+            // The coarsest level: what's still unknown here (a selection running off the picture's edge can leave
+            // a whole cell of it) takes the mean of what's known, not 0.
+            let total = weight.reduce(0, +)
+            guard total > 0 else { return v }
+            let mean = zip(v, weight).reduce(Float(0)) { $0 + $1.0 * $1.1 } / total
+            return zip(v, weight).map { $1 > 0 ? $0 : mean }
+        }
         let w2 = (w + 1) / 2, h2 = (h + 1) / 2
         var sum = [Float](repeating: 0, count: w2 * h2), wsum = sum
         v.withUnsafeBufferPointer { v in
