@@ -20,8 +20,15 @@ struct ViewerWindow: View {
     var body: some View {
         @Bindable var model = model
         // (Full screen with F shows the picture alone: the sidebar is put away, and comes back as it was.)
+        // The sidebar opens only when asked (its toolbar button, View menu or shortcut, all of which act once
+        // the button is let go), never while a mouse button is held: a press or a stroke near the window's
+        // left edge, painting what to remove, would otherwise catch the closed sidebar's edge and pull it open.
         let sidebar = Binding(get: { model.pictureOnly ? .detailOnly : sidebarVisibility },
-                              set: { if !model.pictureOnly { sidebarVisibility = $0 } })
+                              set: { value in
+                                  guard !model.pictureOnly else { return }
+                                  if sidebarVisibility == .detailOnly, value != .detailOnly, NSEvent.pressedMouseButtons != 0 { return }
+                                  sidebarVisibility = value
+                              })
         NavigationSplitView(columnVisibility: sidebar) {
             FolderSidebar()
                 .navigationSplitViewColumnWidth(min: 180, ideal: 230, max: 340)
@@ -42,7 +49,10 @@ struct ViewerWindow: View {
         .onSubmit(of: .search) { model.focusCanvas() }
         .onOpenURL { model.enqueueOpen($0) }
         .handlesExternalEvents(preferring: ["*"], allowing: ["*"])
-        .background(WindowAccessor { model.attach(to: $0) })
+        .background(WindowAccessor { window in
+            model.attach(to: window)
+            Self.stopSidebarSpringLoading(in: window)
+        })
         .dropDestination(for: URL.self) { urls, _ in
             model.open(urls)
             return !urls.isEmpty
@@ -80,6 +90,10 @@ struct ViewerWindow: View {
             }
             if DebugScenes.showsSidebar { sidebarVisibility = .all }
         }
+        // (Again as a tool opens, in case SwiftUI has made the sidebar afresh.)
+        .onChange(of: model.activeTool) { _, tool in
+            if tool != nil, let window = model.window { Self.stopSidebarSpringLoading(in: window, retries: 0) }
+        }
         .onChange(of: model.place) { _, place in
             savedFolder = place?.folder
             savedImage = place?.image
@@ -87,6 +101,29 @@ struct ViewerWindow: View {
         }
         // Outermost, so sheets, alerts, toolbar and inspector all see the model.
         .environment(model)
+    }
+
+    /// A sidebar is "spring-loaded" by default: holding a drag, or pressing firmly, at the closed sidebar's edge
+    /// opens it for a moment. Here the edge is the picture's left side, where you paint and drag, so it isn't.
+    /// (SwiftUI makes the split view once the window has its content: looked for again shortly after.)
+    static func stopSidebarSpringLoading(in window: NSWindow, retries: Int = 3) {
+        // (The split view's controller is its delegate; SwiftUI keeps it out of the window's controller tree.)
+        func splitViews(_ v: NSView?) -> [NSSplitView] {
+            guard let v else { return [] }
+            return ((v as? NSSplitView).map { [$0] } ?? []) + v.subviews.flatMap { splitViews($0) }
+        }
+        let found = splitViews(window.contentView)
+        let items = found.compactMap { $0.delegate as? NSSplitViewController }.flatMap(\.splitViewItems).filter { $0.behavior == .sidebar }
+        items.forEach { $0.isSpringLoaded = false }
+        #if DEBUG
+        if ProcessInfo.processInfo.environment["AOK_SIDEBAR_TRACE"] != nil {
+            let kinds = found.map { "\(type(of: $0)) delegate \($0.delegate.map { "\(type(of: $0))" } ?? "none")" }
+            fputs("split views: \(kinds); sidebar items no longer spring-loaded: \(items.count) (retries left \(retries))\n", stderr)
+        }
+        #endif
+        if items.isEmpty, retries > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { stopSidebarSpringLoading(in: window, retries: retries - 1) }
+        }
     }
 
     /// The first window of a launch brings back the windows open at quit, unless macOS brought back its own or
