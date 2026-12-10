@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Crop: Corners.** Square up something photographed from one side, such as a framed picture on a wall, a page or a sign, by its four corners. Turn on Corners in the Crop tool and drag four handles onto its corners (they start on what Vision finds, or Find puts them there), with a magnifier showing the picture round the corner being dragged; turning Corners off or Done cuts the picture to them and squares it up. It comes out in the shape the thing really has, worked out from the corners and the lens the photo was taken with (from its metadata, or from the corners alone), where squaring up by how long its sides look makes a rectangle seen at a slant too narrow. Turning Corners on again shows them where they were.
+- **Straighten Document keeps the document's shape** the same way: a page photographed at a slant is no longer squared up narrower than it is. Ones done before keep the shape they had.
+
 ## 1.14.0
 
 - **Remove Reflections: select the reflection itself.** For a reflection brighter than what's behind the glass (a light shirt reflected over the sea), which the model takes for the scene, choose **Reflection** at the bottom left and click the reflection, or paint over or circle it: the light it adds is taken off. It's measured against the scene round the selection (how bright that is, carried in across it), taken off smoothly so the photo's own fine detail stays, and held to about the darkest light near each spot. It needs no model. A bright thing under the selection that isn't round it (a white boat) is darkened as if it were reflection: select round it, or ease it with Strength. **Glass**, painting over the glass for the model, works as before.

@@ -275,6 +275,32 @@ enum ExtendLab {
             }
             exit(0)
         }
+        // `-extendTest -corners <image> <out.png> <8 numbers: top left, top right, bottom right, bottom left x y,
+        // normalized, top-left origin> [plain] [find]`: Crop's Corners, the picture squared up to them (with the shape
+        // worked out from the lens; `plain` as Core Image alone has it). `find` puts them on what Vision finds and
+        // prints them. Prints the size and the shape it was given.
+        if let i = args.firstIndex(of: "-corners"), i + 2 < args.count {
+            let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])
+            guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false) else { exit(1) }
+            var v = args.dropFirst(i + 3).prefix(8).compactMap { Double($0) }.map { CGFloat($0) }
+            if args.contains("find") {
+                guard let proxy = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 1536, stage: .beforeCrop)?.image,
+                      let q = await VisionServices.documentQuad(proxy) else { print("nothing found"); exit(1) }
+                v = [q.topLeft, q.topRight, q.bottomRight, q.bottomLeft].flatMap { [$0.x, 1 - $0.y] }
+                print("found:", v.map { String(format: "%.4f", Double($0)) }.joined(separator: " "))
+            }
+            guard v.count == 8 else { exit(1) }
+            let shown = stride(from: 0, to: 8, by: 2).map { CGPoint(x: v[$0], y: v[$0 + 1]) }
+            var e = EditState()
+            guard var q = EditRenderer.shared.sourceQuad(fromShown: shown, orientedBy: e, size: d.pixelSize), q.isUsable else { print("not usable"); exit(1) }
+            if !args.contains("plain") { q = q.withTrueAspect(in: d.pixelSize, properties: d.properties) }
+            e.perspective = q
+            guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
+            try? ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+            print(String(format: "%d×%d, shape %@ (focal %@ px)", made.width, made.height, q.aspect.map { String(format: "%.4f", $0) } ?? "as it looks",
+                         Quad.focal(from: d.properties, pixels: d.pixelSize).map { String(format: "%.0f", $0) } ?? "unknown"))
+            exit(0)
+        }
         // `-extendTest -liftReflection <image> <mask.png> <out.png> [hdr]`: Remove Reflections' other way, the
         // reflection selected (white in the mask, any size: it's scaled to the picture) and its light taken off.
         if let i = args.firstIndex(of: "-liftReflection"), i + 3 < args.count {

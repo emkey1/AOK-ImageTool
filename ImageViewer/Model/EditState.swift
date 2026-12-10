@@ -226,6 +226,9 @@ nonisolated struct Quad: Codable, Equatable, Hashable, Sendable {
     var topRight: CGPoint
     var bottomRight: CGPoint
     var bottomLeft: CGPoint
+    /// Width over height of what the quad is a picture of, when it was worked out (see `trueAspect`); squared up,
+    /// it's given that shape. Nil: as long as its sides look (Core Image's own guess), as before it was kept.
+    var aspect: Double? = nil
 }
 
 /// Non-destructive edit recipe. Rendering it over the original produces the edited image.

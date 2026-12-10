@@ -77,6 +77,13 @@ struct CropEditor: View {
     @State private var modelInstalled = GenerativeModel.isInstalled
     /// The model is downloading for Generate, which is chosen once it's installed.
     @State private var generateWhenInstalled = false
+    /// Corners: four handles put on the corners of what should be square, on the picture before it's squared up.
+    @State private var cornering = false
+    @State private var corners = CropEditor.startCorners
+    /// The corners were moved (or found) since Corners was turned on: leaving it squares the picture up.
+    @State private var cornersMoved = false
+
+    private static let startCorners = [CGPoint(x: 0.15, y: 0.15), CGPoint(x: 0.85, y: 0.15), CGPoint(x: 0.85, y: 0.85), CGPoint(x: 0.15, y: 0.85)]
 
     private static let fullRect = CGRect(x: 0, y: 0, width: 1, height: 1)
     /// How far Extend can reach past each edge, as a fraction of the image.
@@ -130,8 +137,12 @@ struct CropEditor: View {
                             .frame(width: fitted.width, height: fitted.height)
                             .mask { pictureMask(size: fitted.size) }
                             .position(x: fitted.midX, y: fitted.midY)
-                        CropOverlay(crop: Binding(get: { working.crop ?? Self.fullRect }, set: { working.crop = $0 }),
-                                    frame: fitted, bounds: b, dimFrame: boundsFrame, aspect: normalizedAspect, fineGrid: turning)
+                        if cornering {
+                            CornersOverlay(corners: $corners, frame: fitted, image: base) { cornersMoved = true }
+                        } else {
+                            CropOverlay(crop: Binding(get: { working.crop ?? Self.fullRect }, set: { working.crop = $0 }),
+                                        frame: fitted, bounds: b, dimFrame: boundsFrame, aspect: normalizedAspect, fineGrid: turning)
+                        }
                         if extending {
                             extendHint
                                 .position(x: geo.size.width / 2, y: 20)
@@ -246,25 +257,42 @@ struct CropEditor: View {
 
     private var controls: some View {
         VStack(spacing: 10) {
-            HStack(spacing: 14) {
-                angleSlider("Straighten", symbol: "level", \.straighten, -45...45,
-                            help: "Turn the picture to level it")
-                Button("Auto") { autoStraighten() }
-                    .disabled(busy)
-                    .help("Level the horizon with Vision")
-            }
-            HStack(spacing: 22) {
-                angleSlider("Vertical", symbol: "trapezoid.and.line.vertical", \.vertical, Tilt.range,
-                            help: "Tilt the picture's top forward or back, to make lines that should be upright (a building's sides) upright")
-                angleSlider("Horizontal", symbol: "trapezoid.and.line.horizontal", \.horizontal, Tilt.range,
-                            help: "Tilt the picture's side forward or back, to square up something photographed from one side")
+            if cornering {
+                HStack(spacing: 12) {
+                    Image(systemName: "perspective")
+                        .foregroundStyle(.secondary)
+                    Text("Drag each corner onto a corner of what should be square: a framed picture, a page, a sign, a building's front. Turn Corners off, or click Done, to square it up.")
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("Find") { findCorners(quiet: false) }
+                        .disabled(busy)
+                        .help("Put the corners on a page, sign or frame that Vision finds")
+                }
+                .frame(minHeight: 52)
+            } else {
+                HStack(spacing: 14) {
+                    angleSlider("Straighten", symbol: "level", \.straighten, -45...45,
+                                help: "Turn the picture to level it")
+                    Button("Auto") { autoStraighten() }
+                        .disabled(busy)
+                        .help("Level the horizon with Vision")
+                }
+                HStack(spacing: 22) {
+                    angleSlider("Vertical", symbol: "trapezoid.and.line.vertical", \.vertical, Tilt.range,
+                                help: "Tilt the picture's top forward or back, to make lines that should be upright (a building's sides) upright")
+                    angleSlider("Horizontal", symbol: "trapezoid.and.line.horizontal", \.horizontal, Tilt.range,
+                                help: "Tilt the picture's side forward or back, to square up something photographed from one side")
+                }
             }
             HStack(spacing: 10) {
                 Picker("Aspect", selection: $aspect) {
                     ForEach(AspectPreset.allCases) { Text($0.title).tag($0) }
                 }
-                .frame(width: 170)
+                .frame(minWidth: 130, maxWidth: 170)
                 .onChange(of: aspect) { applyAspect() }
+                .disabled(cornering)
                 .help(extending ? "Extend the photo to this shape" : "Crop to this shape")
                 Button {
                     portrait.toggle()
@@ -273,28 +301,38 @@ struct CropEditor: View {
                     Image(systemName: portrait ? "rectangle.portrait" : "rectangle")
                 }
                 .help("Swap orientation")
-                .disabled(aspect == .freeform || aspect == .original || aspect == .square)
+                .disabled(cornering || aspect == .freeform || aspect == .original || aspect == .square)
 
                 Divider().frame(height: 18)
                 Button { geometryChange { $0.rotate(clockwise: NSEvent.modifierFlags.contains(.option)) } } label: {
                     Image(systemName: model.optionKeyDown ? "rotate.right" : "rotate.left")
                 }
+                .disabled(cornering)
                 .help("Rotate left. Option-click to rotate right.")
                 Button { geometryChange { $0.flip(horizontal: !NSEvent.modifierFlags.contains(.option)) } } label: {
                     Image(systemName: model.optionKeyDown ? "arrow.up.and.down.righttriangle.up.righttriangle.down"
                                                           : "arrow.left.and.right.righttriangle.left.righttriangle.right")
                 }
+                .disabled(cornering)
                 .help("Flip horizontal. Option-click to flip vertical.")
                 Button("Smart Crop") { smartCrop() }
-                    .disabled(busy || extending)
+                    .disabled(busy || extending || cornering)
                     .help("Crop to what stands out in the picture, with room around it")
+                Toggle(isOn: Binding(get: { cornering }, set: { setCornering($0) })) {
+                    Label("Corners", systemImage: "perspective")
+                }
+                .toggleStyle(.button)
+                .fixedSize()
+                .disabled(busy || extending)
+                .help("Square up something photographed from one side: put four corners on it")
 
                 Divider().frame(height: 18)
                 Toggle(isOn: Binding(get: { extending }, set: { setExtending($0) })) {
                     Label("Extend", systemImage: "arrow.up.left.and.arrow.down.right")
                 }
                 .toggleStyle(.button)
-                .disabled(!model.canExtend)
+                .fixedSize()
+                .disabled(!model.canExtend || cornering)
                 .help(model.canExtend
                       ? "Drag the frame past the photo's edges and fill in more of the scene"
                       : "Extend needs a photo without see-through areas")
@@ -305,6 +343,7 @@ struct CropEditor: View {
                     working.resetGeometry()
                     aspect = .freeform
                     extending = false
+                    cornering = false
                     render()
                 }
                 Button("Cancel") { model.activeTool = nil }
@@ -409,10 +448,12 @@ struct CropEditor: View {
 
     private func render() {
         guard let d = model.decoded else { return }
-        let edits = working
+        // (With Corners on: the picture before it's squared up, larger, for the magnifier.)
+        let edits = cornering ? working.orientationOnly : working
+        let size: CGFloat = cornering ? 3000 : 1600
         renderTask?.cancel()
         renderTask = Task {
-            guard let output = await EditRenderer.shared.render(d, edits: edits, maxDimension: 1600, stage: .beforeCrop) else { return }
+            guard let output = await EditRenderer.shared.render(d, edits: edits, maxDimension: size, stage: .beforeCrop) else { return }
             guard !Task.isCancelled else { return }
             base = output.image
             baseRevision += 1
@@ -440,6 +481,10 @@ struct CropEditor: View {
 
     private func apply() {
         commitPrompt(preview: false)
+        if cornering {
+            guard commitCorners() else { return }
+            cornering = false
+        }
         var result = working
         if let c = result.crop, abs(c.minX) < 0.002, abs(c.minY) < 0.002, abs(c.width - 1) < 0.002, abs(c.height - 1) < 0.002 {
             result.crop = nil
@@ -545,6 +590,62 @@ struct CropEditor: View {
                 guard !Task.isCancelled else { return }
                 if case ExtendError.cancelled = error { return }
                 model.showToast("Couldn't generate: \(error.localizedDescription)", systemImage: "exclamationmark.triangle")
+            }
+        }
+    }
+
+    /// Corners on: the corners start where the picture's squaring up put them, or on what Vision finds.
+    /// Off: the picture is squared up to them (unless they weren't moved).
+    private func setCornering(_ on: Bool) {
+        guard let d = model.decoded else { return }
+        if on {
+            aspect = .freeform
+            cornersMoved = false
+            if let q = working.perspective {
+                corners = EditRenderer.shared.shownCorners(of: q, orientedBy: working, size: d.pixelSize)
+            } else {
+                corners = Self.startCorners
+                findCorners(quiet: true)
+            }
+            cornering = true
+        } else {
+            guard commitCorners() else { return }
+            cornering = false
+        }
+        render()
+    }
+
+    /// The corners as the picture's squaring up; false (with a note) if they don't make a shape that can be.
+    private func commitCorners() -> Bool {
+        guard cornersMoved, let d = model.decoded else { return true }
+        guard let q = EditRenderer.shared.sourceQuad(fromShown: corners, orientedBy: working, size: d.pixelSize), q.isUsable else {
+            model.showToast("Those corners cross or nearly meet: put each on its own corner", systemImage: "perspective")
+            return false
+        }
+        working.perspective = q.withTrueAspect(in: d.pixelSize, properties: d.properties)
+        working.straighten = 0
+        working.verticalTilt = nil
+        working.horizontalTilt = nil
+        working.crop = nil
+        cornersMoved = false
+        return true
+    }
+
+    /// The corners put on a page, sign or frame Vision finds in the picture as shown.
+    private func findCorners(quiet: Bool) {
+        guard let d = model.decoded else { return }
+        let edits = working.orientationOnly
+        busy = true
+        Task {
+            defer { busy = false }
+            if let proxy = await EditRenderer.shared.render(d, edits: edits, maxDimension: 1536, stage: .beforeCrop)?.image,
+               let q = await VisionServices.documentQuad(proxy) {
+                // (Still in Corners, and when it looked by itself, not after a corner was dragged meanwhile.)
+                guard cornering, !(quiet && cornersMoved) else { return }
+                corners = [q.topLeft, q.topRight, q.bottomRight, q.bottomLeft].map { CGPoint(x: $0.x, y: 1 - $0.y) }
+                cornersMoved = true
+            } else if !quiet {
+                model.showToast("Nothing square was found: drag the corners onto it", systemImage: "perspective")
             }
         }
     }

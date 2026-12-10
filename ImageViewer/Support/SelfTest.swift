@@ -6460,6 +6460,167 @@ enum SelfTest {
     /// Photos' sliders go; what's kept is all picture; the picture lands where the tilt says; turning and flipping carry the
     /// tilt along; marks and points map back onto the image; a background covers a tilted picture; the edits keep
     /// and drop the tilt as they do the straightening. (`AOK_SELFTEST_ONLY=tilt` runs just these.)
+    /// Crop's Corners and Straighten Document: a rectangle photographed from one side squared up to its true shape,
+    /// corners named as the picture shows them whatever its turns and flips.
+    private static func cornersChecks(out: URL) async {
+        let renderer = EditRenderer.shared
+        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        /// A rectangle `aspect` wide to 1 tall, turned `yaw` and `pitch` degrees, seen by a camera of `focal` pixels
+        /// on a picture `size` big: its corners there (normalized, top-left origin; top left, top right, bottom
+        /// right, bottom left).
+        func seen(aspect: Double, yaw: Double, pitch: Double, focal: Double, size: CGSize) -> [CGPoint] {
+            let a = yaw * .pi / 180, b = pitch * .pi / 180
+            let h = 1.0, w = aspect
+            return [(-w / 2, -h / 2), (w / 2, -h / 2), (w / 2, h / 2), (-w / 2, h / 2)].map { x, y in
+                // Turned about the upright axis, then tilted back, 3.2 heights away.
+                let x1 = x * cos(a), z1 = x * sin(a)
+                let y2 = y * cos(b) - z1 * sin(b), z2 = y * sin(b) + z1 * cos(b) + 3.2
+                return CGPoint(x: (focal * x1 / z2 + Double(size.width) / 2) / Double(size.width),
+                               y: (focal * y2 / z2 + Double(size.height) / 2) / Double(size.height))
+            }
+        }
+        func quad(_ c: [CGPoint]) -> Quad {
+            Quad(topLeft: CGPoint(x: c[0].x, y: 1 - c[0].y), topRight: CGPoint(x: c[1].x, y: 1 - c[1].y),
+                 bottomRight: CGPoint(x: c[2].x, y: 1 - c[2].y), bottomLeft: CGPoint(x: c[3].x, y: 1 - c[3].y))
+        }
+
+        // The shape, from the corners and the lens (and without the lens, worked out from the corners).
+        do {
+            let size = CGSize(width: 1600, height: 1200), focal = 1300.0
+            var worstKnown = 0.0, worstGuessed = 0.0, worstLooks = 0.0, unknown = 0
+            for aspect in [1.5, 0.7] {
+                for (yaw, pitch) in [(35.0, 10.0), (-50, 20), (20, -40), (0, 0), (60, 5), (-25, -25)] {
+                    let q = quad(seen(aspect: aspect, yaw: yaw, pitch: pitch, focal: focal, size: size))
+                    if let a = q.trueAspect(in: size, focal: focal) { worstKnown = max(worstKnown, abs(a / aspect - 1)) } else { unknown += 1 }
+                    if yaw != 0 || pitch != 0 {
+                        if let a = q.trueAspect(in: size, focal: nil) { worstGuessed = max(worstGuessed, abs(a / aspect - 1)) } else { unknown += 1 }
+                    }
+                    let p = [q.topLeft, q.topRight, q.bottomLeft, q.bottomRight].map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
+                    let looks = (hypot(p[0].x - p[1].x, p[0].y - p[1].y) + hypot(p[2].x - p[3].x, p[2].y - p[3].y))
+                        / (hypot(p[0].x - p[2].x, p[0].y - p[2].y) + hypot(p[1].x - p[3].x, p[1].y - p[3].y))
+                    worstLooks = max(worstLooks, abs(Double(looks) / aspect - 1))
+                }
+            }
+            check(unknown == 0 && worstKnown < 0.005 && worstGuessed < 0.03,
+                  String(format: "a rectangle seen from one side has its shape worked out from its corners: within %.2f%% with the lens known, %.1f%% without (as its sides look, off by up to %.0f%%)",
+                         worstKnown * 100, worstGuessed * 100, worstLooks * 100))
+        }
+
+        // A photo of a rectangle taken from one side, the lens in its metadata: squared up to its corners it's the
+        // rectangle's shape, its corners where the rectangle's are.
+        let folder = out.appendingPathComponent("corners")
+        try? FileManager.default.removeItem(at: folder)
+        try? FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        do {
+            let size = CGSize(width: 1600, height: 1200), focal = 1100.0, aspect = 1.5
+            let corners = seen(aspect: aspect, yaw: -50, pitch: 15, focal: focal, size: size)
+            // The rectangle: white, a red square at its top left, a blue one at its bottom right.
+            let flat = CGRect(x: 0, y: 0, width: 600, height: 400)
+            let card = CIImage(color: CIColor(red: 0.95, green: 0.95, blue: 0.95)).cropped(to: flat)
+                .composited(over: CIImage(color: .black).cropped(to: flat))
+            let marks = CIImage(color: CIColor(red: 0.9, green: 0.1, blue: 0.1)).cropped(to: CGRect(x: 0, y: 340, width: 60, height: 60))
+                .composited(over: CIImage(color: CIColor(red: 0.1, green: 0.1, blue: 0.9)).cropped(to: CGRect(x: 540, y: 0, width: 60, height: 60)))
+                .composited(over: card)
+            func v(_ p: CGPoint) -> CIVector { CIVector(x: p.x * size.width, y: (1 - p.y) * size.height) }
+            let photo = marks.applyingFilter("CIPerspectiveTransform", parameters: [
+                "inputTopLeft": v(corners[0]), "inputTopRight": v(corners[1]), "inputBottomRight": v(corners[2]), "inputBottomLeft": v(corners[3]),
+            ]).composited(over: CIImage(color: CIColor(red: 0.35, green: 0.3, blue: 0.25)).cropped(to: CGRect(origin: .zero, size: size)))
+            let url = folder.appendingPathComponent("Slanted card.jpg")
+            guard let cg = renderer.context.createCGImage(photo, from: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: sRGB),
+                  let dest = CGImageDestinationCreateWithURL(url as CFURL, "public.jpeg" as CFString, 1, nil) else { throw RemovalError.failed }
+            let f35 = focal / Double(hypot(size.width, size.height)) * 43.27
+            CGImageDestinationAddImage(dest, cg, [kCGImagePropertyExifDictionary: [kCGImagePropertyExifFocalLenIn35mmFilm: Int(f35.rounded())],
+                                                  kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
+            guard CGImageDestinationFinalize(dest), let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false),
+                  let q = renderer.sourceQuad(fromShown: corners, orientedBy: EditState(), size: d.pixelSize) else { throw RemovalError.failed }
+            func squared(_ q: Quad) -> (aspect: Double, marks: Bool)? {
+                var e = EditState()
+                e.perspective = q
+                guard let image = renderer.renderSync(d, edits: e, maxDimension: nil)?.image else { return nil }
+                let w = image.width, h = image.height
+                var px = [UInt8](repeating: 0, count: w * h * 4)
+                CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: sRGB,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                func at(_ x: Double, _ y: Double) -> (Int, Int, Int) {
+                    let i = (Int(y * Double(h - 1)) * w + Int(x * Double(w - 1))) * 4
+                    return (Int(px[i]), Int(px[i + 1]), Int(px[i + 2]))
+                }
+                let red = at(0.05, 0.07), blue = at(0.95, 0.93), white = at(0.5, 0.5)
+                return (Double(w) / Double(h), red.0 > 150 && red.2 < 90 && blue.2 > 150 && blue.0 < 90 && white.0 > 200 && white.2 > 200)
+            }
+            let shaped = q.withTrueAspect(in: d.pixelSize, properties: d.properties)
+            guard let true_ = squared(shaped), let plain = squared(q) else { throw RemovalError.failed }
+            check(shaped.aspect != nil && abs(true_.aspect / aspect - 1) < 0.02 && true_.marks && abs(plain.aspect / aspect - 1) > 0.05,
+                  String(format: "a card photographed from one side, squared up to its corners, is its own shape (%.3f for %.1f; %.3f as its sides look) with its corners where they belong",
+                         true_.aspect, aspect, plain.aspect))
+        } catch {
+            check(false, "make and square up a slanted card")
+        }
+
+        // Turned or flipped, the corners put on the picture as it's shown square it up as it's shown: what's at
+        // its top left is at the result's top left.
+        do {
+            let size = CGSize(width: 400, height: 300)
+            let colors: [CIColor] = [CIColor(red: 0.9, green: 0.1, blue: 0.1), CIColor(red: 0.1, green: 0.8, blue: 0.1),
+                                     CIColor(red: 0.1, green: 0.1, blue: 0.9), CIColor(red: 0.9, green: 0.85, blue: 0.1)]
+            // Top left red, top right green, bottom right blue, bottom left yellow (Core Image's y up).
+            let rects = [CGRect(x: 0, y: 150, width: 200, height: 150), CGRect(x: 200, y: 150, width: 200, height: 150),
+                         CGRect(x: 200, y: 0, width: 200, height: 150), CGRect(x: 0, y: 0, width: 200, height: 150)]
+            let picture = zip(colors, rects).map { CIImage(color: $0).cropped(to: $1) }.reduce(CIImage.empty()) { $1.composited(over: $0) }
+            let url = folder.appendingPathComponent("Quarters.png")
+            guard let cg = renderer.context.createCGImage(picture, from: CGRect(origin: .zero, size: size), format: .RGBA8, colorSpace: sRGB),
+                  (try? ImageWriter.write(cg, to: url, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)) != nil,
+                  let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false) else { throw RemovalError.failed }
+            func cornerColors(_ e: EditState) -> [Int]? {
+                guard let image = renderer.renderSync(d, edits: e, maxDimension: nil)?.image else { return nil }
+                let w = image.width, h = image.height
+                var px = [UInt8](repeating: 0, count: w * h * 4)
+                CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: sRGB,
+                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                // Which of the four colors is at each corner (top left, top right, bottom right, bottom left; rows top-down).
+                return [(0.15, 0.15), (0.85, 0.15), (0.85, 0.85), (0.15, 0.85)].map { x, y in
+                    let i = (Int(y * Double(h - 1)) * w + Int(x * Double(w - 1))) * 4
+                    let c = (Double(px[i]) / 255, Double(px[i + 1]) / 255, Double(px[i + 2]) / 255)
+                    return colors.indices.min { a, b in
+                        let p = colors[a], q = colors[b]
+                        return abs(p.red - c.0) + abs(p.green - c.1) + abs(p.blue - c.2) < abs(q.red - c.0) + abs(q.green - c.1) + abs(q.blue - c.2)
+                    } ?? -1
+                }
+            }
+            let shown = [CGPoint(x: 0.08, y: 0.1), CGPoint(x: 0.9, y: 0.06), CGPoint(x: 0.94, y: 0.92), CGPoint(x: 0.05, y: 0.88)]
+            var wrong: [String] = [], roundTrip = 0.0
+            for turns in 0..<4 {
+                for (flipH, flipV) in [(false, false), (true, false), (false, true)] {
+                    var o = EditState()
+                    o.quarterTurns = turns
+                    o.flipHorizontal = flipH
+                    o.flipVertical = flipV
+                    guard let q = renderer.sourceQuad(fromShown: shown, orientedBy: o, size: d.pixelSize) else { wrong.append("\(turns)"); continue }
+                    let back = renderer.shownCorners(of: q, orientedBy: o, size: d.pixelSize)
+                    roundTrip = max(roundTrip, zip(back, shown).map { Double(hypot($0.x - $1.x, $0.y - $1.y)) }.max() ?? 1)
+                    var e = o
+                    e.perspective = q
+                    let seenThen = cornerColors(o), squaredUp = cornerColors(e)
+                    if seenThen == nil || seenThen != squaredUp || !q.isUsable { wrong.append("\(turns) turns\(flipH ? ", flipped across" : "")\(flipV ? ", flipped over" : "")") }
+                }
+            }
+            check(wrong.isEmpty && roundTrip < 1e-6,
+                  "corners put on a turned or flipped picture square it up as it's shown (\(wrong.isEmpty ? "all 12 ways" : "wrong: " + wrong.joined(separator: "; ")); there and back within \(roundTrip))")
+        } catch {
+            check(false, "make the picture in quarters")
+        }
+
+        // Kept edits from before the shape was kept still open as they were; crossed corners aren't taken.
+        let old = try? JSONDecoder().decode(Quad.self, from: Data(#"{"topLeft":[0.1,0.9],"topRight":[0.9,0.9],"bottomRight":[0.9,0.1],"bottomLeft":[0.1,0.1]}"#.utf8))
+        var kept = old
+        kept?.aspect = 1.25
+        let again = kept.flatMap { try? JSONEncoder().encode($0) }.flatMap { try? JSONDecoder().decode(Quad.self, from: $0) }
+        let crossed = Quad(topLeft: CGPoint(x: 0.1, y: 0.9), topRight: CGPoint(x: 0.9, y: 0.1), bottomRight: CGPoint(x: 0.9, y: 0.9), bottomLeft: CGPoint(x: 0.1, y: 0.1))
+        let tiny = Quad(topLeft: CGPoint(x: 0.5, y: 0.51), topRight: CGPoint(x: 0.51, y: 0.51), bottomRight: CGPoint(x: 0.51, y: 0.5), bottomLeft: CGPoint(x: 0.5, y: 0.5))
+        check(old != nil && old?.aspect == nil && old?.isUsable == true && again?.aspect == 1.25 && !crossed.isUsable && !tiny.isUsable,
+              "a squaring up kept before its shape was opens as it was, one with its shape keeps it, and crossed or tiny corners aren't taken")
+    }
+
     private static func tiltChecks(decodedByName: [String: DecodedImage], out: URL) async {
         let renderer = EditRenderer.shared
         func bitmap(_ image: CIImage, _ rect: CGRect) -> [UInt8] {
@@ -7026,6 +7187,13 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "corners" {
+            print("\n[Corners]")
+            await cornersChecks(out: out)
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "tilt" {
             print("\n[Vertical and Horizontal]")
             await tiltChecks(decodedByName: decodedByName, out: out)
@@ -7140,6 +7308,8 @@ enum SelfTest {
         // 3. Export with metadata stripping.
         print("\n[Vertical and Horizontal]")
         await tiltChecks(decodedByName: decodedByName, out: out)
+        print("\n[Corners]")
+        await cornersChecks(out: out)
 
         print("\n[Export]")
         if let d = decodedByName["rotated-exif6.jpg"], let rendered = EditRenderer.shared.renderSync(d, edits: EditState(), maxDimension: 300) {

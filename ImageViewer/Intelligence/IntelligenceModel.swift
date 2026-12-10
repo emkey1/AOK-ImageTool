@@ -650,7 +650,7 @@ final class IntelligenceModel {
             let small = await VisionServices.downscaled(image, maxDimension: 1536)
             guard let quad = await VisionServices.documentQuad(small) else { throw VisionError.noDocument }
             self?.viewer?.updateEdits("Straighten Document", of: d.url) {
-                $0.perspective = quad
+                $0.perspective = quad.withTrueAspect(in: d.pixelSize, properties: d.properties)
                 $0.crop = nil
                 $0.straighten = 0
                 $0.verticalTilt = nil
