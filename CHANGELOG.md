@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.14.0
 
 - **Remove Reflections: select the reflection itself.** For a reflection brighter than what's behind the glass (a light shirt reflected over the sea), which the model takes for the scene, choose **Reflection** at the bottom left and click the reflection, or paint over or circle it: the light it adds is taken off. It's measured against the scene round the selection (how bright that is, carried in across it), taken off smoothly so the photo's own fine detail stays, and held to about the darkest light near each spot. It needs no model. A bright thing under the selection that isn't round it (a white boat) is darkened as if it were reflection: select round it, or ease it with Strength. **Glass**, painting over the glass for the model, works as before.
 - **The sidebar opens only when asked.** A press or a stroke near the window's left edge, such as painting what to remove, could pull the closed sidebar open. It no longer opens while a mouse button is held, and isn't spring-loaded; its toolbar button, the View menu and its shortcut open it as before.
