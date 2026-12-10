@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- **Remove Reflections: select the reflection itself.** For a reflection brighter than what's behind the glass (a light shirt reflected over the sea), which the model takes for the scene, choose **Reflection** at the bottom left and click the reflection, or paint over or circle it: the light it adds is taken off. It's measured against the scene round the selection (how bright that is, carried in across it), taken off smoothly so the photo's own fine detail stays, and held to about the darkest light near each spot. It needs no model. A bright thing under the selection that isn't round it (a white boat) is darkened as if it were reflection: select round it, or ease it with Strength. **Glass**, painting over the glass for the model, works as before.
+- **The sidebar opens only when asked.** A press or a stroke near the window's left edge, such as painting what to remove, could pull the closed sidebar open. It no longer opens while a mouse button is held, and isn't spring-loaded; its toolbar button, the View menu and its shortcut open it as before.
+
 ## 1.13.0
 
 - **Remove Reflections.** A new tool in the Intelligence menu and panel takes what a window, a shop window or a glass case reflected off a photo taken through it: your hand or phone against the glass, the street behind you. Paint over the glass (or circle it, or click **Whole Picture** for a photo taken entirely through glass); **Strength** eases the last step, and **Done** saves a copy, “*name* (Reflections Removed)”, stacked on the original (or, with its switch in Settings › Editing › Copies off, an edit). It uses DSIT, from the XReflection toolbox (Apache 2.0), converted to Core ML: a download of about 610 MB the first time, on Apple silicon. The model works on the painted area with room round it, at no more than 768 pixels across; what it says the glass added is taken off the photo at its own size, so the scene behind keeps its detail, only light is taken away, and nothing changes beyond the soft edge of what's painted. Where there's no glass it can take a sharp shadow or a distant haze for a reflection, which is why it works only where you paint.

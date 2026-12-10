@@ -17,6 +17,7 @@ nonisolated enum PrefKey {
     static let reflectionBrush = "reflectionBrush"
     static let selectionLook = "selectionLook"
     static let cloneHeals = "cloneHeals"
+    static let reflectionSelects = "reflectionSelects"
     static let checkerboard = "checkerboardForTransparency"
     static let upscaleSmallImages = "upscaleSmallImages"
     static let aiEnhanceEnlarged = "aiEnhanceEnlarged"
@@ -189,6 +190,8 @@ nonisolated enum Prefs {
 
     /// Clone & Heal blends what it copies into where it goes (Heal), rather than copying it as it is.
     static var cloneHeals: Bool { bool(PrefKey.cloneHeals, true) }
+    /// Remove Reflections takes off a reflection selected itself (not the glass painted over).
+    static var reflectionSelects: Bool { bool(PrefKey.reflectionSelects, false) }
 
     /// Remove Objects' brush diameter, in points on screen.
     static var removalBrush: Double {

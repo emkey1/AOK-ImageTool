@@ -330,7 +330,7 @@
 <p>It works on any Mac, without a download. Like removals, lifts are made on the photo itself, so cropping, turning, extending or adjusting it afterwards keeps them; on a Live Photo they make it a still.</p>
 
 <h2 id="reflections">Removing reflections</h2>
-<p><b>Intelligence › Remove Reflections…</b> (or <b>Remove Reflections…</b> in the Intelligence panel) takes what a window, a shop window or a glass case reflected off a photo taken through it: your own hand or phone, the street behind you, the lights of the room you stood in. It uses <b>DSIT</b>, an <a href="#model">image model</a> that runs on this Mac; the first time, the app offers to download it.</p>
+<p><b>Intelligence › Remove Reflections…</b> (or <b>Remove Reflections…</b> in the Intelligence panel) takes what a window, a shop window or a glass case reflected off a photo taken through it: your own hand or phone, the street behind you, the lights of the room you stood in. There are two ways to work, chosen at the bottom left: <b>Glass</b>, where you paint over the glass and a model finds the reflection, and <b>Reflection</b>, where you select the reflection itself (<a href="#reflectionitself">below</a>), for one the model takes for the scene. Glass uses <b>DSIT</b>, an <a href="#model">image model</a> that runs on this Mac; the first time, the app offers to download it.</p>
 <ul>
   <li><b>Paint over the glass</b> where the reflection is (<kbd>[</kbd> and <kbd>]</kbd>, or the slider, size the brush), or <b>circle</b> an area to take everything inside it. You needn't follow the reflection's edge: what's behind the glass comes through as it was, and only the reflection is taken off.</li>
   <li><b>Whole Picture</b> does the whole photo at once (all of it that shows, inside a crop), for one taken entirely through glass.</li>
@@ -344,7 +344,16 @@
   <li><b>A small reflection in a large area</b> can be missed, since a large area is seen smaller: paint over it on its own.</li>
   <li>Only light the glass added is taken off. Where a reflection was so bright that nothing behind it shows, there's nothing to bring back.</li>
 </ul>
-<p>It needs Apple silicon and the model (about 610 MB). Like removals, what it takes off is part of the photo itself, so cropping, turning, extending or adjusting it afterwards keeps that; on a Live Photo it makes it a still.</p>
+<h3 id="reflectionitself">Selecting the reflection itself</h3>
+<p>A reflection brighter than what's behind the glass, such as a light shirt reflected over the sea, can be taken for the scene: the model leaves it, and may take the real view for the reflection instead. Choose <b>Reflection</b> and select the reflection itself:</p>
+<ul>
+  <li><b>Click it</b> to select it the way <a href="#remove">Remove Objects</a> finds an object (outlined while it's worked on), or <b>paint over it</b>, or <b>circle</b> it to take everything inside. A click doesn't always find a see-through reflection; then paint it.</li>
+  <li><b>Keep to the reflection.</b> What's round the selection is what it goes by: how bright the scene there is, carried in across the selection, is what the scene under it should be, and the light above that is the reflection, taken off. A reflection's edge left out of the selection stays as a line.</li>
+  <li>What's taken off is smooth, so the photo's own fine detail stays: the texture of the sea, the windows of a town. The reflection's own sharpest detail stays too, faintly (a reflected shirt's folds). What's taken off is held to about the darkest light near each spot, since a reflection can't have added more, so bright parts of the scene under it aren't left black.</li>
+  <li><b>A bright thing under the selection</b> that isn't round it, such as a white boat or a house, is taken for part of the reflection and darkened; so is the selection near something bright that crosses its edge. Select round it, or ease it with <b>Strength</b>.</li>
+</ul>
+<p>Steps, Strength, Original and Done work as with the glass, and the two ways can be mixed on one photo. Selecting needs no model.</p>
+<p>It needs Apple silicon, and Glass needs the model (about 610 MB). Like removals, what it takes off is part of the photo itself, so cropping, turning, extending or adjusting it afterwards keeps that; on a Live Photo it makes it a still.</p>
 
 <h2 id="newimage">New images from a description</h2>
 <p><b>File › New Image from Description…</b> <kbd>⇧⌘N</kbd> (or <b>New Image from Description…</b> in the Intelligence panel's Create section) paints a picture you describe, on this Mac: “a lighthouse on a rocky coast at sunset”, “a red fox in fresh snow”, “a watercolor of a sailboat”.</p>

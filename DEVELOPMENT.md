@@ -1078,6 +1078,19 @@ maps (skin, shade, sun, protect, within, support, up). The self-test's face chec
 of the shade, the hair, sunlit skin; a face on its side); finding the face is Vision's
 part and isn't covered there.
 
+The **Reflection** way (the editor's `selectsReflection`, `PrefKey.reflectionSelects`) is `ObjectRemover.liftReflection`
+(`Fill/ReflectionLift.swift`), with no model: the selection is the reflection itself (a click found by Vision as Remove
+Objects finds an object, or a soft stroke). Over the selection and a margin, at a scale where its smoothing is 4 pixels
+(0.3% of the picture's long side), in linear light: the photo's blur over the selection, less the blur of what's
+round it carried in across it (push-pull), is the reflection, capped by the smoothed local minimum (radius 1.5 σ) so a
+bright thing under it isn't left black. That's subtracted at full size by `takingOff`, shared with DSIT's path.
+Blurs and the minimum are vImage (`Planes`), as the Debug build's plain Swift loops took 11 s. Tried and not taken
+(`build/reflection-lab/tools/liftlab.py`): measuring by the darkest light alone (keeps a bright boat, leaves most of a
+reflected shirt), and capping by a wider minimum (the same trade). Its limit is that: a bright thing under the
+selection, or crossing its edge, is taken for reflection. `-extendTest -liftReflection <image> <mask.png> <out.png>
+[hdr]` runs it; the `reflection` group checks a known answer over the harbor's water (needing no model) and that a
+whole-picture selection is declined.
+
 **Remove Reflections** is the editor's `.reflection` mode and `ObjectRemover.removeReflections` (`Fill/Reflections.swift`).
 A stroke (or Whole Picture) is a soft mask. The model sees the mask's bounds with a tenth of their size round them, at
 least 512 px a side (moved inward at the picture's edge, not cut short), scaled to fit 768 and mirrored out to the

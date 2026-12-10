@@ -275,6 +275,29 @@ enum ExtendLab {
             }
             exit(0)
         }
+        // `-extendTest -liftReflection <image> <mask.png> <out.png> [hdr]`: Remove Reflections' other way, the
+        // reflection selected (white in the mask, any size: it's scaled to the picture) and its light taken off.
+        if let i = args.firstIndex(of: "-liftReflection"), i + 3 < args.count {
+            let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 3])
+            guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: args.contains("hdr")),
+                  let drawn = CIImage(contentsOf: URL(fileURLWithPath: args[i + 2]), options: [.colorSpace: NSNull()]) else { exit(1) }
+            let size = d.pixelSize
+            let mask = drawn.transformed(by: CGAffineTransform(scaleX: size.width / drawn.extent.width, y: size.height / drawn.extent.height))
+                .cropped(to: CGRect(origin: .zero, size: size))
+            let t0 = Date()
+            do {
+                let removal = try await ObjectRemover.liftReflection(d, after: [], mask: mask)
+                var e = EditState()
+                e.removals = [removal]
+                guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
+                try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                print(String(format: "%d×%d (HDR %@) in %.1f s", made.width, made.height, d.isHDR ? "yes" : "no", Date().timeIntervalSince(t0)))
+            } catch {
+                print("failed:", error.localizedDescription)
+                exit(1)
+            }
+            exit(0)
+        }
         // `-extendTest -clone <image> <out.png> <from x> <from y> <to x> <to y> <radius> [copy] [hdr]`: Clone & Heal
         // paints a square dab with a soft edge (normalized, top-left origin; half its side in fractions of the width)
         // with what's at "from".

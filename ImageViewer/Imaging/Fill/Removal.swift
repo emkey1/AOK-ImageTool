@@ -39,6 +39,8 @@ nonisolated enum RemovalError: LocalizedError {
     case noShadow, tooLittlePainted, nothingSunlit
     /// Remove Shadows on a face: no shadow across it that it can be sure of, after a click on it or under paint.
     case noFaceShadow, noFaceShadowPainted
+    /// Remove Reflections, a selected reflection: too little of the scene round what's selected to go by.
+    case noSceneAround
 
     var errorDescription: String? {
         switch self {
@@ -51,6 +53,7 @@ nonisolated enum RemovalError: LocalizedError {
         case .nothingSunlit: "That shadow has nothing in the sun beside it to go by. Paint over a shadow that lies on something sunlit, first."
         case .noFaceShadow: "No clear shadow was found across this face. If part of it is in shade, paint over that part."
         case .noFaceShadowPainted: "No shadow was found on this face under the paint. Paint only the shaded skin, leaving some sunlit skin unpainted."
+        case .noSceneAround: "Select only the reflection: the scene round it is what it goes by."
         }
     }
 }

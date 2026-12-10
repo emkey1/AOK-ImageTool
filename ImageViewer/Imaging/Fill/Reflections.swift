@@ -73,9 +73,20 @@ extension ObjectRemover {
 
         // The reflection: what the model took away, in linear light, none of it negative.
         let reflection = reflectionLayer(seen: seen, clean: clean.pixels, count: sw * sh)
-        let layer = reflection.withUnsafeBytes { Data($0) }
+        return try takingOff(reflection, width: sw, height: sh, from: source, rect: rect, cover: mask, decoded: decoded)
+    }
+
+    /// `layer` (the light a reflection added over `rect`: linear RGBA floats, opaque, rows top-down, at
+    /// `width` × `height`), scaled up to `rect` and subtracted from `source` at its own size; the result is a
+    /// removal showing where `cover` (white; the image's own pixels) is.
+    static func takingOff(_ layer: [Float], width sw: Int, height sh: Int, from source: CIImage, rect: CGRect, cover: CIImage,
+                          decoded: DecodedImage) throws -> Removal {
+        let renderer = EditRenderer.shared
+        let full = source.extent
+        let w = Int(rect.width), h = Int(rect.height)
+        let data = layer.withUnsafeBytes { Data($0) }
         let linear = CGColorSpace(name: CGColorSpace.linearSRGB)!
-        let lifted = CIImage(bitmapData: layer, bytesPerRow: sw * 16, size: CGSize(width: sw, height: sh), format: .RGBAf, colorSpace: linear)
+        let lifted = CIImage(bitmapData: data, bytesPerRow: sw * 16, size: CGSize(width: sw, height: sh), format: .RGBAf, colorSpace: linear)
             // (Core Image reads the rows top-down, as they are.)
             .clampedToExtent()
             .transformed(by: CGAffineTransform(scaleX: rect.width / CGFloat(sw), y: rect.height / CGFloat(sh)))
@@ -89,8 +100,8 @@ extension ObjectRemover {
         let space = CGColorSpaceCreateCopyWithStandardRange(renderer.outputColorSpace(for: decoded))
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         renderer.context.render(result, toBitmap: &pixels, rowBytes: w * 4, bounds: rect, format: .RGBA8, colorSpace: space)
-        let cover = renderer.context.renderGray(mask, bounds: rect)
-        guard let made = patch(pixels, cover: cover, width: w, height: h, space: space) else { throw RemovalError.failed }
+        let shows = renderer.context.renderGray(cover, bounds: rect)
+        guard let made = patch(pixels, cover: shows, width: w, height: h, space: space) else { throw RemovalError.failed }
         let path = try RemovalStore.save(made)
         return Removal(path: path, rect: CGRect(x: rect.minX / full.width, y: 1 - rect.maxY / full.height,
                                                 width: rect.width / full.width, height: rect.height / full.height))

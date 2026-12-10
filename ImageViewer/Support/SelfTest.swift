@@ -5643,10 +5643,6 @@ enum SelfTest {
         check(small.width >= 512 && small.height >= 512 && small.contains(mark) && full.contains(small) && big.contains(wide) && full.contains(big),
               "the model sees room round what's painted, within the picture (\(small), \(big))")
 
-        guard ReflectionModel.isInstalled else {
-            print("  – Remove Reflections' model isn't installed, so the rest is skipped")
-            return
-        }
         guard let harbor = decodedByName["Harbor Village.heic"], let street = decodedByName["Rainy Street.heic"] else {
             check(false, "open Harbor Village and Rainy Street for Remove Reflections")
             return
@@ -5718,6 +5714,81 @@ enum SelfTest {
         }
         let all = 0..<side
         let whole = CIImage(color: .white).cropped(to: CGRect(x: 0, y: 0, width: side, height: side))
+
+        // A reflection selected itself (no model): a bright, soft one, brighter than the scene where it lies (as a
+        // reflected shirt over the sea: a tenth to a fifth of white, added), in an oval over the harbor's water.
+        // Its light comes off inside, nothing changes well outside it, and nothing under it is left black. (It's
+        // measured against the scene round it, so a bright thing under the selection, or crossing its edge, is
+        // taken for reflection too: over the boats it does much less. That's the Guide's warning.)
+        do {
+            let (cx, cy, rx, ry) = (Double(side) * 0.75, Double(side) * 0.72, Double(side) * 0.1, Double(side) * 0.12)
+            func inOval(_ x: Int, _ y: Int, by: Double = 0) -> Bool {
+                pow((Double(x) - cx) / (rx + by), 2) + pow((Double(y) - cy) / (ry + by), 2) < 1
+            }
+            var bright = want
+            for y in 0..<side {
+                for x in 0..<side where inOval(x, y) {
+                    for c in 0..<3 {
+                        let i = (y * side + x) * 4 + c
+                        // (Soft folds, broader than the lift's own smoothing, as a reflection out of focus is.)
+                        let fold = 0.5 + 0.5 * sin(Double(x) / 23 + Double(c)) * cos(Double(y) / 31)
+                        bright[i] = encoded(linear(want[i]) + 0.12 + 0.1 * fold)
+                    }
+                }
+            }
+            let oval = CIImage(cgImage: CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
+                                                  space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue).map { ctx -> CGImage in
+                ctx.setFillColor(gray: 1, alpha: 1)
+                ctx.fillEllipse(in: CGRect(x: cx - rx - 1, y: Double(side) - cy - ry - 1, width: 2 * rx + 2, height: 2 * ry + 2))
+                return ctx.makeImage()!
+            }!)
+            let shiny = folder.appendingPathComponent("Shiny.png").standardizedFileURL
+            guard let cg = CGContext(data: &bright, width: side, height: side, bitsPerComponent: 8, bytesPerRow: side * 4, space: sRGB,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)?.makeImage(),
+                  (try? ImageWriter.write(cg, to: shiny, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)) != nil,
+                  let sd = try? ImageDecoder.decode(url: shiny, page: 0, allowHDR: false) else {
+                check(false, "make the picture with a bright reflection")
+                throw RemovalError.failed
+            }
+            let removal = try await ObjectRemover.liftReflection(sd, after: [], mask: oval)
+            var e = EditState()
+            e.removals = [removal]
+            guard let got = (EditRenderer.shared.renderSync(sd, edits: e, maxDimension: nil)?.image).map(pixels) else { throw RemovalError.failed }
+            var inside = (was: 0.0, now: 0.0, n: 0), holes = 0, outsideLargest = 0
+            for y in 0..<side {
+                for x in 0..<side {
+                    for c in 0..<3 {
+                        let i = (y * side + x) * 4 + c
+                        if inOval(x, y, by: -6) {
+                            let a = Double(Int(bright[i]) - Int(want[i])), b = Double(Int(got[i]) - Int(want[i]))
+                            inside.was += a * a; inside.now += b * b; inside.n += 1
+                            if Int(got[i]) < Int(want[i]) - 60 { holes += 1 }
+                        } else if !inOval(x, y, by: 16) {
+                            outsideLargest = max(outsideLargest, abs(Int(got[i]) - Int(bright[i])))
+                        }
+                    }
+                }
+            }
+            let db = { (sum: Double) in 10 * log10(255 * 255 / max(1e-9, sum / Double(max(1, inside.n)))) }
+            check(db(inside.now) > db(inside.was) + 6 && outsideLargest <= 1 && Double(holes) < 0.005 * Double(inside.n),
+                  String(format: "a bright reflection selected itself has its light taken off (%.1f dB from the scene under it, %.1f before), nothing changes away from it (by %d at most), and nothing under it goes black (%d values)",
+                         db(inside.now), db(inside.was), outsideLargest, holes))
+        } catch {
+            check(false, "take off a selected reflection: \(error.localizedDescription)")
+        }
+        // All of the picture selected: there's nothing round it to go by, and it says so.
+        do {
+            _ = try await ObjectRemover.liftReflection(d, after: [], mask: whole)
+            check(false, "selecting the whole picture as the reflection is declined")
+        } catch {
+            check((error as? RemovalError).map { if case .noSceneAround = $0 { true } else { false } } == true,
+                  "selecting the whole picture as the reflection is declined: \(error.localizedDescription)")
+        }
+
+        guard ReflectionModel.isInstalled else {
+            print("  – Remove Reflections' model isn't installed, so the rest is skipped")
+            return
+        }
         var wholeRemoval: Removal?
         if let removal = try? await ObjectRemover.removeReflections(d, after: [], mask: whole), let got = made(removal) {
             wholeRemoval = removal

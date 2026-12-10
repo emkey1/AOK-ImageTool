@@ -20,8 +20,10 @@ private struct RemovalMark: @unchecked Sendable {
     /// Remove Shadows: the shadow at this point lifted (normalized, top-left origin, in the image as decoded), or
     /// with `painted`, the one `mask` marks.
     var shadow: ShadowStep? = nil
-    /// Remove Reflections: what the glass under `mask` reflected is taken off it.
+    /// Remove Reflections: what the glass under `mask` reflected is taken off it; with `selectedReflection`,
+    /// `mask` is the reflection itself, and the light it adds is taken off.
     var reflection = false
+    var selectedReflection = false
 }
 
 private struct ShadowStep {
@@ -59,7 +61,8 @@ private final class RemovalProgress {
 /// in it is redrawn as it would look in the sun, from samples of the same surfaces in shade and in sun.
 ///
 /// Remove Reflections takes what a window reflected off it: paint over the glass (or take the whole picture), and
-/// a model made for it works out the reflection and takes it away there.
+/// a model made for it works out the reflection and takes it away there. Or, for a reflection the model takes for
+/// the scene, select the reflection itself (click it, or paint over it) and the light it adds is taken off.
 struct RemoveObjectsEditor: View {
     enum Mode { case remove, change, clone, shadow, reflection }
 
@@ -120,6 +123,8 @@ struct RemoveObjectsEditor: View {
     @State private var strength: Double = 1
     @State private var generateInstalled = GenerativeModel.isInstalled
     @State private var reflectionInstalled = ReflectionModel.isInstalled
+    /// Remove Reflections: the reflection is selected itself, rather than the glass painted over.
+    @State private var selectsReflection = Prefs.reflectionSelects
     /// What the tool is busy with, when it's not a removal.
     @State private var activity: String?
 
@@ -409,9 +414,17 @@ struct RemoveObjectsEditor: View {
                 if pickingSource { return pickingSource = false }
                 guard !busy, !stroke.isEmpty else { return }
                 if mode == .clone { return cloneStroke() }
-                // (Remove Reflections: a click is a dab of the brush.)
-                if mode == .reflection { return reflectionStroke() }
                 let travel = hypot(value.location.x - value.startLocation.x, value.location.y - value.startLocation.y)
+                // (Remove Reflections on the glass: a click is a dab of the brush. On the reflection itself, a click
+                // finds it, as Remove Objects finds an object.)
+                if mode == .reflection {
+                    if selectsReflection, travel < 3, stroke.count < 4, let p = stroke.first {
+                        stroke = []
+                        guard (0...1).contains(p.x), (0...1).contains(p.y) else { return }
+                        return selectReflection(at: p)
+                    }
+                    return reflectionStroke()
+                }
                 let option = NSEvent.modifierFlags.contains(.option)
                 if travel < 3, stroke.count < 4, let p = stroke.first {
                     stroke = []
@@ -471,6 +484,14 @@ struct RemoveObjectsEditor: View {
     }
 
     private var reflectionHint: String {
+        if selectsReflection {
+            if busy { return activity ?? "Taking off the reflection's light…" }
+            if showOriginal { return "The original. Turn off Original to keep going." }
+            guard !removals.isEmpty else {
+                return "Click the reflection itself, or paint over it (circle it to take all inside). Leave the scene round it unpainted: the light is measured by it."
+            }
+            return "Done there. Strength eases the last one, ⌘Z takes it back; select more of the reflection to go on."
+        }
         if busy { return "Taking the reflection off the glass…" }
         if showOriginal { return "The original. Turn off Original to keep going." }
         guard reflectionInstalled else {
@@ -650,13 +671,21 @@ struct RemoveObjectsEditor: View {
 
     @ViewBuilder
     private var reflectionControls: some View {
-        Label("Paint over the glass", systemImage: "window.casement")
-            .foregroundStyle(.secondary)
-            .help("Paint over a window or a glass case (circle it to take all inside). Only what's painted changes: elsewhere, shadows and haze could be taken for a reflection.")
-        Button("Whole Picture") { removeReflectionsEverywhere() }
-            .disabled(busy || showOriginal || !reflectionInstalled)
-            .help("Take the reflections off the whole picture, for a photo taken entirely through glass")
-        if !reflectionInstalled && GenerativeModel.isSupported {
+        Picker("Select", selection: Binding(get: { selectsReflection }, set: { selectsReflection = $0; Prefs.setBool($0, PrefKey.reflectionSelects) })) {
+            Text("Glass").tag(false)
+            Text("Reflection").tag(true)
+        }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .frame(width: 170)
+        .disabled(busy)
+        .help("Glass: paint over the glass, and a model finds what it reflected there (best for faint reflections). Reflection: click the reflection itself, or paint over it, and the light it adds is taken off (for a bright one the model takes for the scene).")
+        if !selectsReflection {
+            Button("Whole Picture") { removeReflectionsEverywhere() }
+                .disabled(busy || showOriginal || !reflectionInstalled)
+                .help("Take the reflections off the whole picture, for a photo taken entirely through glass")
+        }
+        if !selectsReflection && !reflectionInstalled && GenerativeModel.isSupported {
             Button("Get the Model…") { model.offerDownload(.reflections) {} }
                 .controlSize(.small)
                 .help("Remove Reflections uses \(ReflectionModel.displayName), which runs on this Mac (a one-time download of \(DownloadableModel.reflections.formattedSize))")
@@ -822,7 +851,9 @@ struct RemoveObjectsEditor: View {
                 }
                 var removal: Removal
                 var mark = mark
-                if mark.reflection {
+                if mark.selectedReflection {
+                    removal = try await ObjectRemover.liftReflection(d, after: earlier, mask: mark.mask)
+                } else if mark.reflection {
                     removal = try await ObjectRemover.removeReflections(d, after: earlier, mask: mark.mask)
                 } else if let shadow = mark.shadow {
                     let lifted = try await ObjectRemover.liftShadow(d, after: earlier, at: shadow.point, painted: shadow.painted ? mark.mask : nil, learned: shadowLearned)
@@ -987,10 +1018,11 @@ struct RemoveObjectsEditor: View {
 
     // MARK: Remove Reflections
 
-    /// A stroke (or a dab): the glass painted over, soft-edged; a loop takes everything inside it.
+    /// A stroke (or a dab): the glass painted over (or the reflection itself), soft-edged; a loop takes everything
+    /// inside it.
     private func reflectionStroke() {
         guard let picture else { return stroke = [] }
-        guard reflectionInstalled else {
+        guard reflectionInstalled || selectsReflection else {
             stroke = []
             return model.offerDownload(.reflections) {}
         }
@@ -1002,7 +1034,34 @@ struct RemoveObjectsEditor: View {
         let size = CGSize(width: w, height: h)
         let soft = CIImage(cgImage: painted, options: [.colorSpace: NSNull()]).clampedToExtent()
             .applyingGaussianBlur(sigma: max(1, diameter * 0.1)).cropped(to: CGRect(origin: .zero, size: size))
-        remove(RemovalMark(mask: sourceMask(soft), grow: 0, reflection: true))
+        remove(RemovalMark(mask: sourceMask(soft), grow: 0, reflection: true, selectedReflection: selectsReflection))
+    }
+
+    /// A click on a reflection: found as Remove Objects finds an object, outlined while its light is taken off.
+    private func selectReflection(at p: CGPoint) {
+        guard let picture else { return }
+        busy = true
+        activity = "Finding the reflection…"
+        message = nil
+        let point = CGPoint(x: p.x, y: 1 - p.y)   // Vision: lower-left origin
+        task = Task {
+            var found: CIImage?
+            if #available(macOS 27, *), let refined = try? await VisionServices.objectMask(for: picture, included: [point], excluded: []) {
+                found = refined
+            } else {
+                found = try? await VisionServices.instanceMask(for: picture, at: point)
+            }
+            busy = false
+            activity = nil
+            guard !Task.isCancelled else { return }
+            let size = CGSize(width: picture.width, height: picture.height)
+            guard let found, VisionServices.maskBounds(Self.fitted(found, to: size), imageSize: size) != nil else {
+                return message = "No reflection was found there. Paint over it instead."
+            }
+            let mask = Self.fitted(found, to: size)
+            outline = Self.highlight(mask, size: size)
+            remove(RemovalMark(mask: sourceMask(mask), grow: 0, reflection: true, selectedReflection: true))
+        }
     }
 
     /// The whole picture, for one taken entirely through glass.
