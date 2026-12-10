@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.15.0
 
 - **Crop: Corners.** Square up something photographed from one side, such as a framed picture on a wall, a page or a sign, by its four corners. Turn on Corners in the Crop tool and drag four handles onto its corners (they start on what Vision finds, or Find puts them there), with a magnifier showing the picture round the corner being dragged; turning Corners off or Done cuts the picture to them and squares it up. It comes out in the shape the thing really has, worked out from the corners and the lens the photo was taken with (from its metadata, or from the corners alone), where squaring up by how long its sides look makes a rectangle seen at a slant too narrow. Turning Corners on again shows them where they were.
 - **Straighten Document keeps the document's shape** the same way: a page photographed at a slant is no longer squared up narrower than it is. Ones done before keep the shape they had.
