@@ -6456,10 +6456,6 @@ enum SelfTest {
         }
     }
 
-    /// Crop's Vertical and Horizontal: the tilt is the one Core Image's own perspective filter makes, the way
-    /// Photos' sliders go; what's kept is all picture; the picture lands where the tilt says; turning and flipping carry the
-    /// tilt along; marks and points map back onto the image; a background covers a tilted picture; the edits keep
-    /// and drop the tilt as they do the straightening. (`AOK_SELFTEST_ONLY=tilt` runs just these.)
     /// Crop's Corners and Straighten Document: a rectangle photographed from one side squared up to its true shape,
     /// corners named as the picture shows them whatever its turns and flips.
     private static func cornersChecks(out: URL) async {
@@ -6487,13 +6483,13 @@ enum SelfTest {
         // The shape, from the corners and the lens (and without the lens, worked out from the corners).
         do {
             let size = CGSize(width: 1600, height: 1200), focal = 1300.0
-            var worstKnown = 0.0, worstGuessed = 0.0, worstLooks = 0.0, unknown = 0
+            var worstKnown = 0.0, worstGuessed = 0.0, worstLooks = 0.0, unknown = 0, declined = 0
             for aspect in [1.5, 0.7] {
                 for (yaw, pitch) in [(35.0, 10.0), (-50, 20), (20, -40), (0, 0), (60, 5), (-25, -25)] {
                     let q = quad(seen(aspect: aspect, yaw: yaw, pitch: pitch, focal: focal, size: size))
                     if let a = q.trueAspect(in: size, focal: focal) { worstKnown = max(worstKnown, abs(a / aspect - 1)) } else { unknown += 1 }
                     if yaw != 0 || pitch != 0 {
-                        if let a = q.trueAspect(in: size, focal: nil) { worstGuessed = max(worstGuessed, abs(a / aspect - 1)) } else { unknown += 1 }
+                        if let a = q.trueAspect(in: size, focal: nil) { worstGuessed = max(worstGuessed, abs(a / aspect - 1)) } else { declined += 1 }
                     }
                     let p = [q.topLeft, q.topRight, q.bottomLeft, q.bottomRight].map { CGPoint(x: $0.x * size.width, y: $0.y * size.height) }
                     let looks = (hypot(p[0].x - p[1].x, p[0].y - p[1].y) + hypot(p[2].x - p[3].x, p[2].y - p[3].y))
@@ -6501,9 +6497,41 @@ enum SelfTest {
                     worstLooks = max(worstLooks, abs(Double(looks) / aspect - 1))
                 }
             }
-            check(unknown == 0 && worstKnown < 0.005 && worstGuessed < 0.03,
-                  String(format: "a rectangle seen from one side has its shape worked out from its corners: within %.2f%% with the lens known, %.1f%% without (as its sides look, off by up to %.0f%%)",
-                         worstKnown * 100, worstGuessed * 100, worstLooks * 100))
+            // Corners off by a few pixels (Vision on a small copy, a hand's drag), lens unknown: the shape it gives is
+            // never much further off than how the sides look, slanted one way only (where the lens can't be told
+            // from the corners) or both.
+            var worseThanLooks = 0.0, seed: UInt64 = 7
+            func wobble() -> CGFloat {
+                seed = seed &* 6364136223846793005 &+ 1442695040888963407
+                return CGFloat(Double(seed >> 33) / Double(1 << 31) * 2 - 1) * 3
+            }
+            let big = CGSize(width: 4032, height: 3024)
+            for (aspect, yaw, pitch) in [(0.707, 0.0, 30.0), (0.707, 25.0, 0.0), (1.5, 0.0, -35.0), (1.5, 30.0, 20.0), (0.707, -40.0, 25.0)] {
+                for _ in 0..<12 {
+                    let c = seen(aspect: aspect, yaw: yaw, pitch: pitch, focal: 3200, size: big).map {
+                        CGPoint(x: $0.x + wobble() / big.width, y: $0.y + wobble() / big.height)
+                    }
+                    let q = quad(c)
+                    let p = [q.topLeft, q.topRight, q.bottomLeft, q.bottomRight].map { CGPoint(x: $0.x * big.width, y: $0.y * big.height) }
+                    let looks = Double((hypot(p[0].x - p[1].x, p[0].y - p[1].y) + hypot(p[2].x - p[3].x, p[2].y - p[3].y))
+                        / (hypot(p[0].x - p[2].x, p[0].y - p[2].y) + hypot(p[1].x - p[3].x, p[1].y - p[3].y)))
+                    let given = q.trueAspect(in: big, focal: nil) ?? looks
+                    worseThanLooks = max(worseThanLooks, abs(given / aspect - 1) - abs(looks / aspect - 1))
+                }
+            }
+            // A crop saved with the camera's metadata: its lens isn't used (the camera's size doesn't fit it).
+            let camera: [String: Any] = [kCGImagePropertyExifDictionary as String: [kCGImagePropertyExifFocalLenIn35mmFilm as String: 26,
+                                                                                    kCGImagePropertyExifPixelXDimension as String: 4032,
+                                                                                    kCGImagePropertyExifPixelYDimension as String: 3024]]
+            let lensKept = Quad.focal(from: camera, pixels: CGSize(width: 4032, height: 3024)) != nil
+                && Quad.focal(from: camera, pixels: CGSize(width: 3024, height: 4032)) != nil
+                && Quad.focal(from: camera, pixels: CGSize(width: 2016, height: 1512)) != nil
+            let lensDropped = Quad.focal(from: camera, pixels: CGSize(width: 2000, height: 1700)) == nil
+            check(worseThanLooks < 0.02 && lensKept && lensDropped,
+                  String(format: "corners a few pixels off with no lens known never give a shape much worse than how the sides look (by %.1f%% at most), and a cropped photo's lens isn't used", worseThanLooks * 100))
+            check(unknown == 0 && declined < 5 && worstKnown < 0.005 && worstGuessed < 0.03,
+                  String(format: "a rectangle seen from one side has its shape worked out from its corners: within %.2f%% with the lens known, %.1f%% without (%d of 10 views too slanted one way only to tell; as its sides look, off by up to %.0f%%)",
+                         worstKnown * 100, worstGuessed * 100, declined, worstLooks * 100))
         }
 
         // A photo of a rectangle taken from one side, the lens in its metadata: squared up to its corners it's the
@@ -6533,7 +6561,7 @@ enum SelfTest {
                                                   kCGImageDestinationLossyCompressionQuality: 0.95] as CFDictionary)
             guard CGImageDestinationFinalize(dest), let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false),
                   let q = renderer.sourceQuad(fromShown: corners, orientedBy: EditState(), size: d.pixelSize) else { throw RemovalError.failed }
-            func squared(_ q: Quad) -> (aspect: Double, marks: Bool)? {
+            func squared(_ q: Quad) -> (aspect: Double, marks: Bool, edge: Int)? {
                 var e = EditState()
                 e.perspective = q
                 guard let image = renderer.renderSync(d, edits: e, maxDimension: nil)?.image else { return nil }
@@ -6546,13 +6574,17 @@ enum SelfTest {
                     return (Int(px[i]), Int(px[i + 1]), Int(px[i + 2]))
                 }
                 let red = at(0.05, 0.07), blue = at(0.95, 0.93), white = at(0.5, 0.5)
-                return (Double(w) / Double(h), red.0 > 150 && red.2 < 90 && blue.2 > 150 && blue.0 < 90 && white.0 > 200 && white.2 > 200)
+                // The least opaque pixel round its edge (made larger one way to its shape, it mustn't fade out there).
+                var edge = 255
+                for x in 0..<w { edge = min(edge, Int(px[x * 4 + 3]), Int(px[((h - 1) * w + x) * 4 + 3])) }
+                for y in 0..<h { edge = min(edge, Int(px[(y * w) * 4 + 3]), Int(px[(y * w + w - 1) * 4 + 3])) }
+                return (Double(w) / Double(h), red.0 > 150 && red.2 < 90 && blue.2 > 150 && blue.0 < 90 && white.0 > 200 && white.2 > 200, edge)
             }
             let shaped = q.withTrueAspect(in: d.pixelSize, properties: d.properties)
             guard let true_ = squared(shaped), let plain = squared(q) else { throw RemovalError.failed }
-            check(shaped.aspect != nil && abs(true_.aspect / aspect - 1) < 0.02 && true_.marks && abs(plain.aspect / aspect - 1) > 0.05,
-                  String(format: "a card photographed from one side, squared up to its corners, is its own shape (%.3f for %.1f; %.3f as its sides look) with its corners where they belong",
-                         true_.aspect, aspect, plain.aspect))
+            check(shaped.aspect != nil && abs(true_.aspect / aspect - 1) < 0.02 && true_.marks && abs(plain.aspect / aspect - 1) > 0.05 && true_.edge == 255,
+                  String(format: "a card photographed from one side, squared up to its corners, is its own shape (%.3f for %.1f; %.3f as its sides look) with its corners where they belong, opaque to its edge (%d)",
+                         true_.aspect, aspect, plain.aspect, true_.edge))
         } catch {
             check(false, "make and square up a slanted card")
         }
@@ -6621,6 +6653,10 @@ enum SelfTest {
               "a squaring up kept before its shape was opens as it was, one with its shape keeps it, and crossed or tiny corners aren't taken")
     }
 
+    /// Crop's Vertical and Horizontal: the tilt is the one Core Image's own perspective filter makes, the way
+    /// Photos' sliders go; what's kept is all picture; the picture lands where the tilt says; turning and flipping carry the
+    /// tilt along; marks and points map back onto the image; a background covers a tilted picture; the edits keep
+    /// and drop the tilt as they do the straightening. (`AOK_SELFTEST_ONLY=tilt` runs just these.)
     private static func tiltChecks(decodedByName: [String: DecodedImage], out: URL) async {
         let renderer = EditRenderer.shared
         func bitmap(_ image: CIImage, _ rect: CGRect) -> [UInt8] {

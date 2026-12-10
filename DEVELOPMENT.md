@@ -249,8 +249,12 @@ by `CIPerspectiveCorrection` before the turns). It's shown on `EditState.orienta
 the corners put on it are mapped back through `shownGeometry`'s affine and renamed as the image's own corners
 (`EditRenderer.sourceQuad`, `shownCorners`): squared up and then turned, it reads as it was seen. `Quad.aspect` is the
 true width over height (`trueAspect`, Zhang and He's whiteboard method: the corner rays' depths from where the
-diagonals cross, with the lens from `FocalLenIn35mmFilm` or, without it, worked out from the corners); the corrected
-picture is scaled to it, keeping Core Image's pixel count. Everything that maps through the quad goes by the corrected
+diagonals cross). The lens is `FocalLenIn35mmFilm`, only when the EXIF pixel size has the picture's shape (a crop
+saved with the camera's metadata keeps its lens, but neither its diagonal nor its middle); without it, it's worked out
+from the corners only when both pairs of sides clearly recede (slanted one way only it's 0/0 and a few pixels of
+wobble swing it anywhere; the self-test holds noisy corners to no worse than as they look). The corrected picture is
+scaled to it, keeping Core Image's pixel count; `CIPerspectiveCorrection`'s outermost pixels can be part transparent
+even from an edge-extended input, so they're replaced by the next ones in. Everything that maps through the quad goes by the corrected
 picture's corners, so the scaling needs nothing of its own there. A quad saved before has no aspect and renders as it
 did. `-extendTest -corners <image> <out.png> <8 numbers> [plain] [find]` runs it; the `corners` group checks the
 shape on made views (lens known and not), a card photographed at a slant (its shape, and its marked corners where

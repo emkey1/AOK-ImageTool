@@ -58,6 +58,8 @@ struct CropEditor: View {
     @Environment(ViewerModel.self) private var model
     @State private var working = EditState()
     @State private var base: CGImage?
+    /// Whether `base` is the picture Corners shows (before it's squared up) or the one the crop frame goes on.
+    @State private var baseForCorners = false
     @State private var baseRevision = 0
     @State private var aspect: AspectPreset = .freeform
     @State private var portrait = false
@@ -137,9 +139,10 @@ struct CropEditor: View {
                             .frame(width: fitted.width, height: fitted.height)
                             .mask { pictureMask(size: fitted.size) }
                             .position(x: fitted.midX, y: fitted.midY)
+                        // (Each mode's handles only on its own picture: switching, the other's shows until it's made.)
                         if cornering {
-                            CornersOverlay(corners: $corners, frame: fitted, image: base) { cornersMoved = true }
-                        } else {
+                            if baseForCorners { CornersOverlay(corners: $corners, frame: fitted, image: base) { cornersMoved = true } }
+                        } else if !baseForCorners {
                             CropOverlay(crop: Binding(get: { working.crop ?? Self.fullRect }, set: { working.crop = $0 }),
                                         frame: fitted, bounds: b, dimFrame: boundsFrame, aspect: normalizedAspect, fineGrid: turning)
                         }
@@ -316,7 +319,7 @@ struct CropEditor: View {
                 .disabled(cornering)
                 .help("Flip horizontal. Option-click to flip vertical.")
                 Button("Smart Crop") { smartCrop() }
-                    .disabled(busy || extending || cornering)
+                    .disabled(busy || extending || cornering || baseForCorners)
                     .help("Crop to what stands out in the picture, with room around it")
                 Toggle(isOn: Binding(get: { cornering }, set: { setCornering($0) })) {
                     Label("Corners", systemImage: "perspective")
@@ -332,7 +335,7 @@ struct CropEditor: View {
                 }
                 .toggleStyle(.button)
                 .fixedSize()
-                .disabled(!model.canExtend || cornering)
+                .disabled(!model.canExtend || cornering || baseForCorners)
                 .help(model.canExtend
                       ? "Drag the frame past the photo's edges and fill in more of the scene"
                       : "Extend needs a photo without see-through areas")
@@ -349,6 +352,7 @@ struct CropEditor: View {
                 Button("Cancel") { model.activeTool = nil }
                     .keyboardShortcut(.cancelAction)
                 Button("Done") { apply() }
+                    .disabled(cornering && busy)
                     .prominentButtonStyle()
                     .keyboardShortcut(.defaultAction)
             }
@@ -450,12 +454,13 @@ struct CropEditor: View {
         guard let d = model.decoded else { return }
         // (With Corners on: the picture before it's squared up, larger, for the magnifier.)
         let edits = cornering ? working.orientationOnly : working
-        let size: CGFloat = cornering ? 3000 : 1600
+        let size: CGFloat = cornering ? 3000 : 1600, forCorners = cornering
         renderTask?.cancel()
         renderTask = Task {
             guard let output = await EditRenderer.shared.render(d, edits: edits, maxDimension: size, stage: .beforeCrop) else { return }
             guard !Task.isCancelled else { return }
             base = output.image
+            baseForCorners = forCorners
             baseRevision += 1
         }
     }
@@ -481,6 +486,8 @@ struct CropEditor: View {
 
     private func apply() {
         commitPrompt(preview: false)
+        // (Return while Corners is still looking: its corners aren't in yet.)
+        if cornering && busy { return }
         if cornering {
             guard commitCorners() else { return }
             cornering = false

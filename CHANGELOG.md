@@ -2,8 +2,9 @@
 
 ## 1.15.0
 
-- **Crop: Corners.** Square up something photographed from one side, such as a framed picture on a wall, a page or a sign, by its four corners. Turn on Corners in the Crop tool and drag four handles onto its corners (they start on what Vision finds, or Find puts them there), with a magnifier showing the picture round the corner being dragged; turning Corners off or Done cuts the picture to them and squares it up. It comes out in the shape the thing really has, worked out from the corners and the lens the photo was taken with (from its metadata, or from the corners alone), where squaring up by how long its sides look makes a rectangle seen at a slant too narrow. Turning Corners on again shows them where they were.
-- **Straighten Document keeps the document's shape** the same way: a page photographed at a slant is no longer squared up narrower than it is. Ones done before keep the shape they had.
+- **Crop: Corners.** Square up something photographed from one side, such as a framed picture on a wall, a page or a sign, by its four corners. Turn on Corners in the Crop tool and drag four handles onto its corners (they start on what Vision finds, or Find puts them there), with a magnifier showing the picture round the corner being dragged; once they're placed, turning Corners off or Done cuts the picture to them and squares it up. Squaring up by how long the sides look makes a rectangle seen at a slant too narrow, so its shape is worked out from the corners and the lens: the lens from the photo's metadata when it's the whole photo the camera took, or else from the corners when the thing is slanted both ways (slanted one way only, it's squared up as it looks). Turning Corners on again shows them where they were.
+- **Straighten Document keeps the document's shape** the same way: a page photographed at a slant is no longer squared up narrower than it is. Ones done before keep the shape they had. On a picture squared up already, its menu item now reads Undo Document Fix, as the panel's button does.
+- **A squared-up picture is opaque to its edge.** The squaring left its outermost row of pixels part see-through, a faint dark line along an edge of a saved JPEG.
 
 ## 1.14.0
 

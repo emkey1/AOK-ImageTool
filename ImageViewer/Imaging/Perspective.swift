@@ -34,10 +34,14 @@ extension Quad {
         let flat = abs(n2.z) < 1e-6 && abs(n3.z) < 1e-6
         var f2 = focal.map { $0 * $0 }
         if f2 == nil, !flat {
-            let guess = -(n2.x * n3.x + n2.y * n3.y) / (n2.z * n3.z)
+            // Worked out from the corners only when both pairs of sides clearly recede: slanted one way only (a
+            // page shot from below), it's 0 over 0, and a few pixels' wobble in the corners swings it anywhere.
             let diagonal = Double(size.width * size.width + size.height * size.height)
+            let d = diagonal.squareRoot()
+            func recedes(_ n: SIMD3<Double>) -> Bool { abs(n.z) * d > 0.15 * (n.x * n.x + n.y * n.y).squareRoot() }
+            let guess = -(n2.x * n3.x + n2.y * n3.y) / (n2.z * n3.z)
             // (Somewhere between a fisheye's and a long telephoto's, or it's noise.)
-            if guess.isFinite, guess > 0.09 * diagonal, guess < 100 * diagonal { f2 = guess }
+            if recedes(n2), recedes(n3), guess.isFinite, guess > 0.09 * diagonal, guess < 100 * diagonal { f2 = guess }
         }
         let across: Double, down: Double
         if flat {
@@ -66,10 +70,18 @@ extension Quad {
         return q
     }
 
-    /// The lens's focal length in pixels of a picture `pixels` big, from the 35 mm equivalent a camera writes.
+    /// The lens's focal length in pixels of a picture `pixels` big, from the 35 mm equivalent a camera writes; only
+    /// when the picture is all the camera took (the size the camera wrote has its shape): a crop saved with the
+    /// photo's metadata keeps the lens, but not the picture it belonged to, and its middle isn't the lens's.
     static func focal(from properties: [String: Any], pixels: CGSize) -> Double? {
         guard let exif = properties[kCGImagePropertyExifDictionary as String] as? [String: Any],
-              let f35 = (exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? NSNumber)?.doubleValue, f35 > 4, f35 < 2000 else { return nil }
+              let f35 = (exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] as? NSNumber)?.doubleValue, f35 > 4, f35 < 2000,
+              let w = (exif[kCGImagePropertyExifPixelXDimension as String] as? NSNumber)?.doubleValue,
+              let h = (exif[kCGImagePropertyExifPixelYDimension as String] as? NSNumber)?.doubleValue, w > 0, h > 0,
+              pixels.width > 0, pixels.height > 0 else { return nil }
+        let shape = Double(pixels.width / pixels.height)
+        // (Either way round: the camera's size is before the photo's orientation turns it.)
+        guard abs(w / h / shape - 1) < 0.005 || abs(h / w / shape - 1) < 0.005 else { return nil }
         return f35 / 43.27 * hypot(pixels.width, pixels.height)
     }
 

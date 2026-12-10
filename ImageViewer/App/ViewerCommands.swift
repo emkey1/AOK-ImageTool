@@ -352,7 +352,8 @@ struct ViewerCommands: Commands {
                 .disabled(!canEdit)
             Button("Smart Crop") { viewer?.intelligence.smartCrop() }
                 .disabled(!canEdit)
-            Button("Straighten Document") { viewer?.intelligence.fixPerspective() }
+            // (On a picture squared up already, by this or Crop's Corners, it takes that off, as the panel's button says.)
+            Button(viewer?.currentEdits.perspective == nil ? "Straighten Document" : "Undo Document Fix") { viewer?.intelligence.fixPerspective() }
                 .disabled(!canEdit)
             Divider()
             if supportsImagePlayground {

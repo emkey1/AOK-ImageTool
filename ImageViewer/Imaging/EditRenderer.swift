@@ -573,18 +573,28 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     private func perspectiveCorrected(_ img: CIImage, _ q: Quad) -> CIImage {
         let ext = img.extent
         func p(_ n: CGPoint) -> CIVector { CIVector(x: ext.minX + n.x * ext.width, y: ext.minY + n.y * ext.height) }
-        let squared = normalized(img.applyingFilter("CIPerspectiveCorrection", parameters: [
+        // Squared up from the picture with its edge drawn out (a corner on the picture's edge doesn't fade into
+        // nothing). The filter's own outermost pixels can be part see-through all the same (a top row at a quarter
+        // opaque, measured), so they're replaced by the ones next in: the same size, and opaque to the edge.
+        let made = img.clampedToExtent().applyingFilter("CIPerspectiveCorrection", parameters: [
             "inputTopLeft": p(q.topLeft), "inputTopRight": p(q.topRight),
-            "inputBottomRight": p(q.bottomRight), "inputBottomLeft": p(q.bottomLeft),
-            "inputCrop": true,
-        ]))
+            "inputBottomRight": p(q.bottomRight), "inputBottomLeft": p(q.bottomLeft), "inputCrop": true,
+        ])
+        let r = img.applyingFilter("CIPerspectiveCorrection", parameters: [
+            "inputTopLeft": p(q.topLeft), "inputTopRight": p(q.topRight),
+            "inputBottomRight": p(q.bottomRight), "inputBottomLeft": p(q.bottomLeft), "inputCrop": true,
+        ]).extent.integral
+        let squared = normalized(!r.isInfinite && r.width > 2 && r.height > 2
+            ? made.cropped(to: r.insetBy(dx: 1, dy: 1)).clampedToExtent().cropped(to: r)
+            : made.cropped(to: r))
         // Given the shape of what it's a picture of, as many pixels as Core Image gave it. (Everything that maps
         // through the quad goes by the corrected picture's corners, whatever its size: see `carriedToSource`.)
         let e = squared.extent
         guard let a = q.aspect, a.isFinite, a > 0, e.width >= 1, e.height >= 1 else { return squared }
         let area = Double(e.width * e.height)
         let w = max(1, ((area * a).squareRoot()).rounded()), h = max(1, ((area / a).squareRoot()).rounded())
-        return normalized(squared.transformed(by: CGAffineTransform(scaleX: CGFloat(w) / e.width, y: CGFloat(h) / e.height))
+        // (Its edge drawn out first, so the enlarged edge pixels aren't blended with nothing.)
+        return normalized(squared.clampedToExtent().transformed(by: CGAffineTransform(scaleX: CGFloat(w) / e.width, y: CGFloat(h) / e.height))
             .cropped(to: CGRect(x: e.minX * CGFloat(w) / e.width, y: e.minY * CGFloat(h) / e.height, width: CGFloat(w), height: CGFloat(h))))
     }
 

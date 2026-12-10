@@ -79,6 +79,8 @@ struct CornersOverlay: View {
                     dragging = i
                 }
                 guard let s = start, frame.width > 0, frame.height > 0 else { return }
+                // (A click alone moves nothing.)
+                guard value.translation != .zero else { return }
                 corners[i] = CGPoint(x: min(max(s.x + value.translation.width / frame.width, 0), 1),
                                      y: min(max(s.y + value.translation.height / frame.height, 0), 1))
                 onMove()
