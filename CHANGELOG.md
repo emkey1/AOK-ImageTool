@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.16.0
 
 - **Live Photos.** A still with its movie beside it (as an iPhone makes them: IMG_1234.HEIC and IMG_1234.MOV, carrying the same identifier) is one picture, with a LIVE badge: hold the pointer over it, or choose Image ▸ Play Live Photo, and the motion plays over the picture with your edits on it. Save writes the still and the movie together, the light, color, filters, crop, rotation, flips, straightening, tilting and squaring up on every frame, lined up on the still as the camera recorded, and they stay a pair that Photos takes as a Live Photo. Edits made on the still alone (a removed or new background, Extend, removed or changed objects, removed shadows or reflections, Clone & Heal, objects adjusted on their own), and Upscale, Colorize, Black & White and Fix Blur changing the picture itself, save it as a still: you're asked, and the movie goes to the Trash. Rename, Move To, Copy To and Move to Trash take the movie along. Import from Photos brings a Live Photo's movie too, and Open from Photos brings it to play.
 - **Choose a key photo** (Image ▸ Choose Key Photo…), as in Photos: drag along the motion's frames, see the picture with that moment, and make it the picture, an edit like any other that Save writes as the still, with the motion marked at that moment. A frame is smaller than the camera's still, so it's softer and a little closer in; it's brought to the still's light, an HDR photo's included. For a photo from Photos it's saved as the photo.
