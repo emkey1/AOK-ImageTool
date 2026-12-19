@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.16.1
 
 - **Fix Blur takes its second look only where it's needed.** 1.16.0 looked again at every part of a photo the model changed much, which on a detailed photo is nearly all of it: a 48-megapixel photo took almost twice as long. It now looks again only where the model changed a part far beyond the detail that's there (the blotches it paints into smooth colors), so such a photo takes about as long as before 1.16.0, and the blotches still go. Photos that were sharp already get a little less of the second look's help in not being overdone.
 
