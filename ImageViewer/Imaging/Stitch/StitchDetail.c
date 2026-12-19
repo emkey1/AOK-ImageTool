@@ -168,6 +168,9 @@ static const double TINT = 0.08;
 static double cost_at(const search_job *job, int vx, int vy, int cx, int cy, double limit, double *usual) {
     const iv_detail *d = job->d;
     int w = d->w, h = d->h, S = d->spacing, step = S / SAMPLES < 1 ? 1 : S / SAMPLES;
+    // (The place itself must be in the image. The surroundings below are cut short in steps at the image's edges,
+    // which can stop a step short of the point's own row or column, and then a place just outside would pass.)
+    if (cx < 0 || cx > w - 1 || cy < 0 || cy > h - 1) return limit;
     double far = FAR * ((double)(cx - vx) * (cx - vx) + (double)(cy - vy) * (cy - vy)) / job->diagonal2;
     if (far >= limit) return limit;
     // (The part of the point's surroundings that's in the image; the same part must be well inside the pictures.)
