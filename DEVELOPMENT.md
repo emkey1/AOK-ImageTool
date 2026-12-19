@@ -1169,27 +1169,37 @@ Those blotches (2026-12-19) are Restormer's own, in fp32 as in fp16, and come on
 its brightness alone (Rec. 709 luma in all three channels) came back clean, and so did the fox's fur and the
 hummingbird's flowers it roughened. Its attention is across channels over the whole tile, so a tile's colors steer
 what it adds. But seeing colors it sharpens better (about 1 dB closer to the sharp original on hand-blurred photos).
-So a tile the colors' run changed much runs again on its brightness (`needsSecondOpinion`: the local RMS of the
-brightness change, less its local level, over about 9 px, past `secondOpinionChange`, 8 of 255, on more than 1% of the
-tile), the brightness run's change is added to each of the picture's colors alike (`addBrightness`), and
-`secondOpinion` takes it where the colors' run changed the brightness far more than it did: local RMS change against
-the original's luma (box reach 4), `(colors − 1) / (brightness + 1)`, from 1.2 (all the colors' run) to 2.0 (all the
-brightness run), softened twice with a box of reach 3. Other tiles' second picture is the first, so they keep the
-colors' run. Every tile run twice, against the colors' run alone, PSNR to the sharp original on six photos blurred by
-4 and 7 px and on the sharp ones: closer in 15 of 18 (by up to 4.4 dB: the hummingbird, sharp), further in 3 by at most
-0.40 dB; the cover's blotched square went from 7.61 to 1.19 RMS from the brightness-only result. Run only where
-flagged, within 0.3 dB of every tile twice on all 18, the cover's square the same; the threshold at 6, 8, 10, 12, 14:
-8 lost at most 0.28 dB (the sharp hummingbird) where 12 lost 0.88 (measured with `tilegate` before the level was
-taken out of the test, which flags a little less). The app as built, against the colors' run alone: closer in 15 of
-18, further in 3 by at most 0.35 dB. The cost, on an optimized build: a photo blurred by hand changes much nearly
-everywhere, so 18 to 36 of its 36 tiles run twice (Harbor 24.7 → 49.0 s); the user's own photos, less blurred, 11 of
-110 tiles (77.6 → 82.6 s), 8 of 45 (30.4 → 34.6 s) and 21 of 30 (20.8 → 34.4 s). The test is measured in sRGB
-whatever the picture's space: an HDR photo reaches `deblur` as 8-bit PQ, where the same change is two to four times
-fewer levels (blotches 20 deep pass on 9% of a picture read in sRGB, on none read as PQ: a self-test check).
+So a tile whose change goes far beyond its own detail runs again on its brightness (`needsSecondOpinion`, below),
+the brightness run's change is added to each of the picture's colors alike (`addBrightness`), and `secondOpinion`
+takes it where the colors' run changed the brightness far more than it did: local RMS change against the original's
+luma (box reach 4), `(colors − 1) / (brightness + 1)`, from 1.2 (all the colors' run) to 2.0 (all the brightness run),
+softened twice with a box of reach 3. Other tiles' second picture is the first, so they keep the colors' run. Every
+tile run twice, against the colors' run alone, PSNR to the sharp original on six photos blurred by 4 and 7 px and on
+the sharp ones: closer in 15 of 18 (by up to 4.4 dB: the hummingbird, sharp), further in 3 by at most 0.40 dB; the
+cover's blotched square went from 7.61 to 1.19 RMS from the brightness-only result.
+
+Which tiles run twice. 1.16.0 ran a tile again where its brightness change (less its local level, local RMS over about
+9 px) passed 8 levels on more than 1% of it: within 0.15 dB of every tile twice, but a photo the model rewrites
+everywhere runs nearly every tile twice, and the user's 48-megapixel HDR photo took 225 → 439 s (386 of 432 tiles).
+Raising that bar (simulated from every-tile runs, each tile's share past 6–24 levels recorded; `barsim`, within 0.1 dB
+of real runs) brought the cover's blotches back at 10 levels and fully at 12 while that photo still ran 354 of 432
+tiles twice: blotches are a small change, and a detailed photo's real sharpening is a large one. So the test now
+weighs the change against the picture's own detail (`secondOpinionTest`): where the change is past 4 levels and past
+2 × (the input's detail + 1) (its local RMS from a mean of two box blurs of reach 7, over reach 4), on more than
+0.5% of the tile. Real runs: that 48-megapixel photo runs 2 of 432 tiles twice, in the same time as the colors' run
+alone (324 against 334 s back to back); the cover's square stays at 1.19; the 18 known answers come out +0.89 dB over
+the colors' run alone on average (1.16.0's: +1.26), all the large gains kept (the hummingbird +2.3 and +4.0, the fox
++3.3), what's given up being mostly on the sharp photos, where the second run had kept Out of Focus from overdoing
+them (Sunflowers 2.1 dB, the others 0.8–1.3), now back to about 1.15's. Of the candidates tried (change floors 4, 6, 8; ratios
+1.5–6; shares 0.2–5%: `detailsim`), this kept the cover and gave the most for the fewest tiles. The test is measured in
+sRGB whatever the picture's space: an HDR photo reaches `deblur` as 8-bit PQ, where the same change is two to four
+times fewer levels (blotches 10 deep pass on 15% of a picture in sRGB, 8% through PQ and back, none read as PQ: a self-test check, with
+one for a detailed picture sharpened hard, which must run once).
 `AOK_BLUR_COLOR=1` (the colors' run only, as before 1.16), `AOK_BLUR_BRIGHTNESS=1` (the brightness run only) and
 `AOK_BLUR_EVERY_TILE=1` (every tile twice) compare in Debug; `-fixBlur` prints the tiles run twice and the share taken
-from the brightness run. Lab tools in `build/blur-lab` (not in git): `tilegate` scores the per-tile threshold, `fuse`
-and `tiles` the rule. For faces, Vision's landmarks (eyes, nose, mouth corners) are fitted to GFPGAN's
+from the brightness run. In Debug, `-fixBlur` also writes `<out>.tiles.txt`: each tile's place and its share past the test, then past 6–24
+levels. Lab tools in `build/blur-lab` (not in git): `detailsim` and `barsim2` score tile tests from every-tile runs,
+`barsim` plain bars, `tilegate` the first threshold, `fuse` and `tiles` the rule. For faces, Vision's landmarks (eyes, nose, mouth corners) are fitted to GFPGAN's
 512 × 512 template with a least-squares similarity transform; the restored face is mapped back and blended in with soft
 edges, as much as the strength says.
 

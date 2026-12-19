@@ -2893,9 +2893,10 @@ enum SelfTest {
                 // Which tiles run a second time: one the model changed much (here only the blotches, no step), not one it
                 // left alone or only made a little lighter (Out of Focus shifts a tile's level a little; `keepColors`
                 // puts that back). And the same on an HDR photo, which reaches Fix Blur as 8-bit PQ, where the same
-                // blotches are far fewer levels (20 deep
-                // here: past the limit on 9% of the picture in sRGB, on none read as PQ; it needs 1%).
-                func blotchesOnly(_ x: Int, _ y: Int) -> Int { let bx = x % 24 - 12, by = y % 24 - 12; return own(x, y) - (bx * bx + by * by <= 16 ? 20 : 0) }
+                // blotches are far fewer levels (10 deep
+                // here: past the test on 15% of the picture in sRGB, 8% through PQ and back, none read as PQ;
+                // it needs half a percent).
+                func blotchesOnly(_ x: Int, _ y: Int) -> Int { let bx = x % 24 - 12, by = y % 24 - 12; return own(x, y) - (bx * bx + by * by <= 16 ? 10 : 0) }
                 func pq(_ image: CGImage) -> CGImage? {
                     guard let space = CGColorSpace(name: CGColorSpace.itur_2100_PQ),
                           let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
@@ -2903,14 +2904,19 @@ enum SelfTest {
                     c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
                     return c.makeImage()
                 }
+                // A detailed picture (a checker of 3-px squares, 30 levels each way) sharpened hard, to 45 each way:
+                // a big change, but no bigger than the detail it sharpens, as on a sharp 48-megapixel photo.
+                func checker(_ x: Int, _ y: Int, _ depth: Int) -> Int { own(x, y) + ((x / 3 + y / 3) % 2 == 0 ? depth : -depth) }
                 if let plain = gray.makeImage(), let painted = context(blotchesOnly)?.makeImage(), let lighter = context({ own($0, $1) + 8 })?.makeImage(),
-                   let plainPQ = pq(plain), let paintedPQ = pq(painted) {
+                   let plainPQ = pq(plain), let paintedPQ = pq(painted),
+                   let detailed = context({ checker($0, $1, 30) })?.makeImage(), let sharper = context({ checker($0, $1, 45) })?.makeImage() {
                     let again = (plain: BlurFixer.needsSecondOpinion(before: plain, after: plain),
                                  lighter: BlurFixer.needsSecondOpinion(before: plain, after: lighter),
                                  painted: BlurFixer.needsSecondOpinion(before: plain, after: painted),
-                                 paintedPQ: BlurFixer.needsSecondOpinion(before: plainPQ, after: paintedPQ))
-                    check(!again.plain && !again.lighter && again.painted && again.paintedPQ,
-                          "Fix Blur runs a tile again only where the model changed it much (unchanged: \(again.plain), 8 levels lighter: \(again.lighter), blotched: \(again.painted), blotched in HDR: \(again.paintedPQ))")
+                                 paintedPQ: BlurFixer.needsSecondOpinion(before: plainPQ, after: paintedPQ),
+                                 sharpened: BlurFixer.needsSecondOpinion(before: detailed, after: sharper))
+                    check(!again.plain && !again.lighter && again.painted && again.paintedPQ && !again.sharpened,
+                          "Fix Blur runs a tile again only where the model changed it far beyond its detail (unchanged: \(again.plain), 8 levels lighter: \(again.lighter), blotched: \(again.painted), blotched in HDR: \(again.paintedPQ), detail sharpened hard: \(again.sharpened))")
                 } else {
                     check(false, "Fix Blur's pictures for which tiles run again")
                 }

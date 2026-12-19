@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Fix Blur takes its second look only where it's needed.** 1.16.0 looked again at every part of a photo the model changed much, which on a detailed photo is nearly all of it: a 48-megapixel photo took almost twice as long. It now looks again only where the model changed a part far beyond the detail that's there (the blotches it paints into smooth colors), so such a photo takes about as long as before 1.16.0, and the blotches still go. Photos that were sharp already get a little less of the second look's help in not being overdone.
+
 ## 1.16.0
 
 - **Live Photos.** A still with its movie beside it (as an iPhone makes them: IMG_1234.HEIC and IMG_1234.MOV, carrying the same identifier) is one picture, with a LIVE badge: hold the pointer over it, or choose Image ▸ Play Live Photo, and the motion plays over the picture with your edits on it. Save writes the still and the movie together, the light, color, filters, crop, rotation, flips, straightening, tilting and squaring up on every frame, lined up on the still as the camera recorded, and they stay a pair that Photos takes as a Live Photo. Edits made on the still alone (a removed or new background, Extend, removed or changed objects, removed shadows or reflections, Clone & Heal, objects adjusted on their own), and Upscale, Colorize, Black & White and Fix Blur changing the picture itself, save it as a still: you're asked, and the movie goes to the Trash. Rename, Move To, Copy To and Move to Trash take the movie along. Import from Photos brings a Live Photo's movie too, and Open from Photos brings it to play.

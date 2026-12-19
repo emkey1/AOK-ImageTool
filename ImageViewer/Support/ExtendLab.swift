@@ -169,8 +169,13 @@ enum ExtendLab {
             let t0 = Date()
             do {
                 BlurFixer.lastStats = (0, 0, 0, 0, 0, 0, 0)
+                BlurFixer.tileChanges = []
+                BlurFixer.recordTiles = true
                 let made = try await BlurFixer.fix(photo, options)
                 let st = BlurFixer.lastStats, seconds = Date().timeIntervalSince(t0)
+                BlurFixer.recordTiles = false
+                // (Each tile's place, its share past the test, then past 6, 8, 10, 12, 14, 16, 20 and 24 levels, beside the output.)
+                try? (BlurFixer.tileChanges.joined(separator: "\n") + "\n").write(to: out.deletingPathExtension().appendingPathExtension("tiles.txt"), atomically: true, encoding: .utf8)
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                 if let raw = BlurFixer.lastRaw {
                     try? ImageWriter.write(raw, to: out.deletingPathExtension().appendingPathExtension("raw.png"), format: .png, quality: 1,

@@ -147,10 +147,10 @@ nonisolated enum BlurFixer {
     /// lavenders of an album cover (out of the faint grain any picture has, in fp32 as in fp16), and on the test
     /// photos it roughened a fox's orange fur and a hummingbird's flowers; given the brightness alone, it didn't.
     /// But it sharpens best seeing the colors (about 1 dB closer on photos blurred by hand). So each tile runs on
-    /// the colors, and a tile the model changed much (`needsSecondOpinion`) runs again on its brightness alone;
-    /// where the colors' run changed the brightness far more than that run did, that run's result is taken
-    /// (`secondOpinion`), added to the picture's own colors. A tile the model hardly changed has nothing to
-    /// second-guess, and runs once.
+    /// the colors, and a tile the model changed far beyond its own detail (`needsSecondOpinion`) runs again on its
+    /// brightness alone; where the colors' run changed the brightness far more than that run did, that run's
+    /// result is taken (`secondOpinion`), added to the picture's own colors. Other tiles run once: on a detailed
+    /// photo the model's real sharpening is large too, but in step with the detail it sharpens.
     private static func deblur(_ picture: CGImage, with model: ImageModel, space: CGColorSpace,
                                progress: (@Sendable (Double) -> Bool)?) async throws -> CGImage {
         enum Runs { case colors, brightness, both }
@@ -236,7 +236,11 @@ nonisolated enum BlurFixer {
                 let (tile, sharp) = try await run(first, xs[xi], ys[yi])
                 place(sharp, in: main, xi, yi)
                 if let second, let grayImage {
-                    if everyTile || needsSecondOpinion(before: tile, after: sharp) {
+                    let needed = needsSecondOpinion(before: tile, after: sharp)
+                    #if DEBUG
+                    if recordTiles { tileChanges.append("\(xs[xi]) \(ys[yi]) " + lastTileChange.map { String(format: "%.5f", $0) }.joined(separator: " ")) }
+                    #endif
+                    if everyTile || needed {
                         if progress?((done + 0.5) / total) == true { throw Failure.cancelled }
                         place(try await run(grayImage, xs[xi], ys[yi], again: true).sharp, in: second, xi, yi)
                         seconds += 1
@@ -268,9 +272,11 @@ nonisolated enum BlurFixer {
         return made
     }
 
-    /// How much the model may change a tile's brightness before it's run again on the brightness alone: the
-    /// local RMS change (about 9 px across) that a hundredth of the tile passes. Measured (DEVELOPMENT.md).
-    static let secondOpinionChange: Float = 8
+    /// When the model has changed a tile enough to run it again on the brightness alone: where its change (local
+    /// RMS, about 9 px across) is past `change` levels and past `overDetail` × (the picture's own detail there + 1), on more than `share` of the tile. Made-up blotches are a change far beyond what's there to
+    /// sharpen; a detailed photo's real sharpening is large too, but no larger than its detail, so it runs once.
+    /// Measured (DEVELOPMENT.md).
+    static let secondOpinionTest = (change: Float(4), overDetail: Float(2), share: Float(0.005))
 
     /// Whether the model changed this tile enough (`after` from `before`, the same size) to be worth a second run.
     static func needsSecondOpinion(before: CGImage, after: CGImage) -> Bool {
@@ -294,9 +300,32 @@ nonisolated enum BlurFixer {
         for _ in 0..<3 { boxBlur1(&level, width: w, height: h, reach: 7) }
         for i in change.indices { change[i] = (change[i] - level[i]) * (change[i] - level[i]) }
         boxBlur1(&change, width: w, height: h, reach: 4)
-        let limit = secondOpinionChange * secondOpinionChange
-        return change.lazy.filter { $0 > limit }.count > w * h / 100
+        // The picture's own detail: how far it strays from its local mean (two box blurs of reach 7), local RMS.
+        var mean = a
+        for _ in 0..<2 { boxBlur1(&mean, width: w, height: h, reach: 7) }
+        var detail = (0..<(w * h)).map { (a[$0] - mean[$0]) * (a[$0] - mean[$0]) }
+        boxBlur1(&detail, width: w, height: h, reach: 4)
+        let t = secondOpinionTest
+        var past = 0
+        for i in change.indices {
+            let c = max(change[i], 0).squareRoot()
+            if c > t.change && c > t.overDetail * (max(detail[i], 0).squareRoot() + 1) { past += 1 }
+        }
+        #if DEBUG
+        // (For `-fixBlur`'s tile list: the share past the test, then past each of several plain limits.)
+        if recordTiles { lastTileChange = [Float(past) / Float(w * h)]
+            + [6, 8, 10, 12, 14, 16, 20, 24].map { (l: Float) in Float(change.lazy.filter { $0 > l * l }.count) / Float(w * h) } }
+        #endif
+        return Float(past) > t.share * Float(w * h)
     }
+
+    #if DEBUG
+    /// The last tile's share past each limit (`needsSecondOpinion`), and each tile's with its place, kept only while
+    /// `-fixBlur` asks (`recordTiles`), so the app's own previews and saves never touch them.
+    nonisolated(unsafe) static var recordTiles = false
+    nonisolated(unsafe) static var lastTileChange: [Float] = []
+    nonisolated(unsafe) static var tileChanges: [String] = []
+    #endif
 
     /// Puts each pixel's brightness in all three of its colors.
     private static func grayed(_ ctx: CGContext) {
