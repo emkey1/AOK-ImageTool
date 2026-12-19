@@ -153,7 +153,42 @@ final class CanvasDocumentView: NSView {
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         imageLayer.frame = bounds
+        motionLayer?.frame = motionFrame
         CATransaction.commit()
+    }
+
+    /// Where the motion plays: `motionShown` (fractions of the picture, from its top left) in the layer's
+    /// coordinates (from the bottom left).
+    private var motionFrame: CGRect {
+        CGRect(x: motionShown.minX * bounds.width, y: (1 - motionShown.maxY) * bounds.height,
+               width: motionShown.width * bounds.width, height: motionShown.height * bounds.height)
+    }
+    private var motionShown = CGRect(x: 0, y: 0, width: 1, height: 1)
+
+    /// A Live Photo's motion playing over the picture.
+    private var motionLayer: CALayer?
+
+    func showMotion(_ layer: CALayer?, in shown: CGRect = CGRect(x: 0, y: 0, width: 1, height: 1), fading: Bool = false) {
+        if let old = motionLayer {
+            motionLayer = nil
+            if fading {
+                CATransaction.begin()
+                CATransaction.setAnimationDuration(0.3)
+                CATransaction.setCompletionBlock { old.removeFromSuperlayer() }
+                old.opacity = 0
+                CATransaction.commit()
+            } else {
+                old.removeFromSuperlayer()
+            }
+        }
+        guard let layer else { return }
+        motionShown = shown
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        layer.frame = motionFrame
+        self.layer?.addSublayer(layer)
+        CATransaction.commit()
+        motionLayer = layer
     }
 
     func setImage(_ image: CGImage?, hdr: Bool, checkerboard: Bool, pixelated: Bool) {

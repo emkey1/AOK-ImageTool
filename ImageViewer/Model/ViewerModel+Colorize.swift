@@ -69,16 +69,19 @@ extension ViewerModel {
                 }
             }
         }
-        guard Prefs.confirmOverwrite else { return go() }
+        // (A Live Photo's result is a still, and its motion goes to the Trash: asked every time.)
+        let live = LiveFiles.shared.looksLive(url)
+        guard Prefs.confirmOverwrite || live else { return go() }
         let alert = NSAlert()
         alert.messageText = "Replace “\(url.lastPathComponent)” with the \(label.lowercased()) version?"
-        alert.informativeText = (Prefs.trashOriginalOnSave
+        alert.informativeText = (live ? "It's a Live Photo: the \(label.lowercased()) version is a still photo, and the motion is moved to the Trash. " : "")
+            + (Prefs.trashOriginalOnSave
             ? "The original is moved to the Trash, so you can still recover it."
             : "The original file is replaced. This can't be undone.")
             + " To keep the original and get a copy instead, turn on “\(operation.title) makes a copy” in Settings ▸ Editing."
         alert.addButton(withTitle: "Replace")
         alert.addButton(withTitle: "Cancel")
-        alert.showsSuppressionButton = true
+        alert.showsSuppressionButton = !live
         alert.suppressionButton?.title = "Don't ask again"
         let handle: (NSApplication.ModalResponse) -> Void = { response in
             if alert.suppressionButton?.state == .on { Prefs.setBool(false, PrefKey.confirmOverwrite) }

@@ -99,7 +99,26 @@ final class PhotosLibrary {
             try Self.copy(source, to: file, orientation: input.fullSizeImageOrientation)
             let saved = Self.edits(from: input.adjustmentData)
             let url = file.standardizedFileURL
-            photos[url] = Photo(assetID: id, isLive: asset.mediaSubtypes.contains(.photoLive), savedEdits: saved)
+            let isLive = asset.mediaSubtypes.contains(.photoLive)
+            if isLive {
+                // Its motion beside it, to play and to choose a key photo from: as it was taken when the still is
+                // (the edit made here comes as its settings), else as it looks now. (Without it, it's a still here.)
+                let resources = PHAssetResource.assetResources(for: asset)
+                let video = saved != nil
+                    ? resources.first { $0.type == .pairedVideo }
+                    : resources.first { $0.type == .fullSizePairedVideo } ?? resources.first { $0.type == .pairedVideo }
+                if let video {
+                    var ext = (video.originalFilename as NSString).pathExtension
+                    if ext.isEmpty { ext = "MOV" }
+                    let movie = file.deletingPathExtension().appendingPathExtension(ext)
+                    let options = PHAssetResourceRequestOptions()
+                    options.isNetworkAccessAllowed = true
+                    if (try? await PHAssetResourceManager.default().writeData(for: video, toFile: movie, options: options)) != nil {
+                        LiveFiles.shared.trust(still: url, movie: movie)
+                    }
+                }
+            }
+            photos[url] = Photo(assetID: id, isLive: isLive, savedEdits: saved)
             if let saved { edits[url] = saved }
             files.append(url)
         }
@@ -110,8 +129,8 @@ final class PhotosLibrary {
 
     /// Copies these photos out of the library into `folder` as ordinary files (File ▸ Import from Photos…):
     /// each as it looks now (its edited version if it's been edited in Photos, else its original), with its own
-    /// name and its date taken as the file's date. A Live Photo comes as its still. Originals are downloaded
-    /// from iCloud if need be.
+    /// name and its date taken as the file's date. A Live Photo comes as its still and its motion, a movie with
+    /// the still's name (as Photos exports it). Originals are downloaded from iCloud if need be.
     func importPhotos(_ assetIDs: [String], into folder: URL, progress: @escaping @Sendable (Int, Int) -> Void) async throws -> [URL] {
         let assets = PHAsset.fetchAssets(withLocalIdentifiers: assetIDs, options: nil)
         var byID: [String: PHAsset] = [:]
@@ -126,12 +145,37 @@ final class PhotosLibrary {
             let stem = (original.originalFilename as NSString).deletingPathExtension
             var ext = (current.originalFilename as NSString).pathExtension
             if ext.isEmpty { ext = UTType(current.uniformTypeIdentifier)?.preferredFilenameExtension ?? "heic" }
-            let dest = ImageWriter.uniqueURL(in: folder, baseName: stem.isEmpty ? "Photo" : stem, ext: ext)
+            // A Live Photo's movie, with the still's name: one that's free for it too, and for no other still (which
+            // would make the movie either's).
+            let video = !asset.mediaSubtypes.contains(.photoLive) ? nil : current.type == .fullSizePhoto
+                ? resources.first(where: { $0.type == .fullSizePairedVideo }) ?? resources.first(where: { $0.type == .pairedVideo })
+                : resources.first(where: { $0.type == .pairedVideo })
+            var movieExt = video.map { ($0.originalFilename as NSString).pathExtension } ?? ""
+            if movieExt.isEmpty { movieExt = "MOV" }
+            let alsoFree = video == nil ? [] : ["MOV", "mov"] + ["heic", "heif", "jpg", "jpeg"].filter { $0 != ext.lowercased() }.flatMap { [$0, $0.uppercased()] }
+            let dest = ImageWriter.uniqueURL(in: folder, baseName: stem.isEmpty ? "Photo" : stem, ext: ext, alsoFree: alsoFree)
             let options = PHAssetResourceRequestOptions()
             options.isNetworkAccessAllowed = true
             try await PHAssetResourceManager.default().writeData(for: current, toFile: dest, options: options)
+            var written = [dest]
+            if let video {
+                let movie = dest.deletingPathExtension().appendingPathExtension(movieExt)
+                do {
+                    try await PHAssetResourceManager.default().writeData(for: video, toFile: movie, options: options)
+                    // (An edited one's two may not carry the same identifier: the movie is given the still's.)
+                    if await LivePhoto.motionFile(for: dest) == nil, let id = LivePhoto.identifier(ofStill: dest) {
+                        try? await LivePhoto.retag(movie, identifier: id)
+                    }
+                    written.append(movie)
+                } catch {
+                    // (The still alone, then: what was written of the movie, if anything, is taken away.)
+                    try? FileManager.default.removeItem(at: movie)
+                }
+            }
             if let date = asset.creationDate {
-                try? FileManager.default.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: dest.path)
+                for file in written {
+                    try? FileManager.default.setAttributes([.creationDate: date, .modificationDate: date], ofItemAtPath: file.path)
+                }
             }
             made.append(dest)
         }
@@ -244,9 +288,29 @@ final class PhotosLibrary {
         guard let context = PHLivePhotoEditingContext(livePhotoEditingInput: input) else { throw Failure.unreadable }
         let orientation = context.orientation
         let upright = Self.inverse(orientation)
+        // A key photo chosen here is the still: the picture as it's shown here (Photos lines up the motion itself).
+        var keyStill: CIImage?
+        if edits.keyPhoto != nil {
+            keyStill = try await Task.detached(priority: .userInitiated) {
+                try await MaskStore.shared.prepare(edits, for: still)
+                guard let rendered = EditRenderer.shared.renderSync(still, edits: edits, maxDimension: nil) else {
+                    throw ImageWriteError.finalizeFailed
+                }
+                return CIImage(cgImage: rendered.image)
+            }.value
+        }
+        let key = keyStill
         context.frameProcessor = { frame, _ in
             let image = frame.image.oriented(orientation)
             let edited = EditRenderer.shared.applyToFrame(image, edits: edits, still: still, renderScale: frame.renderScale)
+            if frame.type == .photo, let key {
+                // (In the place, and at the size, the still itself would have come out.)
+                let r = edited.extent
+                let placed = key.transformed(by: CGAffineTransform(translationX: -key.extent.minX, y: -key.extent.minY)
+                    .concatenating(CGAffineTransform(scaleX: r.width / key.extent.width, y: r.height / key.extent.height))
+                    .concatenating(CGAffineTransform(translationX: r.minX, y: r.minY)))
+                return placed.oriented(upright)
+            }
             return edited.oriented(upright)
         }
         try await context.saveLivePhoto(to: output)

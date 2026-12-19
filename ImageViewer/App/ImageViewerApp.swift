@@ -49,6 +49,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         guard copies.count <= 1 else { return }
         ModelDownloads.removeLeftovers()
         PhotosLibrary.removeOldWorkingFiles()
+        LivePreviews.removeOld()
         Updater.removeLeftovers()
         // (Also what edits saved to Photos refer to.)
         let photos = PhotosLibrary.keptFiles

@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import SwiftUI
 
 nonisolated struct ExportOptions: Sendable {
@@ -200,6 +201,28 @@ extension ViewerModel {
             return
         }
 
+        // A Live Photo whose edits are for the still alone (a removed object, a cutout, Extend…) is saved as a
+        // still, its motion going to the Trash: asked every time, as it's more than the edit being saved.
+        if !fromPhotos, LiveFiles.shared.looksLive(url), PhotosLibrary.stillOnly(e) {
+            let alert = NSAlert()
+            alert.messageText = "Save “\(url.lastPathComponent)” as a still photo?"
+            alert.informativeText = "It's a Live Photo. A removed or new background, Extend, removed or changed objects, removed shadows or reflections, Clone & Heal and objects adjusted on their own are for a single picture, so it would be saved without its motion, which is moved to the Trash."
+                + (Prefs.trashOriginalOnSave ? " The original still goes to the Trash too." : "")
+            alert.addButton(withTitle: "Save as Still")
+            alert.addButton(withTitle: "Cancel")
+            alert.addButton(withTitle: "Export a Copy…")
+            let handle: (NSApplication.ModalResponse) -> Void = { [weak self] response in
+                guard let self else { return }
+                switch response {
+                case .alertFirstButtonReturn: self.performSave(url: url, decoded: d, edits: e, format: format)
+                case .alertThirdButtonReturn: self.exportRequest = ExportRequest(urls: [url])
+                default: break
+                }
+            }
+            if let window { alert.beginSheetModal(for: window, completionHandler: handle) } else { handle(alert.runModal()) }
+            return
+        }
+
         // (Photos keeps the original: Revert to Original there undoes the edit, so there's nothing to confirm.)
         if Prefs.confirmOverwrite && !fromPhotos {
             let alert = NSAlert()
@@ -260,34 +283,69 @@ extension ViewerModel {
 
     /// Renders `e` at full resolution, passes that through `transform` (Colorize, Upscale… when they don't make
     /// copies), replaces the file with the result, then drops the edits that are now in it.
+    ///
+    /// A Live Photo (a still with its motion beside it) stays one: its motion is written again with the edits on
+    /// every frame, and both take the place of the old pair. When the edits are for the still alone, or
+    /// `transform` makes a new picture of it, the still is saved on its own and the motion is moved to the
+    /// Trash (asked first: see `save`).
     func writeOver(url: URL, decoded d: DecodedImage, edits e: EditState, format: ExportFormat,
                    transform: (@Sendable (CGImage) async throws -> CGImage)? = nil) async throws {
         let trash = Prefs.trashOriginalOnSave
         savingURLs.insert(url)
         defer { savingURLs.remove(url) }
-        try await Task.detached(priority: .userInitiated) {
+        let editWith = PhotosRoundTrip.isEditWithFile(url)
+        let movie = editWith ? nil : await LiveFiles.shared.movie(for: url)
+        let keepLive = movie != nil && transform == nil && !PhotosLibrary.stillOnly(e)
+        // (A motion that couldn't take its old one's place once the still had: the save is done, and said.)
+        let motionFailure: Error? = try await Task.detached(priority: .userInitiated) { () async throws -> Error? in
             try await MaskStore.shared.prepare(e, for: d)
             guard let output = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil) else {
                 throw ImageWriteError.finalizeFailed
             }
             let image = try await transform?(output.image) ?? output.image
-            if PhotosRoundTrip.isEditWithFile(url) {
+            if editWith {
                 // Photos watches this file: write over it where it is (Photos keeps the original).
                 try ImageWriter.overwrite(original: url, with: image, format: format, quality: 0.93, sourceProperties: d.properties)
-                return
+                return nil
             }
+            var motionFailure: Error?
             // The new file is a new file: keep its record of what it was made from (it may be a stacked copy).
             let source = ImageStacks.source(of: url)
-            try ImageWriter.replace(original: url, with: image, format: format, quality: 0.93,
-                                    sourceProperties: d.properties, trashOriginal: trash)
+            if keepLive, let movie, let m = try await LiveFiles.shared.motion(for: url) {
+                // The motion first, beside the old one, so nothing's replaced unless both are made.
+                let id = m.identifier ?? LivePhoto.identifier(ofStill: url) ?? UUID().uuidString
+                let temp = movie.deletingLastPathComponent().appendingPathComponent(".\(UUID().uuidString)").appendingPathExtension(movie.pathExtension)
+                let keyTime = e.keyPhoto.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? m.stillTime
+                try await LivePhoto.writeEdited(m, to: temp, identifier: id, keyTime: keyTime, framing: LivePhoto.framing(for: e, still: d, motion: m))
+                do {
+                    try ImageWriter.replace(original: url, with: image, format: format, quality: 0.93, sourceProperties: d.properties,
+                                            trashOriginal: trash, extraProperties: LivePhoto.pairing([:], identifier: id))
+                } catch {
+                    try? FileManager.default.removeItem(at: temp)
+                    throw error
+                }
+                do { try ImageWriter.replace(movie, with: temp, trashOriginal: trash) } catch { motionFailure = error }
+            } else {
+                // (Unpaired: it isn't what the motion shows any more.)
+                try ImageWriter.replace(original: url, with: image, format: format, quality: 0.93,
+                                        sourceProperties: d.properties, trashOriginal: trash, unpair: movie != nil)
+                // (Kept in the Trash, whatever Save does with stills: a still alone can't bring it back.)
+                if let movie { try? Trash.move(movie) }
+            }
             if let source { ImageStacks.setSource(source, of: url) }
+            return motionFailure
         }.value
+        LiveFiles.shared.forget(url)
+        KeyPhotos.shared.forget(url)
         setEditsDictionary(url, nil)
         dropEditUndos(for: url)
         // (Its selection fits the picture as it was before its turn and crop went into the file.)
         if adjustTarget?.url == url { adjustTarget = nil }
         window?.isDocumentEdited = hasUnsavedEdits
         fileDidChange(url)
+        if let motionFailure {
+            showError("“\(url.lastPathComponent)” was saved, but its Live Photo motion couldn't be replaced with the edited one", motionFailure)
+        }
     }
 
     /// Saves every edited image (or just `urls`) in place, one at a time, without asking (closing the window
@@ -314,6 +372,10 @@ extension ViewerModel {
                 }
                 guard let format = inPlaceFormat(for: d, edits: e) else {
                     failures.append("\(url.lastPathComponent): can't be saved in its own format")
+                    continue
+                }
+                if !PhotosRoundTrip.isFromPhotos(url), LiveFiles.shared.looksLive(url), PhotosLibrary.stillOnly(e) {
+                    failures.append("\(url.lastPathComponent): a Live Photo whose edits are for the still alone (save it on its own to choose)")
                     continue
                 }
                 try await writeEdits(url: url, decoded: d, edits: e, format: format)

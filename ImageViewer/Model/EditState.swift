@@ -287,6 +287,13 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
         isTilted ? Tilt(size: size, vertical: vertical, horizontal: horizontal, straighten: straighten) : nil
     }
 
+    /// A Live Photo's key photo chosen from its motion: the frame shown this many seconds into the motion is the
+    /// picture, in place of the still the camera took (see `KeyPhotos`). Nil: the camera's still. (Optional, like
+    /// everything added later, so saved edits still decode.)
+    var keyPhoto: Double? {
+        didSet { if keyPhoto != oldValue { extendFill = nil } }
+    }
+
     /// Objects painted out (Remove Objects), in the order they were removed. Extend continues the result.
     var removals: [Removal]? {
         didSet { if removals != oldValue { extendFill = nil } }
@@ -433,6 +440,7 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
         copy.extendMethod = nil
         copy.extendPrompt = nil
         copy.removals = nil
+        copy.keyPhoto = nil
         copy.removeCutout()
         return !copy.isIdentity
     }
@@ -466,18 +474,18 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
     }
 
     /// What belongs to this picture alone, as opposed to its adjustments (light, color, detail, the filter): its
-    /// turn, crop, straightening and tilt, Extend, retouching, cutout and background, and its selected objects'
-    /// adjustments (their selections fit only this picture).
+    /// turn, crop, straightening and tilt, Extend, retouching, cutout and background, its selected objects'
+    /// adjustments (their selections fit only this picture), and a Live Photo's key photo.
     private var ownParts: (Int, Bool, Bool, Double, Double?, Double?, CGRect?, Quad?, Cutout?, Backdrop?, Double?, [Removal]?, UInt64?,
-                           ExtendMethod?, String?, [LocalAdjustment]?, ExtendFill?) {
+                           ExtendMethod?, String?, [LocalAdjustment]?, Double?, ExtendFill?) {
         get {
             (quarterTurns, flipHorizontal, flipVertical, straighten, verticalTilt, horizontalTilt, crop, perspective, cutout, background,
-             matchLighting, removals, extendSeed, extendMethod, extendPrompt, localAdjustments, extendFill)
+             matchLighting, removals, extendSeed, extendMethod, extendPrompt, localAdjustments, keyPhoto, extendFill)
         }
         set {
-            // The fill comes last: setting straighten, a tilt or perspective clears it.
+            // The fill comes last: setting straighten, a tilt, perspective or the key photo clears it.
             (quarterTurns, flipHorizontal, flipVertical, straighten, verticalTilt, horizontalTilt, crop, perspective, cutout, background,
-             matchLighting, removals, extendSeed, extendMethod, extendPrompt, localAdjustments, extendFill) = newValue
+             matchLighting, removals, extendSeed, extendMethod, extendPrompt, localAdjustments, keyPhoto, extendFill) = newValue
         }
     }
 

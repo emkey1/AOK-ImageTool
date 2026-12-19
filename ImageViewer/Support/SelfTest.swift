@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import AVFoundation
 import Vision
 import CoreImage
 import ImageIO
@@ -2865,6 +2866,83 @@ enum SelfTest {
         } else {
             check(false, "faces are aligned to the template")
         }
+        // The model runs twice, on the colors and on the brightness alone, and where the colors' run changed the
+        // brightness far more, the other's is taken (`BlurFixer.secondOpinion`). By hand: a ramp with a step in its
+        // middle; both runs sharpen the step alike, and the colors' run also paints dark blotches into the ramp, as
+        // Out of Focus did into an album cover's smooth lavenders. The blotches go; the step stays as both made it.
+        do {
+            let w = 192, h = 96
+            func context(_ value: (Int, Int) -> Int) -> CGContext? {
+                guard let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                        bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let base = c.data else { return nil }
+                for y in 0..<h {
+                    for x in 0..<w {
+                        let p = base.assumingMemoryBound(to: UInt8.self) + y * c.bytesPerRow + x * 4, v = UInt8(min(max(value(x, y), 0), 255))
+                        p[0] = v; p[1] = v; p[2] = v; p[3] = 255
+                    }
+                }
+                return c
+            }
+            func own(_ x: Int, _ y: Int) -> Int { 100 + x / 8 + (x >= w / 2 ? 40 : 0) }
+            func sharpened(_ x: Int, _ y: Int) -> Int { let d = x - w / 2; return own(x, y) + (d >= -3 && d < 0 ? -12 : (d >= 0 && d < 3 ? 12 : 0)) }
+            func blotched(_ x: Int, _ y: Int) -> Int {
+                let bx = x % 24 - 12, by = y % 24 - 12
+                return sharpened(x, y) - (x < w / 2 - 16 && bx * bx + by * by <= 16 ? 25 : 0)
+            }
+            if let gray = context(own), let color = context(blotched), let bright = context(sharpened) {
+                // Which tiles run a second time: one the model changed much (here only the blotches, no step), not one it
+                // left alone or only made a little lighter (Out of Focus shifts a tile's level a little; `keepColors`
+                // puts that back). And the same on an HDR photo, which reaches Fix Blur as 8-bit PQ, where the same
+                // blotches are far fewer levels (20 deep
+                // here: past the limit on 9% of the picture in sRGB, on none read as PQ; it needs 1%).
+                func blotchesOnly(_ x: Int, _ y: Int) -> Int { let bx = x % 24 - 12, by = y % 24 - 12; return own(x, y) - (bx * bx + by * by <= 16 ? 20 : 0) }
+                func pq(_ image: CGImage) -> CGImage? {
+                    guard let space = CGColorSpace(name: CGColorSpace.itur_2100_PQ),
+                          let c = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+                    c.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+                    return c.makeImage()
+                }
+                if let plain = gray.makeImage(), let painted = context(blotchesOnly)?.makeImage(), let lighter = context({ own($0, $1) + 8 })?.makeImage(),
+                   let plainPQ = pq(plain), let paintedPQ = pq(painted) {
+                    let again = (plain: BlurFixer.needsSecondOpinion(before: plain, after: plain),
+                                 lighter: BlurFixer.needsSecondOpinion(before: plain, after: lighter),
+                                 painted: BlurFixer.needsSecondOpinion(before: plain, after: painted),
+                                 paintedPQ: BlurFixer.needsSecondOpinion(before: plainPQ, after: paintedPQ))
+                    check(!again.plain && !again.lighter && again.painted && again.paintedPQ,
+                          "Fix Blur runs a tile again only where the model changed it much (unchanged: \(again.plain), 8 levels lighter: \(again.lighter), blotched: \(again.painted), blotched in HDR: \(again.paintedPQ))")
+                } else {
+                    check(false, "Fix Blur's pictures for which tiles run again")
+                }
+                /// RMS of the colors' run, as it is, from the sharpened picture over columns `xs`.
+                func off(_ xs: Range<Int>) -> Double {
+                    var sum = 0.0
+                    let p = color.data!.assumingMemoryBound(to: UInt8.self)
+                    for y in 0..<h { for x in xs { let d = Double(p[y * color.bytesPerRow + x * 4]) - Double(sharpened(x, y)); sum += d * d } }
+                    return (sum / Double(h * xs.count)).squareRoot()
+                }
+                let before = off(0..<(w / 2 - 16))
+                BlurFixer.secondOpinion(color: color, brightness: bright, gray: gray)
+                let ramp = off(0..<(w / 2 - 16)), step = off((w / 2 - 6)..<(w / 2 + 6))
+                check(ramp < 1.5 && step < 0.5, String(format: "Fix Blur takes the brightness run where the colors' run made up blotches (%.2f levels of them left of %.2f) and keeps what both runs sharpened (moved %.2f)", ramp, before, step))
+            } else {
+                check(false, "Fix Blur's two runs")
+            }
+            // The brightness run's change goes onto each of the picture's colors alike.
+            if let picture = context({ _, _ in 0 }) {
+                picture.setFillColor(CGColor(srgbRed: 200 / 255, green: 80 / 255, blue: 40 / 255, alpha: 1))
+                picture.fill(CGRect(x: 0, y: 0, width: w, height: h))
+                if let image = picture.makeImage(), let gray = BlurFixer.brightness(of: image, space: CGColorSpace(name: CGColorSpace.sRGB)!),
+                   let made = context({ x, y in Int(gray.data!.assumingMemoryBound(to: UInt8.self)[y * gray.bytesPerRow + x * 4]) + 10 }),
+                   BlurFixer.addBrightness(from: made, gray: gray, to: image) {
+                    let p = made.data!.assumingMemoryBound(to: UInt8.self) + (h / 2) * made.bytesPerRow + (w / 2) * 4
+                    check(abs(Int(p[0]) - 210) <= 1 && abs(Int(p[1]) - 90) <= 1 && abs(Int(p[2]) - 50) <= 1,
+                          "Fix Blur adds the brightness run's change to each color alike (200, 80, 40 brightened by 10: \(p[0]), \(p[1]), \(p[2]))")
+                } else {
+                    check(false, "Fix Blur's brightness run onto colors")
+                }
+            }
+        }
         guard let sharp = photo.cgImage.cropping(to: CGRect(x: 600, y: 600, width: 640, height: 640)) else { return check(false, "a detail") }
         let rect = CGRect(x: 0, y: 0, width: sharp.width, height: sharp.height)
         func degraded(_ filter: String, _ params: [String: Any]) -> CGImage? {
@@ -2928,9 +3006,22 @@ enum SelfTest {
                 let before = distance(input, sharp), after = distance(fixed, sharp)
                 check(after < before * 0.85, String(format: "%@ fixes %@: %.1f → %.1f from the sharp original, in %.1f s",
                                                     blur.title, title, before, after, Date().timeIntervalSince(started)))
+                let sharper = BlurFixer.sharpening(from: input, to: fixed)
+                check(sharper >= BlurFixer.littleSharpening, String(format: "…and the sheet doesn't say there was little blur to take out (%.2f times the edges; it says so below %.2f)",
+                                                                    sharper, BlurFixer.littleSharpening))
             } catch {
                 check(false, "\(blur.title) fixes \(title): \(error.localizedDescription)")
             }
+        }
+        // The note's rule: a result no sharper than the picture (the same, or softer, as Out of Focus left the user's
+        // album cover with its glow) says there was little blur to take out. (Pictures to make that happen with the
+        // models were tried: blurred far past rescue, the models add a lot to the faint edges, as a share of them; made
+        // bigger, they really sharpen it. Their results on blurred pictures, above, are the other side.)
+        if let softer = degraded("CIGaussianBlur", [kCIInputRadiusKey: 0.8]) {
+            let same = BlurFixer.sharpening(from: sharp, to: sharp), soft = BlurFixer.sharpening(from: sharp, to: softer)
+            check(abs(same - 1) < 0.001 && soft < 1 && same < BlurFixer.littleSharpening,
+                  String(format: "a result no sharper than the picture says there was little blur to take out (the same: %.3f, softer: %.2f; below %.2f)",
+                         same, soft, BlurFixer.littleSharpening))
         }
         // Camera Shake turned the hummingbird's magenta flower red, with a grid over it: the model's colors aren't kept.
         if BlurFixer.shakeModel.isInstalled, let flower = bird?.cgImage.cropping(to: CGRect(x: 640, y: 640, width: 640, height: 640)) {
@@ -7159,6 +7250,380 @@ enum SelfTest {
         check(converging.map { abs($0) < 0.6 } ?? true, "lines converging in perspective (a quay, a breakwater) don't pass for a tilted horizon (\(String(describing: converging)))")
     }
 
+    // MARK: Live Photos
+
+    /// Live Photos, made here (no one's photos): a still and its motion, a movie whose frames show a red bar moving
+    /// across the scene, the still taken when it's half way. Found as a pair (and not with another's identifier);
+    /// Save keeps it one, with the edits on its motion, which Photos accepts; a key photo chosen from the motion is
+    /// the picture, at the still's size, and saved as one; still-only saves and tools unpair it, the motion going
+    /// to the Trash; Trash, Rename, Move and Copy take the motion along. (`AOK_SELFTEST_ONLY=live` runs just these.)
+    private static func liveChecks(out: URL) async {
+        let fm = FileManager.default
+        let folder = out.appendingPathComponent("live").standardizedFileURL
+        let trash = out.appendingPathComponent("live-trash").standardizedFileURL
+        try? fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        Trash.testFolder = trash
+        defer { Trash.testFolder = nil }
+        Prefs.setBool(false, PrefKey.confirmOverwrite)
+        Prefs.setBool(false, PrefKey.trashOriginalOnSave)   // (never the user's Trash)
+        let frames = 30, fps: Int32 = 30
+        /// The bar's middle, as a fraction of the width, in frame `i` (the still's is frame 15's).
+        func barCenter(_ i: Int) -> Double { 0.1 + 0.025 * Double(i) + 0.015 }
+        func scene(_ w: Int, _ h: Int, frame i: Int) -> CGImage {
+            let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+            let gradient = CGGradient(colorsSpace: CGColorSpace(name: CGColorSpace.sRGB)!, colors: [CGColor(red: 0.25, green: 0.35, blue: 0.55, alpha: 1),
+                                                                                                      CGColor(red: 0.45, green: 0.5, blue: 0.4, alpha: 1)] as CFArray, locations: nil)!
+            ctx.drawLinearGradient(gradient, start: .zero, end: CGPoint(x: w, y: h), options: [])
+            // Blocks to see the alignment by.
+            for k in 0..<12 {
+                let g = CGFloat(k % 3) * 0.3 + 0.1
+                ctx.setFillColor(CGColor(red: g, green: g, blue: 1 - g, alpha: 1))
+                ctx.fill(CGRect(x: CGFloat(w) * (0.05 + 0.08 * CGFloat(k)), y: CGFloat(h) * (k % 2 == 0 ? 0.1 : 0.7), width: CGFloat(w) * 0.05, height: CGFloat(h) * 0.12))
+            }
+            ctx.setFillColor(CGColor(red: 0.9, green: 0.05, blue: 0.05, alpha: 1))
+            ctx.fill(CGRect(x: CGFloat(w) * (barCenter(i) - 0.015), y: CGFloat(h) * 0.3, width: CGFloat(w) * 0.03, height: CGFloat(h) * 0.35))
+            return ctx.makeImage()!
+        }
+        /// Where the red bar's middle is, as a fraction of the width (nil: no bar).
+        func bar(_ image: CGImage) -> Double? {
+            let small = VisionServices.downscaledSync(image, maxDimension: 200)
+            let w = small.width, h = small.height
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(small, in: CGRect(x: 0, y: 0, width: w, height: h))
+            var columns: [Double] = []
+            for x in 0..<w {
+                var red = 0.0
+                for y in 0..<h {
+                    let i = (y * w + x) * 4
+                    red += Double(px[i]) - (Double(px[i + 1]) + Double(px[i + 2])) / 2
+                }
+                columns.append(red / Double(h))
+            }
+            let strong = columns.indices.filter { columns[$0] > 40 }
+            guard !strong.isEmpty else { return nil }
+            return (Double(strong.reduce(0, +)) / Double(strong.count) + 0.5) / Double(w)
+        }
+        func brightness(_ image: CGImage) -> Double {
+            let small = VisionServices.downscaledSync(image, maxDimension: 64)
+            let w = small.width, h = small.height
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(small, in: CGRect(x: 0, y: 0, width: w, height: h))
+            var sum = 0.0
+            for i in stride(from: 0, to: px.count, by: 4) { sum += Double(px[i]) + Double(px[i + 1]) + Double(px[i + 2]) }
+            return sum / Double(w * h * 3)
+        }
+        func cg(_ image: CIImage) -> CGImage? {
+            EditRenderer.shared.context.createCGImage(image, from: image.extent, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        }
+        /// Whether Photos takes the two as a Live Photo (nothing is added to the library).
+        func photosAccepts(_ still: URL, _ movie: URL) async -> Bool {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let once = OnceFlag()
+                PHLivePhoto.request(withResourceFileURLs: [still, movie], placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { live, info in
+                    if live == nil || (info[PHLivePhotoInfoIsDegradedKey] as? Bool) != true {
+                        if once.claim() { continuation.resume(returning: live != nil) }
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 15) { if once.claim() { continuation.resume(returning: false) } }
+            }
+        }
+        /// A Live Photo named `name` in `dir`: its still (1200×900) and its movie (640×480).
+        func makePair(_ name: String, in dir: URL, identifier: String = UUID().uuidString, movieIdentifier: String? = nil) async throws -> (still: URL, movie: URL) {
+            let still = dir.appendingPathComponent(name).appendingPathExtension("HEIC")
+            try ImageWriter.write(scene(1200, 900, frame: 15), to: still, format: .heic, quality: 0.9, sourceProperties: [:], metadata: .keepAll,
+                                  extraProperties: LivePhoto.pairing([:], identifier: identifier))
+            // The frames, then the movie made a Live Photo's (its identifier, and when the still was taken).
+            let raw = out.appendingPathComponent("\(name)-raw-\(UUID().uuidString.prefix(4)).mov")
+            let writer = try AVAssetWriter(outputURL: raw, fileType: .mov)
+            // (Its colors said, as a camera's are: P3, with video's tone curve.)
+            let tags: [String: Any] = [kCVImageBufferColorPrimariesKey as String: kCVImageBufferColorPrimaries_P3_D65,
+                                       kCVImageBufferTransferFunctionKey as String: kCVImageBufferTransferFunction_ITU_R_709_2,
+                                       kCVImageBufferYCbCrMatrixKey as String: kCVImageBufferYCbCrMatrix_ITU_R_601_4]
+            let space = CVImageBufferCreateColorSpaceFromAttachments(tags as CFDictionary)!.takeRetainedValue()
+            let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+                AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 640, AVVideoHeightKey: 480,
+                AVVideoColorPropertiesKey: [AVVideoColorPrimariesKey: AVVideoColorPrimaries_P3_D65, AVVideoTransferFunctionKey: AVVideoTransferFunction_ITU_R_709_2,
+                                            AVVideoYCbCrMatrixKey: AVVideoYCbCrMatrix_ITU_R_601_4]])
+            let adaptor = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA, kCVPixelBufferWidthKey as String: 640, kCVPixelBufferHeightKey as String: 480])
+            writer.add(input)
+            writer.startWriting()
+            writer.startSession(atSourceTime: .zero)
+            for i in 0..<frames {
+                while !input.isReadyForMoreMediaData { try await Task.sleep(for: .milliseconds(5)) }
+                var buffer: CVPixelBuffer?
+                CVPixelBufferPoolCreatePixelBuffer(nil, adaptor.pixelBufferPool!, &buffer)
+                guard let buffer else { throw LivePhoto.Failure.notWritten("buffer") }
+                CVBufferSetAttachments(buffer, tags as CFDictionary, .shouldPropagate)
+                CVPixelBufferLockBaseAddress(buffer, [])
+                let ctx = CGContext(data: CVPixelBufferGetBaseAddress(buffer), width: 640, height: 480, bitsPerComponent: 8,
+                                    bytesPerRow: CVPixelBufferGetBytesPerRow(buffer), space: space,
+                                    bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue)!
+                ctx.draw(scene(640, 480, frame: i), in: CGRect(x: 0, y: 0, width: 640, height: 480))
+                CVPixelBufferUnlockBaseAddress(buffer, [])
+                adaptor.append(buffer, withPresentationTime: CMTime(value: CMTimeValue(i), timescale: fps))
+            }
+            input.markAsFinished()
+            await writer.finishWriting()
+            guard writer.status == .completed else { throw writer.error ?? LivePhoto.Failure.notWritten("frames") }
+            let m = try await LivePhoto.motion(at: raw)
+            let movie = dir.appendingPathComponent(name).appendingPathExtension("MOV")
+            let framing = LivePhoto.Framing(orientation: .up, stillSize: CGSize(width: 1200, height: 900), edit: { $0 }, maxDimension: 640)
+            try await LivePhoto.writeEdited(m, to: movie, identifier: movieIdentifier ?? identifier,
+                                            keyTime: CMTime(value: 15, timescale: fps), framing: framing)
+            try? fm.removeItem(at: raw)
+            return (still, movie)
+        }
+        func decoded(_ url: URL) -> DecodedImage? { try? ImageDecoder.decode(url: url, page: 0, allowHDR: true) }
+
+        do {
+            // Found, and not found.
+            let pair = try await makePair("Pair", in: folder)
+            let stranger = try await makePair("Stranger", in: folder, movieIdentifier: UUID().uuidString)
+            let found = await LivePhoto.motionFile(for: pair.still)
+            let notFound = await LivePhoto.motionFile(for: stranger.still)
+            let accepted = await photosAccepts(pair.still, pair.movie), refused = await photosAccepts(stranger.still, stranger.movie)
+            check(found?.standardizedFileURL == pair.movie.standardizedFileURL && LiveFiles.shared.looksLive(pair.still) && notFound == nil && accepted && !refused,
+                  "a still and the movie with its name and identifier are a Live Photo (Photos takes them: \(accepted)); a movie with another identifier isn't (\(refused ? "taken" : "refused"))")
+            let model = ViewerModel()
+            model.openFolder(folder, selecting: pair.still)
+            for _ in 0..<100 where model.decoded?.url != pair.still.standardizedFileURL { try? await Task.sleep(for: .milliseconds(50)) }
+            guard let d = model.decoded, d.url == pair.still.standardizedFileURL else { throw LivePhoto.Failure.unreadable("the still didn't open") }
+            check(model.currentIsLive && model.canChooseKeyPhoto && model.items.count == 2,
+                  "it shows as a Live Photo, a key photo can be chosen, and the movies aren't listed (\(model.items.count) pictures)")
+
+            // What plays: the motion with the edits on it, the picture's shape.
+            var e = EditState()
+            e.crop = CGRect(x: 0.1, y: 0.2, width: 0.6, height: 0.7)
+            e.exposure = 0.7
+            let aspect = (0.6 * 1200) / (0.7 * 900)
+            if let preview = try await LivePreviews.shared.movie(still: d, edits: e, maxDimension: 640) {
+                let pm = try await LivePhoto.motion(at: preview)
+                let size = pm.shownSize
+                check(max(size.width, size.height) <= 640 && abs(size.width / size.height - aspect) < 0.02,
+                      String(format: "what plays is the motion cropped as the picture is (%.0f×%.0f)", size.width, size.height))
+            } else {
+                check(false, "what plays: no movie")
+            }
+
+            // A key photo chosen from the motion: frame 6, at the still's size.
+            var keyed = EditState()
+            keyed.keyPhoto = 0.2
+            try await MaskStore.shared.prepare(keyed, for: d)
+            let keyRender = EditRenderer.shared.renderSync(d, edits: keyed, maxDimension: nil)?.image
+            let keyBar = keyRender.flatMap(bar), stillBar = bar(d.cgImage)
+            check(keyRender?.width == 1200 && keyRender?.height == 900 && abs((keyBar ?? 0) - barCenter(6)) < 0.02 && abs((stillBar ?? 0) - barCenter(15)) < 0.02,
+                  String(format: "a key photo 0.2 s in is that moment, at the still's size (the bar at %.3f; frame 6's %.3f, the still's %.3f)",
+                         keyBar ?? -1, barCenter(6), stillBar ?? -1))
+            // With a key photo, the subject's found on the key photo, and kept apart from the camera's still's.
+            let keyPicture = EditRenderer.shared.picture(d, keyPhoto: 0.2)
+            let pictureBar = keyPicture.flatMap(bar)
+            check(abs((pictureBar ?? 9) - barCenter(6)) < 0.02 && MaskStore.subjectKey(d.url, keyPhoto: 0.2) != MaskStore.subjectKey(d.url, keyPhoto: nil)
+                  && MaskStore.subjectKey(d.url, keyPhoto: nil) == d.url,
+                  String(format: "with a key photo, the subject's looked for on it (the bar at %.3f; frame 6's %.3f), its mask kept apart", pictureBar ?? -1, barCenter(6)))
+
+            // Save: still and motion together, the edits on both, and Photos takes them.
+            let originalBrightness = brightness(d.cgImage.cropping(to: CGRect(x: 120, y: 180, width: 720, height: 630))!)
+            try await model.writeOver(url: d.url, decoded: d, edits: e, format: .heic)
+            let savedStill = decoded(pair.still)
+            let saved = try await LivePhoto.motion(at: pair.movie)
+            let (stored, _) = try await LivePhoto.frame(of: saved, at: saved.stillTime)
+            let frame = cg(stored)
+            let stillID = LivePhoto.identifier(ofStill: pair.still)
+            let takes = await photosAccepts(pair.still, pair.movie)
+            let frameBar = frame.flatMap(bar), savedBar = savedStill.flatMap { bar($0.cgImage) }
+            let expectedBar = (barCenter(15) - 0.1) / 0.6
+            let frameLight = frame.map(brightness) ?? 0, stillLight = savedStill.map { brightness($0.cgImage) } ?? 0
+            check(stillID != nil && stillID == saved.identifier && takes && abs(saved.stillTime.seconds - 0.5) < 0.02
+                  && abs(saved.shownSize.width / saved.shownSize.height - aspect) < 0.02,
+                  String(format: "Save keeps a Live Photo one: the same identifier in both (%@), its moment kept (%.2f s), the motion cropped as the still (%.0f×%.0f), and Photos takes them: %@",
+                         stillID == saved.identifier ? "yes" : "no", saved.stillTime.seconds, saved.shownSize.width, saved.shownSize.height, takes ? "yes" : "no"))
+            check(abs((frameBar ?? 9) - expectedBar) < 0.03 && abs((savedBar ?? 9) - expectedBar) < 0.03 && abs(frameLight - stillLight) < 8 && stillLight - originalBrightness > 15,
+                  String(format: "its motion has the edits on it: at its moment it's the saved still (the bar at %.3f and %.3f, %.3f expected; brightness %.0f and %.0f, %.0f before)",
+                         frameBar ?? -1, savedBar ?? -1, expectedBar, frameLight, stillLight, originalBrightness))
+
+            // Save with a key photo: it's the still, and the motion's moment.
+            let keyPair = try await makePair("Keyed", in: folder)
+            if let k = decoded(keyPair.still) {
+                try await model.writeOver(url: k.url, decoded: k, edits: keyed, format: .heic)
+                let km = try await LivePhoto.motion(at: keyPair.movie)
+                let kBar = decoded(keyPair.still).flatMap { bar($0.cgImage) }
+                let kTakes = await photosAccepts(keyPair.still, keyPair.movie)
+                check(abs(km.stillTime.seconds - 0.2) < 0.02 && abs((kBar ?? 9) - barCenter(6)) < 0.025 && kTakes,
+                      String(format: "saved with a key photo, the still is that moment (the bar at %.3f) and so is the motion's (%.2f s); Photos takes them: %@",
+                             kBar ?? -1, km.stillTime.seconds, kTakes ? "yes" : "no"))
+            }
+
+            // A tool's still-only result: the motion goes to the Trash, and the still is unpaired.
+            let alone = try await makePair("Alone", in: folder)
+            if let a = decoded(alone.still) {
+                try await model.writeOver(url: a.url, decoded: a, edits: e, format: .heic, transform: { $0 })
+                let trashed = (fm.enumerator(at: trash, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).contains { $0.lastPathComponent == "Alone.MOV" }
+                LiveFiles.shared.forget(alone.still)
+                check(!fm.fileExists(atPath: alone.movie.path) && trashed && LivePhoto.identifier(ofStill: alone.still) == nil && !LiveFiles.shared.looksLive(alone.still),
+                      "a still-only result is saved unpaired, its motion moved to the Trash (\(trashed ? "there" : "not there"))")
+            }
+
+            // Rename, Copy, Move to Trash take the motion along.
+            if let item = model.allItems.first(where: { $0.url == pair.still.standardizedFileURL }) {
+                let renamed = model.rename(item, to: "Renamed")
+                let newStill = folder.appendingPathComponent("Renamed.HEIC"), newMovie = folder.appendingPathComponent("Renamed.MOV")
+                let paired = await LivePhoto.motionFile(for: newStill)
+                check(renamed && fm.fileExists(atPath: newMovie.path) && !fm.fileExists(atPath: pair.movie.path) && paired != nil,
+                      "Rename renames the motion too, and they're still a pair")
+                let other = out.appendingPathComponent("live-other")
+                try? fm.createDirectory(at: other, withIntermediateDirectories: true)
+                try? fm.copyItem(at: newMovie, to: other.appendingPathComponent("Renamed.MOV"))   // (a movie in the way)
+                let copied = model.moveOrCopy([newStill.standardizedFileURL], to: other, copy: true)
+                let copyStill = other.appendingPathComponent("Renamed 2.HEIC")
+                let copyPaired = await LivePhoto.motionFile(for: copyStill)
+                check(copied.count == 1 && copyPaired?.lastPathComponent == "Renamed 2.MOV" && fm.fileExists(atPath: newMovie.path),
+                      "Copy copies the motion too, under the still's name (a movie in the way: “\(copyPaired?.lastPathComponent ?? "none")”)")
+                model.moveToTrash([newStill.standardizedFileURL])
+                let inTrash = (fm.enumerator(at: trash, includingPropertiesForKeys: nil)?.allObjects as? [URL] ?? []).map(\.lastPathComponent)
+                check(!fm.fileExists(atPath: newStill.path) && !fm.fileExists(atPath: newMovie.path) && inTrash.contains("Renamed.MOV") && inTrash.contains("Renamed.HEIC"),
+                      "Move to Trash takes the motion too")
+            } else {
+                check(false, "rename: the Live Photo isn't listed")
+            }
+            // A movie with the still's name but another identifier isn't its motion: no badge, and it stays put.
+            let strangerLive = LiveFiles.shared.looksLive(stranger.still)
+            model.moveToTrash([stranger.still.standardizedFileURL])
+            check(!strangerLive && !fm.fileExists(atPath: stranger.still.path) && fm.fileExists(atPath: stranger.movie.path),
+                  "a movie with another identifier isn't shown as the still's motion (\(strangerLive ? "shown" : "not shown")), and stays when the still goes to the Trash")
+
+            // Two stills with one name: the movie is neither's.
+            let twin = try await makePair("Twin", in: folder)
+            let twinLiveAlone = LiveFiles.shared.looksLive(twin.still)
+            try ImageWriter.write(scene(400, 300, frame: 0), to: folder.appendingPathComponent("Twin.JPG"), format: .jpeg, quality: 0.9, sourceProperties: [:], metadata: .keepAll)
+            LiveFiles.shared.forget(twin.still)
+            let twinLive = LiveFiles.shared.looksLive(twin.still), twinMotion = await LivePhoto.motionFile(for: twin.still)
+            check(twinLiveAlone && !twinLive && twinMotion == nil,
+                  "a movie two stills share a name with (Twin.HEIC, Twin.JPG) is neither's (\(twinLive ? "taken" : "not taken"); alone, \(twinLiveAlone ? "taken" : "not taken"))")
+
+            // A movie that comes after the still was looked at is found.
+            let late = try await makePair("Late", in: folder)
+            let aside = out.appendingPathComponent("Late-aside.MOV")
+            try fm.moveItem(at: late.movie, to: aside)
+            let beforeMovie = LiveFiles.shared.looksLive(late.still)
+            try fm.moveItem(at: aside, to: late.movie)
+            let afterMovie = LiveFiles.shared.looksLive(late.still)
+            check(!beforeMovie && afterMovie, "a movie that arrives after its still was looked at is found (before: \(beforeMovie), after: \(afterMovie))")
+
+        } catch {
+            check(false, "Live Photos: \(error.localizedDescription)")
+        }
+    }
+
+    /// Real Live Photos (`AOK_LIVE_PAIRS`: stills, separated by `:`), copied into `AOK_LIVE_OUT` with their movies
+    /// (only read where they are) and saved there: cropped and lightened, then with a key photo half a second before
+    /// the camera's. Each saved movie's frame at its moment is written beside its still, to look at; Photos must take
+    /// each pair, and the frame must be the still, near enough.
+    private static func liveRealChecks(_ stills: [URL], into folder: URL) async {
+        let fm = FileManager.default
+        Prefs.setBool(false, PrefKey.confirmOverwrite)
+        Prefs.setBool(false, PrefKey.trashOriginalOnSave)
+        Trash.testFolder = folder.appendingPathComponent("trash")
+        defer { Trash.testFolder = nil }
+        func small(_ image: CGImage, _ w: Int = 96) -> [Double] {
+            let h = max(1, Int((Double(image.height) / Double(image.width) * Double(w)).rounded()))
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.interpolationQuality = .high
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return stride(from: 0, to: px.count, by: 4).map { (Double(px[$0]) + Double(px[$0 + 1]) + Double(px[$0 + 2])) / 3 }
+        }
+        func difference(_ a: CGImage, _ b: CGImage) -> Double {
+            let x = small(a), y = small(b)
+            guard x.count == y.count else { return 999 }
+            return zip(x, y).map { abs($0 - $1) }.reduce(0, +) / Double(x.count)
+        }
+        func shown(_ movie: URL, at time: CMTime) async -> CGImage? {
+            let g = AVAssetImageGenerator(asset: AVURLAsset(url: movie))
+            g.appliesPreferredTrackTransform = true
+            g.requestedTimeToleranceBefore = .zero
+            g.requestedTimeToleranceAfter = .zero
+            return try? await g.image(at: time).image
+        }
+        func accepted(_ still: URL, _ movie: URL) async -> Bool {
+            await withCheckedContinuation { (continuation: CheckedContinuation<Bool, Never>) in
+                let once = OnceFlag()
+                PHLivePhoto.request(withResourceFileURLs: [still, movie], placeholderImage: nil, targetSize: .zero, contentMode: .aspectFit) { live, info in
+                    if live == nil || (info[PHLivePhotoInfoIsDegradedKey] as? Bool) != true {
+                        if once.claim() { continuation.resume(returning: live != nil) }
+                    }
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 20) { if once.claim() { continuation.resume(returning: false) } }
+            }
+        }
+        let model = ViewerModel()
+        /// Mean of the picture in sRGB, as Core Image draws it (clipped, nothing tone mapped).
+        func light(_ image: CGImage) -> Double {
+            let ci = CIImage(cgImage: image)
+            let k = 96 / ci.extent.width
+            let s = ci.transformed(by: CGAffineTransform(scaleX: k, y: k))
+            let w = Int(s.extent.width), h = Int(s.extent.height)
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            EditRenderer.shared.context.render(s, toBitmap: &px, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8,
+                                               colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            return stride(from: 0, to: px.count, by: 4).map { (Double(px[$0]) + Double(px[$0 + 1]) + Double(px[$0 + 2])) / 3 }.reduce(0, +) / Double(w * h)
+        }
+        for (n, source) in stills.enumerated() {
+            guard let sourceMovie = LivePhoto.companion(of: source) else { check(false, "pair \(n + 1): no movie"); continue }
+            if let d = try? ImageDecoder.decode(url: source, page: 0, allowHDR: true), let m = try? await LiveFiles.shared.motion(for: source) {
+                var keyed = EditState()
+                keyed.keyPhoto = m.stillTime.seconds + 0.001
+                try? await MaskStore.shared.prepare(keyed, for: d)
+                let plain = EditRenderer.shared.renderSync(d, edits: EditState(), maxDimension: 1024)?.image
+                let key = EditRenderer.shared.renderSync(d, edits: keyed, maxDimension: 1024)?.image
+                print(String(format: "  • pair %d (%@): the still renders at %.1f, its own moment as a key photo at %.1f", n + 1, d.isHDR ? "HDR" : "SDR",
+                             plain.map(light) ?? -1, key.map(light) ?? -1))
+            }
+            for (k, keyed) in [false, true].enumerated() {
+                let still = folder.appendingPathComponent("pair\(n + 1)-\(k)").appendingPathExtension(source.pathExtension)
+                let movie = still.deletingPathExtension().appendingPathExtension(sourceMovie.pathExtension)
+                try? fm.removeItem(at: still); try? fm.removeItem(at: movie)
+                do {
+                    try fm.copyItem(at: source, to: still)
+                    try fm.copyItem(at: sourceMovie, to: movie)
+                    let d = try ImageDecoder.decode(url: still, page: 0, allowHDR: true)
+                    guard let m = try await LiveFiles.shared.motion(for: still) else { check(false, "pair \(n + 1): not found as a pair"); continue }
+                    var e = EditState()
+                    if keyed {
+                        e.keyPhoto = max(0, m.stillTime.seconds - 0.5)
+                    } else {
+                        e.crop = CGRect(x: 0.1, y: 0.15, width: 0.7, height: 0.6)
+                        e.exposure = 0.3
+                    }
+                    let t0 = Date()
+                    try await model.writeOver(url: d.url, decoded: d, edits: e, format: .heic)
+                    let took = Date().timeIntervalSince(t0)
+                    let saved = try await LivePhoto.motion(at: movie)
+                    let savedStill = try ImageDecoder.decode(url: still, page: 0, allowHDR: false).cgImage
+                    let frame = await shown(movie, at: saved.stillTime)
+                    if let frame { writeJPEG(frame, to: still.deletingPathExtension().appendingPathExtension("frame.jpg")) }
+                    writeJPEG(savedStill, to: still.deletingPathExtension().appendingPathExtension("still.jpg"))
+                    let diff = frame.map { difference($0, savedStill) } ?? 999
+                    let takes = await accepted(still, movie)
+                    // (A key photo is in the still's light: the original's, as shown, HDR and all.)
+                    let lightBefore = light(d.cgImage), lightAfter = (try? ImageDecoder.decode(url: still, page: 0, allowHDR: true)).map { light($0.cgImage) } ?? -1
+                    check(takes && LivePhoto.identifier(ofStill: still) == saved.identifier && diff < 16 && (!keyed || abs(lightAfter - lightBefore) < 8),
+                          String(format: "pair %d %@: saved in %.1f s; Photos takes it: %@; its moment (%.2f s) differs from the still by %.1f (of 255); %.0f×%.0f; the still's light %.1f, %.1f before",
+                                 n + 1, keyed ? "with a key photo" : "cropped and lightened", took, takes ? "yes" : "no", saved.stillTime.seconds, diff,
+                                 saved.shownSize.width, saved.shownSize.height, lightAfter, lightBefore))
+                } catch {
+                    check(false, "pair \(n + 1): \(error.localizedDescription)")
+                }
+            }
+        }
+    }
+
     static func run() async {
         let args = ProcessInfo.processInfo.arguments
         guard let i = args.firstIndex(of: "-selfTest"), i + 1 < args.count else {
@@ -7309,6 +7774,20 @@ enum SelfTest {
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "select" {
             print("\n[Select Object]")
             await selectionChecks(decodedByName: decodedByName, out: out)
+            for (key, value) in savedPrefs {
+                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "live" {
+            print("\n[Live Photos]")
+            if let pairs = ProcessInfo.processInfo.environment["AOK_LIVE_PAIRS"], let into = ProcessInfo.processInfo.environment["AOK_LIVE_OUT"] {
+                await liveRealChecks(pairs.split(separator: ":").map { URL(fileURLWithPath: String($0)) }, into: URL(fileURLWithPath: into))
+            } else {
+                await liveChecks(out: out)
+            }
             for (key, value) in savedPrefs {
                 if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
             }
@@ -8757,6 +9236,9 @@ enum SelfTest {
             }
         }
 
+        print("\n[Live Photos]")
+        await liveChecks(out: out)
+
         for (key, value) in savedPrefs {
             if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
         }
@@ -8765,5 +9247,12 @@ enum SelfTest {
         try? FileManager.default.removeItem(at: AppStorageLocation.support)   // this run's isolated storage
         exit(failures == 0 ? 0 : 1)
     }
+}
+
+/// Lets one of several callbacks through.
+nonisolated final class OnceFlag: @unchecked Sendable {
+    private let lock = NSLock()
+    private var done = false
+    func claim() -> Bool { lock.withLock { defer { done = true }; return !done } }
 }
 #endif

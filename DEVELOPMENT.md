@@ -1154,7 +1154,42 @@ precision everywhere (so not the fp16 problem below), and Out of Focus shifted w
 On hand-blurred crops of 10 sharp photos (known answers), the app with this against the app without, PSNR against the original: Out of Focus closer in all
 20 runs (+1.8 dB on average, up to +5.8), Camera Shake closer in 13 and further in 4 by at most 0.07 dB. A
 second pass of the model over its own result was tried (2026-12-09) and dropped: it moved 38 of those 40 results
-further from the original, adding edge contrast and grain in smooth areas, not detail. For faces, Vision's landmarks (eyes, nose, mouth corners) are fitted to GFPGAN's
+further from the original, adding edge contrast and grain in smooth areas, not detail. When the preview is hardly
+sharper than its spot (`BlurFixer.sharpening`: the ratio of mean luma-Laplacian, with the Strength blend taken out,
+below `littleSharpening`, 1.05), the After pane says there was little blur to take out (2026-12-10: the user's
+album cover, soft glow artwork, looked the same before and after; Out of Focus left its title at 0.80 of its edges,
+Camera Shake at 1.00). Measured on 448-px spots: test photos blurred on purpose 1.56–3.14 (Out of Focus) and
+1.08–1.32 (Camera Shake), so none says it; sharp photos 0.85–1.76 and 0.98–1.15; three of the user's phone photos
+1.00–1.27. It can't tell detail from damage: on the middle of that cover Out of Focus scored 1.48 by painting dark
+blotches into the smooth saturated gradient. Pictures to make the "little blur" case with the models were tried and
+don't: blurred far past rescue, the models add a lot to faint edges as a share of them; halved then doubled, they
+really sharpen it.
+
+Those blotches (2026-12-19) are Restormer's own, in fp32 as in fp16, and come only from colors: the same tile given
+its brightness alone (Rec. 709 luma in all three channels) came back clean, and so did the fox's fur and the
+hummingbird's flowers it roughened. Its attention is across channels over the whole tile, so a tile's colors steer
+what it adds. But seeing colors it sharpens better (about 1 dB closer to the sharp original on hand-blurred photos).
+So a tile the colors' run changed much runs again on its brightness (`needsSecondOpinion`: the local RMS of the
+brightness change, less its local level, over about 9 px, past `secondOpinionChange`, 8 of 255, on more than 1% of the
+tile), the brightness run's change is added to each of the picture's colors alike (`addBrightness`), and
+`secondOpinion` takes it where the colors' run changed the brightness far more than it did: local RMS change against
+the original's luma (box reach 4), `(colors − 1) / (brightness + 1)`, from 1.2 (all the colors' run) to 2.0 (all the
+brightness run), softened twice with a box of reach 3. Other tiles' second picture is the first, so they keep the
+colors' run. Every tile run twice, against the colors' run alone, PSNR to the sharp original on six photos blurred by
+4 and 7 px and on the sharp ones: closer in 15 of 18 (by up to 4.4 dB: the hummingbird, sharp), further in 3 by at most
+0.40 dB; the cover's blotched square went from 7.61 to 1.19 RMS from the brightness-only result. Run only where
+flagged, within 0.3 dB of every tile twice on all 18, the cover's square the same; the threshold at 6, 8, 10, 12, 14:
+8 lost at most 0.28 dB (the sharp hummingbird) where 12 lost 0.88 (measured with `tilegate` before the level was
+taken out of the test, which flags a little less). The app as built, against the colors' run alone: closer in 15 of
+18, further in 3 by at most 0.35 dB. The cost, on an optimized build: a photo blurred by hand changes much nearly
+everywhere, so 18 to 36 of its 36 tiles run twice (Harbor 24.7 → 49.0 s); the user's own photos, less blurred, 11 of
+110 tiles (77.6 → 82.6 s), 8 of 45 (30.4 → 34.6 s) and 21 of 30 (20.8 → 34.4 s). The test is measured in sRGB
+whatever the picture's space: an HDR photo reaches `deblur` as 8-bit PQ, where the same change is two to four times
+fewer levels (blotches 20 deep pass on 9% of a picture read in sRGB, on none read as PQ: a self-test check).
+`AOK_BLUR_COLOR=1` (the colors' run only, as before 1.16), `AOK_BLUR_BRIGHTNESS=1` (the brightness run only) and
+`AOK_BLUR_EVERY_TILE=1` (every tile twice) compare in Debug; `-fixBlur` prints the tiles run twice and the share taken
+from the brightness run. Lab tools in `build/blur-lab` (not in git): `tilegate` scores the per-tile threshold, `fuse`
+and `tiles` the rule. For faces, Vision's landmarks (eyes, nose, mouth corners) are fitted to GFPGAN's
 512 × 512 template with a least-squares similarity transform; the restored face is mapped back and blended in with soft
 edges, as much as the strength says.
 
@@ -1294,7 +1329,13 @@ pictures that share a quarter to a half of themselves, so the matching is our ow
    filling's size, in place of the filling's own of that size; anything much stronger than the place's usual texture
    (a leaf, a painted line) is turned down, and so is texture taken to somewhere darker. The plan is made once with the
    filling, so the sheet's preview and the picture saved at full size get the same (about a second to plan, a few
-   hundredths to apply). `TEXTURE=0` in the lab switch leaves it out, to compare.
+   hundredths to apply). `TEXTURE=0` in the lab switch leaves it out, to compare. A place is compared over a square
+   round the point, cut short at the image's edges in steps of an eighth of the spacing. When the step doesn't divide
+   the spacing, the cut stops a step short of the point's own row or column, which let a place just outside the image
+   through: 1.15.1 crashed reading the color one row past the bottom of a 1024 × 1088 filling (2026-12-19). A place
+   must now lie inside the image. `scripts/stitch-detail-asan.sh` runs the search under AddressSanitizer and UBSan on
+   eight sizes whose bare places touch the edges (seven of them read out of bounds without the fix); run it after
+   changing `StitchDetail.c`.
 10. **Saving.** The sheet works on pictures of 2,400 px; `saveStitched` opens them again at full size and renders with
    the layout the sheet found (homographies are kept in full-size pixels). A result past 16,384 px or 120 megapixels is
    made smaller, its pictures opened smaller to match.
@@ -1318,6 +1359,78 @@ place (a gray each); `AOK_STITCH_SEAMS=0` (debug builds) renders without seams, 
 known and the stitched picture can be compared with a single wide view. `-debugScene stitch` opens the sheet on three
 such views, and `-debugStitch flat,fill,match,tilt=4` sets its choices (`frame=0.1:0.2:0.8:0.6` puts Fill's frame
 there, as left, top, width and height; `wait` leaves Fill chosen with nothing filled yet).
+
+## How Live Photos work
+
+`LivePhoto` (Imaging/LivePhoto.swift) reads and writes them; `LiveFiles`, `KeyPhotos` and `LivePreviews`
+(LivePhotoStores.swift) remember what's found and made; ViewerModel+Live.swift is playback and the menu items, `LiveBadge` (Views/ViewerWindow.swift) the
+badge, `playMotion`/`showMotion` (Canvas/CanvasController.swift, CanvasViews.swift) the motion over the picture, and
+KeyPhotoEditor.swift the key photo tool.
+
+- **A pair** is a still (HEIC, HEIF, JPEG) and a movie with the same name (`.MOV`/`.mov`), the still's
+  `{MakerApple}` key `17` equal to the movie's `mdta/com.apple.quicktime.content.identifier`. Both are compared
+  (`LiveFiles.looksLive`, a few milliseconds the first time): a same-named movie with another identifier is not the
+  still's motion, gets no badge and stays put when the still is renamed, moved or trashed. So is a movie two stills
+  share a name with (IMG_1.HEIC and IMG_1.JPG, `LivePhoto.companion`): what's done to one mustn't take the other's.
+  "No movie" is remembered with what was beside the still then, so a movie that arrives later is found (the folder
+  watcher sees pictures, not movies). `PHLivePhoto.request(
+  withResourceFileURLs:)` validates a pair without touching the library (it refuses a wrong identifier); the
+  self-test uses it.
+- **The still's moment** is a timed metadata track: `com.apple.quicktime.still-image-time` (an int8, -1) at the
+  key time. The same track carries `live-photo-still-image-transform` (a 3×3 homography, as nine float64s) and
+  `…-reference-dimensions`. Measured on two phone pairs: apply H to the frame's corners in y-up reference
+  coordinates and it maps the frame (as stored, before the track's transform) onto the still (as stored, before
+  its EXIF orientation). The residual is about 5 px in 1920; without it one pair is 48 px off.
+  `LivePhoto.stillSpace` does that, then orients like the still. `coverage` is the still's part every frame shows
+  (a few percent in from its edges).
+- **Saving** (`ViewerModel.writeOver`) writes the edited movie first, beside the old one, then the still with the
+  pairing (`LivePhoto.pairing`), then puts the movie in place: nothing's replaced unless both were made. If the
+  movie can't take its place after the still has, the save is finished all the same (the edits are in the still)
+  and the failure is shown.
+  `LivePhoto.writeEdited` re-encodes the video (HEVC, Main10 when the source is deep) with `LivePhoto.framing`'s
+  edits on every frame (`EditRenderer.applyToFrame`, the same as Photos' live edits), passes the sound through,
+  writes a new still-image-time track at the key time and keeps the movie's own metadata (not the smart-style
+  maps, which no longer match). Without a key photo, when the picture is only cropped, turned or flipped, the crop
+  is kept within `coverage`, so the frames' drawn-out edge never shows.
+- **Two things that weren't obvious.** The still's identifier is carried in the metadata
+  `CGImageSourceCopyMetadataAtIndex` gives, out of sight: it isn't one of its tags, and properties passed to
+  `CGImageDestinationAddImageAndMetadata` don't override it. Every in-place save always kept it; a still saved
+  unpaired is written with metadata rebuilt from its tags alone (`ImageWriter.carriedXMP(rebuilt:)`). And a movie
+  whose colors aren't tagged is read back brighter than it was written: the writer always tags (the source's, or a
+  camera's: P3 with 709 transfer, or BT.2020 with HLG when the frames are deep).
+- **What plays** is a temporary movie made by the same writer at up to 1920 pixels (`LivePreviews`, in the caches,
+  eight kept, all removed at launch), played in an `AVPlayerLayer` over the canvas's image layer, at its zoom.
+  An `AVVideoComposition` was the alternative; one writer means what plays is what's saved. Without a key photo the
+  frames show a little less than the picture (`Framing.shown`), and the layer is placed over that part of it, so
+  the motion ends where the picture is.
+- **A key photo** (`EditState.keyPhoto`, seconds) is the frame at that time lined up on the still
+  (`KeyPhotos.render`), brought in to the largest still-shaped rectangle within `coverage` (`keyFraming`), and
+  enlarged by the renderer to the still's size in its place (`EditRenderer.baseImage`), so every other edit,
+  mask and tool works on it as on the still. The subject (Remove Background) is found on the key photo
+  (`EditRenderer.picture`) and its mask kept under the file and that moment (`MaskStore.subjectKey`). Frames are
+  cached by file, moment and HDR or not (ten kept); a frame that can't be read keeps the key photo (it's tried
+  again), only a motion that's gone drops it. The motion's frames get the same zoom, so it ends on the picture.
+  `MaskStore.prepare` makes the frame before a render. It's brought to the still's light (`KeyPhotos.lightGain`):
+  an HDR still decodes as PQ with diffuse white well above 1 (1.6–1.7 times the SDR rendering in its shadows and
+  midtones, more where the gain map lifts), so a frame put in as it is came out a stop dark (measured: 104 against
+  the still's 132); a single ratio over the midtones then overshot both ways (camera and video tone curves differ),
+  so the gain is fitted: the one that makes the frame at the still's moment look most like the still, gamma
+  encoded and clipped, in its middle. Both the user's pairs then came within a few levels.
+- **From Photos**, `PhotosLibrary.open` writes the paired video resource beside the working file (the original
+  when the edit's settings were used, else the edited one) and `LiveFiles.trust`s it; Save still goes through
+  `PHLivePhotoEditingContext`, with a key photo returned for its `.photo` frame. `importPhotos` writes the movie
+  with the still's name, and gives it the still's identifier (`LivePhoto.retag`, a passthrough copy) when an edited
+  one's two don't match.
+- **Checked** (`AOK_SELFTEST_ONLY=live`): a pair made on the spot, a red bar moving across its frames, the still
+  taken half way. Found, and not with another identifier; Photos takes it; what plays and what's saved are cropped
+  as the picture; at its moment the saved motion is the saved still (the bar's place and the light); a key photo
+  is that moment at the still's size, and saved as the still and as the motion's moment; still-only results are
+  unpaired, the movie trashed; Rename, Copy and Trash take the movie, and leave a mismatched one; a movie two stills
+  share a name with is neither's; a movie that arrives later is found; the subject is looked for on the key photo.
+  Each check was
+  seen failing on code broken for it. `AOK_LIVE_PAIRS=<still>:<still> AOK_LIVE_OUT=<folder>` instead copies real
+  pairs into the folder (their originals are only read), saves them there cropped and lightened and with a key
+  photo, and writes each saved movie's frame at its moment beside its still to look at.
 
 ## Releasing
 
@@ -1351,9 +1464,9 @@ build/Build/Products/Debug/AOK-ImageTool.app/Contents/MacOS/AOK-ImageTool -selfT
 
 The self-test uses its own temporary storage and restores any preferences it changes, so it's safe to run while you're using the app. It checks the generative fill's scheduler and noise every time, and runs a real generation when the model is installed. `-debugExtend` (Debug builds) opens the first image straight into the Crop tool extending to 16:9 (add `-debugGenerate` for Generate), for checking that UI.
 
-The Guide's and the README's screenshots come from `-debugScene viewer|grid|adjust|adjust-object|colors|presets|pictureonly|intelligence|info|stack-open|crop|crop-grid|select|select-alone|select-touchup|select-adjust|remove|change|clone|shadow|shadow-lift|shadow-paint|fixblur|blackwhite|newimage|combine|stitch` (`shadow` opens Remove Shadows with the brush over `-debugPoint x,y` (0 to 1 from the top left), `shadow-lift` clicks there and `shadow-paint` circles the lower left: on a demo photo given a shadow with `-extendTest -castShadow`, as the Guide's picture is, Harbor Village; `select` opens Select Object and clicks a spot chosen for Red Fox, where the fox is (`showSceneForGuide` in `ObjectSelectEditor`), `select-alone` shows it on its own, and `select-touchup`, the Guide's picture, has part of it painted out and being painted back in; `select-adjust` opens Adjust Objects on selecting an object, and `combine` Combine Pictures with Mountain Lake behind; `crop` opens the Crop tool on the picture tilted a little, and `crop-grid` shows the finer grid a dragged slider brings up; `adjust-object` selects the picture's subject and adjusts it on its own; `colors` scrolls the Adjust panel to the eight colors, with the blues deepened and the greens' hue turned; `presets` saves two presets in the run's temporary storage and puts the first on the picture; `pictureonly` is F's full screen as far as a window in the background can show it, with the toolbar, sidebar, inspector and filmstrip put away and the picture on black, but the window left a window). The tool scenes set the tool part way through on particular demo photos (`showSceneForGuide` in `RemoveObjectsEditor`: the boat in Sailboat outlined, the apple in Fruit Bowl selected with "green" typed, a Clone & Heal stroke over Desert Canyon's shrubs); `newimage` opens New Image from Description and paints its previews; `stack-open` wants a folder with a stack in it. They're captured with `screencapture -l` of the window (with its sheet, for the sheets), with `-debugAppearance light|dark` and `-debugWindowSize 1280x800`. Runs with any of these switches use temporary storage and never save preferences. The screenshots were taken with a copy of the app under its own bundle ID, so its recents and window positions stay apart from yours. The demo photos in them were generated by the app's own model.
+The Guide's and the README's screenshots come from `-debugScene viewer|grid|adjust|adjust-object|colors|presets|pictureonly|intelligence|info|stack-open|crop|crop-grid|select|select-alone|select-touchup|select-adjust|remove|change|clone|shadow|shadow-lift|shadow-paint|fixblur|blackwhite|newimage|combine|stitch|live|live-play|keyphoto` (`shadow` opens Remove Shadows with the brush over `-debugPoint x,y` (0 to 1 from the top left), `shadow-lift` clicks there and `shadow-paint` circles the lower left: on a demo photo given a shadow with `-extendTest -castShadow`, as the Guide's picture is, Harbor Village; `select` opens Select Object and clicks a spot chosen for Red Fox, where the fox is (`showSceneForGuide` in `ObjectSelectEditor`), `select-alone` shows it on its own, and `select-touchup`, the Guide's picture, has part of it painted out and being painted back in; `select-adjust` opens Adjust Objects on selecting an object, and `combine` Combine Pictures with Mountain Lake behind; `crop` opens the Crop tool on the picture tilted a little, and `crop-grid` shows the finer grid a dragged slider brings up; `adjust-object` selects the picture's subject and adjusts it on its own; `colors` scrolls the Adjust panel to the eight colors, with the blues deepened and the greens' hue turned; `presets` saves two presets in the run's temporary storage and puts the first on the picture; `pictureonly` is F's full screen as far as a window in the background can show it, with the toolbar, sidebar, inspector and filmstrip put away and the picture on black, but the window left a window). The tool scenes set the tool part way through on particular demo photos (`showSceneForGuide` in `RemoveObjectsEditor`: the boat in Sailboat outlined, the apple in Fruit Bowl selected with "green" typed, a Clone & Heal stroke over Desert Canyon's shrubs); `newimage` opens New Image from Description and paints its previews; `stack-open` wants a folder with a stack in it. They're captured with `screencapture -l` of the window (with its sheet, for the sheets), with `-debugAppearance light|dark` and `-debugWindowSize 1280x800`. Runs with any of these switches use temporary storage and never save preferences. The screenshots were taken with a copy of the app under its own bundle ID, so its recents and window positions stay apart from yours. The demo photos in them were generated by the app's own model.
 
-In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize|remove-reflections` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=remove|change|clone|smartcrop|shadow|reflection|corners|zoom|hdr|extendhdr|detail|wb|colors|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`colors`: the Adjust panel's eight colors, each changed on its own; `local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `hdr`: a 48-megapixel gain-map JPEG made on the spot, decoded as the viewer decodes it and drawn by CoreGraphics twenty times (macOS 27.2.1 reads past the end of ImageIO's buffer for such a picture, which took 1.8.0 down from the Info panel's histogram; `ImageDecoder.detached` copies its pixels out, which the check counts, since without the copy the run ends in that fault only about every other time); it also makes gain-map ramps to several times white and checks what Brightness, Highlights, the headroom, saving and a vignette do with what's brighter than white; `extendhdr`: an HDR picture folded for Extend and back, and Extend on a made HDR photo with a known answer; `detail`: Sharpness and Noise Reduction on a made picture, with known noise and at several sizes; `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer, GFPGAN and DSIT archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, to compare with the original).
+In Debug builds, `AOK_MODELS_DIR` and `AOK_MODELS_URL` point the models folder and the model downloads somewhere else (for testing the downloader against a local server), and `-extendTest -download generative-fill|colorize|remove-reflections` downloads and installs one headlessly. `AOK_SELFTEST_ONLY=live|remove|change|clone|smartcrop|shadow|reflection|corners|zoom|hdr|extendhdr|detail|wb|colors|local|presets|fullscreen|fixes|newimage|blur|quality|tags|combine|stitch|watch|select|straighten|tilt|places|download` runs just those self-test sections (`live`: Live Photos, see How Live Photos work; `colors`: the Adjust panel's eight colors, each changed on its own; `local`: objects adjusted on their own; `select`: Select Object's selection, painting, steps and going back to one; `hdr`: a 48-megapixel gain-map JPEG made on the spot, decoded as the viewer decodes it and drawn by CoreGraphics twenty times (macOS 27.2.1 reads past the end of ImageIO's buffer for such a picture, which took 1.8.0 down from the Info panel's histogram; `ImageDecoder.detached` copies its pixels out, which the check counts, since without the copy the run ends in that fault only about every other time); it also makes gain-map ramps to several times white and checks what Brightness, Highlights, the headroom, saving and a vignette do with what's brighter than white; `extendhdr`: an HDR picture folded for Extend and back, and Extend on a made HDR photo with a known answer; `detail`: Sharpness and Noise Reduction on a made picture, with known noise and at several sizes; `shadow`: Remove Shadows on pictures made with a shadow of known depth, clicked, painted roughly and painted generously, with shade that changes across it, and with a thing left standing in it; `presets`: saved presets, their file and applying them; `fullscreen`: what F puts away and brings back, without a window) (`remove` also runs `change`; `download` fetches the LaMa, Restormer, GFPGAN and DSIT archives from `AOK_MODELS_URL`). `AOK_SELFTEST_LIVE=1` adds checks that ask Apple Maps and Wikipedia themselves (`places`). `-extendTest -fixBlur <image> <out.png> [focus|shake|none] [faces]` runs Fix Blur on one picture (with `SHAKE=<pixels>`, on a copy shaken first, or `FOCUS=<pixels>`, on a copy blurred with a disc, to compare with the original; `HDR=1` decodes an HDR photo as the viewer does), writes the model's output before `keepColors` beside it (`<out>.raw.png`) and prints how many tiles were kept as they were and how much of the picture `keepColors` faded back, how many tiles ran a second time on the brightness and how much was taken from that run, and how much sharper the whole picture and a spot in its middle came out (`BlurFixer.sharpening`, as the sheet measures it).
 
 **Full screen (F)** hides the toolbar with the window's own `NSToolbar.isVisible`, not SwiftUI's `.toolbar(.hidden, for: .windowToolbar)`: on macOS 27 the SwiftUI modifier empties the toolbar but keeps its height, which would leave a blank band across the top of the screen. The self-test covers the model's side; the window's side (really going full screen, a window that was already full screen, F during a slideshow, the pointer at the top of the screen) is checked by hand in the macOS 15 VM, where plain keys like F pass through VNC.
 

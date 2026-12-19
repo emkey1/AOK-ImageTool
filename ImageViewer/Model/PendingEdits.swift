@@ -163,9 +163,12 @@ final class PendingEdits {
 
 extension MaskStore {
     /// Masks aren't saved with pending edits, so a restored background removal recomputes its
-    /// subject mask before rendering.
+    /// subject mask before rendering. A Live Photo's key photo is taken from its motion likewise.
     nonisolated func prepare(_ edits: EditState, for decoded: DecodedImage) async throws {
-        guard edits.cutout == .subject, subjectMask(for: decoded.url) == nil else { return }
-        setSubjectMask(try await VisionServices.subjectMask(for: decoded.cgImage), for: decoded.url)
+        if let time = edits.keyPhoto { try await KeyPhotos.shared.prepare(decoded, time: time) }
+        let key = MaskStore.subjectKey(decoded.url, keyPhoto: edits.keyPhoto)
+        guard edits.cutout == .subject, subjectMask(for: key) == nil else { return }
+        guard let picture = EditRenderer.shared.picture(decoded, keyPhoto: edits.keyPhoto) else { throw KeyPhotos.Failure.notLive }
+        setSubjectMask(try await VisionServices.subjectMask(for: picture), for: key)
     }
 }

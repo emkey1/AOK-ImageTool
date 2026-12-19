@@ -18,6 +18,8 @@ struct FixBlurSheet: View {
     /// The last result and the spot it's for: when the spot moves, it moves with the picture until the next is made.
     @State private var after: CGImage?
     @State private var afterSpot = CGRect.zero
+    /// How much sharper the last result is than the spot was (see `BlurFixer.sharpening`), and what it was made with.
+    @State private var sharpened: (ratio: Double, options: BlurFixer.Options)?
     @State private var previewing = false
     /// The panes, in the sheet (top-left origin), and the side of the picture in each.
     @State private var panesFrame = CGRect.zero
@@ -46,7 +48,7 @@ struct FixBlurSheet: View {
                 HStack(spacing: 10) {
                     pane("Before", before)
                     if effective.doesSomething {
-                        pane("After", before, result: after, working: previewing || afterSpot != spot)
+                        pane("After", before, result: after, working: previewing || afterSpot != spot, note: littleBlurNote)
                     } else {
                         pane("After", nil, message: blurInstalled || facesInstalled
                              ? "Choose a kind of blur or Restore Faces."
@@ -100,7 +102,7 @@ struct FixBlurSheet: View {
                 }
             }
             HStack {
-                Text("Runs on this Mac; a large photo takes up to a minute.")
+                Text("Runs on this Mac; a large photo can take several minutes.")
                     .font(.caption).foregroundStyle(.tertiary)
                 Spacer()
                 Button("Cancel") { dismiss() }
@@ -149,9 +151,23 @@ struct FixBlurSheet: View {
         }
     }
 
+    /// When the result shown is hardly sharper than the spot was: a picture whose softness isn't blur the model
+    /// undoes (artwork with a glow, a picture made bigger) looks the same before and after, which is said.
+    private var littleBlurNote: (title: String, detail: String)? {
+        guard let sharpened, !previewing, afterSpot == spot, sharpened.options == effective,
+              effective.blur != .none, effective.blurStrength >= 0.25 else { return nil }
+        // (What the model did, at full strength: the result is that much of it over the picture.)
+        let ratio = 1 + (sharpened.ratio - 1) / effective.blurStrength
+        guard ratio < BlurFixer.littleSharpening else { return nil }
+        let other = effective.blur == .focus ? BlurFixer.Blur.shake : .focus
+        return (ratio < 1 ? "No blur to take out here" : "Little blur to take out here",
+                "The result is \(ratio < 1 ? "no sharper" : "hardly sharper") than before. Try \(other.title), or another part of the picture: Fix Blur can't bring back detail that was never there.")
+    }
+
     /// The spot (`image`), with `result` where it belongs in it (see `afterSpot`). Where an After pane has no result
-    /// yet, the picture is dimmed: it isn't sharpened there.
-    private func pane(_ title: String, _ image: CGImage?, result: CGImage? = nil, working: Bool = false, message: String? = nil) -> some View {
+    /// yet, the picture is dimmed: it isn't sharpened there. `note` is said over the bottom of it.
+    private func pane(_ title: String, _ image: CGImage?, result: CGImage? = nil, working: Bool = false, message: String? = nil,
+                      note: (title: String, detail: String)? = nil) -> some View {
         VStack(spacing: 6) {
             ZStack {
                 RoundedRectangle(cornerRadius: 10).fill(Color(white: 0.12))
@@ -185,6 +201,19 @@ struct FixBlurSheet: View {
                         .padding()
                 } else if image == nil || working {
                     ProgressView()
+                }
+                if let note {
+                    VStack(alignment: .leading, spacing: 2) {
+                        Label(note.title, systemImage: "info.circle").font(.callout.weight(.semibold))
+                        Text(note.detail).font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                    .padding(.horizontal, 10).padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+                    .padding(10)
+                    .frame(maxHeight: .infinity, alignment: .bottom)
+                    .allowsHitTesting(false)
                 }
             }
             Text(title).font(.caption).foregroundStyle(.secondary)
@@ -364,6 +393,7 @@ struct FixBlurSheet: View {
             if !Task.isCancelled, let made {
                 after = made
                 afterSpot = at
+                sharpened = (BlurFixer.sharpening(from: before, to: made), options)
             }
         }
     }

@@ -30,9 +30,13 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   fading into the rest of the photo at its edges.
 - **Select exactly what you mean:** click objects to select them, see the selection outlined (or on its own), and
   paint in what a click missed or paint out what it shouldn't have taken; then cut it out, copy it, or adjust it.
+- **Live Photos stay live.** A LIVE badge plays the motion with your edits on it; Save edits the still and its movie
+  together, and they stay a pair Photos recognizes (edits made for one picture, such as removed objects, make it a
+  still: you're asked). Choose a new key photo from the motion, as in Photos. Rename,
+  Move, Copy and Trash take the movie along.
 - **Your Photos library too.** Open photos from Photos (Live Photos stay live), edit them here, and Save sends the edit
   back as a Photos edit you can revert, synced by iCloud Photos. Or use Photos' Image ▸ Edit With, or import photos
-  into a folder as ordinary files.
+  into a folder as ordinary files (a Live Photo as its still and its movie).
 - **Extend a photo** past its edges, to 16:9 or any frame: continue its own texture, or **Generate** new content with
   an image model that runs on your Mac.
 - **Fix blur:** take soft focus or camera shake out of a photo, and restore blurry faces, with models that run on

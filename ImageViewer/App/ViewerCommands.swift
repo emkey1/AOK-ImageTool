@@ -223,6 +223,13 @@ struct ViewerCommands: Commands {
                 .keyboardShortcut("h", modifiers: [.command, .shift])
                 .disabled(!(viewer?.canRemoveObjects ?? false))
                 .help("Paint with what's copied from elsewhere in the picture, blended in")
+            Button("Play Live Photo") { viewer?.playLivePhoto() }
+                // (It plays over the picture, so not in the grid.)
+                .disabled(!(viewer?.currentIsLive ?? false) || viewer?.activeTool != nil || viewer?.viewMode != .viewer)
+                .help("Play the Live Photo's motion, with its edits on it")
+            Button("Choose Key Photo…") { viewer?.beginKeyPhoto() }
+                .disabled(!(viewer?.canChooseKeyPhoto ?? false))
+                .help("Make another moment of the Live Photo's motion its picture, as in Photos")
             Button("Auto Enhance") { viewer?.toggleAutoEnhance() }
                 .keyboardShortcut("e", modifiers: [.command, .option])
                 .disabled(!canEdit)

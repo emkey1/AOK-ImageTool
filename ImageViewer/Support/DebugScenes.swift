@@ -89,6 +89,13 @@ enum DebugScenes {
             // Remove Shadows, ready (`shadow`), or with the picture clicked at `-debugPoint` (`shadow-lift`), or with a
             // loop painted round the lower left of the picture (`shadow-paint`).
             model.beginRemoveShadows()
+        case "live":
+            break   // (a Live Photo's badge)
+        case "live-play":
+            // Its motion playing (shot a second or so in).
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1.5) { model.playLivePhoto() }
+        case "keyphoto":
+            model.beginKeyPhoto()
         case "remove":
             model.beginRemoveObjects()
         case "change":

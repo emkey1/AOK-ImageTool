@@ -26,25 +26,30 @@ extension ViewerModel {
         return true
     }
 
+    /// (A Live Photo's motion goes with it, and comes back with it.)
     func moveToTrash(_ urls: [URL]) {
         guard !urls.isEmpty, !refuseForPhotos(urls) else { return }
         var moved: [(original: URL, trashed: URL)] = []
+        var stills: [URL] = []
         for url in urls {
-            var result: NSURL?
+            let movie = LiveFiles.shared.looksLive(url) ? LivePhoto.companion(of: url) : nil
             do {
-                try FileManager.default.trashItem(at: url, resultingItemURL: &result)
-                if let trashed = result as URL? { moved.append((url, trashed)) }
+                if let trashed = try Trash.move(url) { moved.append((url, trashed)) }
+                stills.append(url)
             } catch {
                 showError("Couldn't move “\(url.lastPathComponent)” to the Trash", error)
+                continue
             }
+            if let movie, let t = try? Trash.move(movie) { moved.append((movie, t)) }
+            LiveFiles.shared.forget(url)
         }
-        guard !moved.isEmpty else { return }
-        removeItems(Set(moved.map(\.original)))
+        guard !stills.isEmpty else { return }
+        removeItems(Set(stills))
         undoManager?.registerUndo(withTarget: self) { model in
             model.restoreFromTrash(moved)
         }
         undoManager?.setActionName("Move to Trash")
-        let text = moved.count == 1 ? "Moved “\(moved[0].original.lastPathComponent)” to Trash" : "Moved \(moved.count) images to Trash"
+        let text = stills.count == 1 ? "Moved “\(stills[0].lastPathComponent)” to Trash" : "Moved \(stills.count) images to Trash"
         showToast(text, systemImage: "trash", actionTitle: "Undo") { [weak self] in
             self?.undoManager?.undo()
         }
@@ -55,10 +60,11 @@ extension ViewerModel {
         for pair in moved {
             do {
                 try FileManager.default.moveItem(at: pair.trashed, to: pair.original)
+                LiveFiles.shared.forget(pair.original)
+                // (A Live Photo's motion isn't listed: it comes back with its still.)
+                guard let item = FolderScanner.item(for: pair.original) else { continue }
                 restored.append(pair.original)
-                if let item = FolderScanner.item(for: pair.original) {
-                    insertItem(item, select: pair.original == moved.first?.original)
-                }
+                insertItem(item, select: pair.original == moved.first?.original)
             } catch {
                 showError("Couldn't restore “\(pair.original.lastPathComponent)”", error)
             }
@@ -205,14 +211,30 @@ extension ViewerModel {
             return false
         }
         do {
-            if dest.path.lowercased() == item.url.path.lowercased() {
-                // A change of case only: by way of another name, since to the volume it's the same file.
-                let step = dest.deletingLastPathComponent().appendingPathComponent(".renaming-\(UUID().uuidString)")
-                try FileManager.default.moveItem(at: item.url, to: step)
-                try FileManager.default.moveItem(at: step, to: dest)
-            } else {
-                try FileManager.default.moveItem(at: item.url, to: dest)
+            // A Live Photo's motion is renamed with it (it's found by its name).
+            let movie = LiveFiles.shared.looksLive(item.url) ? LivePhoto.companion(of: item.url) : nil
+            let movieDest = movie.map { dest.deletingPathExtension().appendingPathExtension($0.pathExtension) }
+            if let movieDest, FileManager.default.fileExists(atPath: movieDest.path), movieDest.path.lowercased() != movie?.path.lowercased() {
+                alert = AlertInfo(title: "A file named “\(movieDest.lastPathComponent)” already exists.",
+                                  message: "This Live Photo's motion would take that name. Choose a different name.")
+                return false
             }
+            func move(_ from: URL, _ to: URL) throws {
+                if to.path.lowercased() == from.path.lowercased() {
+                    // A change of case only: by way of another name, since to the volume it's the same file.
+                    let step = to.deletingLastPathComponent().appendingPathComponent(".renaming-\(UUID().uuidString)")
+                    try FileManager.default.moveItem(at: from, to: step)
+                    try FileManager.default.moveItem(at: step, to: to)
+                } else {
+                    try FileManager.default.moveItem(at: from, to: to)
+                }
+            }
+            try move(item.url, dest)
+            if let movie, let movieDest {
+                do { try move(movie, movieDest) } catch { showError("Couldn't rename the Live Photo's motion, “\(movie.lastPathComponent)”", error) }
+            }
+            LiveFiles.shared.forget(item.url)
+            LiveFiles.shared.forget(dest)
             let newURL = dest.standardizedFileURL
             relinkCopies(of: item.url, to: newURL)
             if let fresh = FolderScanner.item(for: dest) {
@@ -243,16 +265,7 @@ extension ViewerModel {
         panel.message = copy ? "Copy \(urls.count) image(s) to…" : "Move \(urls.count) image(s) to…"
         let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, let dest = panel.url, let self else { return }
-            var done: [URL] = []
-            for url in urls {
-                let target = ImageWriter.uniqueURL(in: dest, baseName: url.deletingPathExtension().lastPathComponent, ext: url.pathExtension)
-                do {
-                    if copy { try FileManager.default.copyItem(at: url, to: target) } else { try FileManager.default.moveItem(at: url, to: target) }
-                    done.append(url)
-                } catch {
-                    self.showError("Couldn't \(copy ? "copy" : "move") “\(url.lastPathComponent)”", error)
-                }
-            }
+            let done = self.moveOrCopy(urls, to: dest, copy: copy)
             if !copy { self.removeItems(Set(done)) }
             self.showToast("\(copy ? "Copied" : "Moved") \(done.count) image\(done.count == 1 ? "" : "s") to \(dest.lastPathComponent)",
                            systemImage: copy ? "doc.on.doc" : "folder", actionTitle: "Show") {
@@ -260,6 +273,35 @@ extension ViewerModel {
             }
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }
+    }
+
+    /// Moves or copies `urls` into `dest`, each under its own name (with a number when it's taken), giving those
+    /// that went. A Live Photo's motion goes with it, under the same name.
+    func moveOrCopy(_ urls: [URL], to dest: URL, copy: Bool) -> [URL] {
+        var done: [URL] = []
+        let fm = FileManager.default
+        for url in urls {
+            let movie = LiveFiles.shared.looksLive(url) ? LivePhoto.companion(of: url) : nil
+            let target = ImageWriter.uniqueURL(in: dest, baseName: url.deletingPathExtension().lastPathComponent, ext: url.pathExtension,
+                                               alsoFree: movie.map { [$0.pathExtension] } ?? [])
+            do {
+                if copy { try fm.copyItem(at: url, to: target) } else { try fm.moveItem(at: url, to: target) }
+                done.append(url)
+            } catch {
+                showError("Couldn't \(copy ? "copy" : "move") “\(url.lastPathComponent)”", error)
+                continue
+            }
+            if let movie {
+                let movieTarget = target.deletingPathExtension().appendingPathExtension(movie.pathExtension)
+                do {
+                    if copy { try fm.copyItem(at: movie, to: movieTarget) } else { try fm.moveItem(at: movie, to: movieTarget) }
+                } catch {
+                    showError("Couldn't \(copy ? "copy" : "move") the Live Photo's motion, “\(movie.lastPathComponent)”", error)
+                }
+            }
+            LiveFiles.shared.forget(url)
+        }
+        return done
     }
 
     // MARK: - Pasteboard

@@ -48,7 +48,15 @@ nonisolated final class MaskStore: @unchecked Sendable {
     }
 
     func forget(_ url: URL) {
-        lock.withLock { _ = subjectMasks.removeValue(forKey: url) }
+        lock.withLock { subjectMasks = subjectMasks.filter { $0.key.path != url.path } }
+    }
+
+    /// What a subject mask is kept under: the file, or with a Live Photo's key photo, the file at that moment
+    /// (the subject's found on the key photo, which isn't where it is in the camera's still).
+    static func subjectKey(_ url: URL, keyPhoto: Double?) -> URL {
+        guard let keyPhoto, var parts = URLComponents(url: url, resolvingAgainstBaseURL: false) else { return url }
+        parts.fragment = "key-photo-\(Int((keyPhoto * 1000).rounded()))"
+        return parts.url ?? url
     }
 }
 
@@ -108,6 +116,13 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         makeImage(decoded, edits: edits, maxDimension: nil, stage: .full).extent.size
     }
 
+    /// The picture edits start from, whole: the still, or a Live Photo's key photo in its place (once it's ready).
+    func picture(_ decoded: DecodedImage, keyPhoto: Double?) -> CGImage? {
+        guard let keyPhoto else { return decoded.cgImage }
+        guard KeyPhotos.shared.frame(for: decoded.url, at: keyPhoto, hdr: decoded.isHDR) != nil else { return nil }
+        return createCGImage(baseImage(decoded, maxDimension: nil, keyPhoto: keyPhoto), like: decoded)
+    }
+
     func createCGImage(_ image: CIImage, like decoded: DecodedImage) -> CGImage? {
         let deep = decoded.isHDR || decoded.cgImage.bitsPerComponent > 8
         return context.createCGImage(image, from: image.extent, format: deep ? .RGBAh : .RGBA8,
@@ -160,13 +175,13 @@ nonisolated final class EditRenderer: @unchecked Sendable {
 
     func makeImage(_ decoded: DecodedImage, edits e: EditState, maxDimension: CGFloat?, stage: Stage) -> CIImage {
         // 0. Objects painted out (Remove Objects), part of the picture from here on.
-        let base = withRemovals(baseImage(decoded, maxDimension: maxDimension), e.removals)
+        let base = withRemovals(baseImage(decoded, maxDimension: maxDimension, keyPhoto: e.keyPhoto), e.removals)
         var img = base
         let scale = img.extent.width / max(decoded.pixelSize.width, 1)
 
         // 1. Cutout (mask lives in source space; scale it onto the base image).
         var subjectMask: CIImage?
-        if let cutout = e.cutout, let mask = MaskStore.shared.mask(for: cutout, url: decoded.url) {
+        if let cutout = e.cutout, let mask = MaskStore.shared.mask(for: cutout, url: MaskStore.subjectKey(decoded.url, keyPhoto: e.keyPhoto)) {
             let ext = img.extent
             let m = mask
                 .transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY))
@@ -542,7 +557,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     /// `LocalAdjustment.mask`): which object the Adjust panel is adjusting.
     func selectionPreview(_ decoded: DecodedImage, edits e: EditState, mask path: String, maxDimension: CGFloat) -> CGImage? {
         let picture = makeImage(decoded, edits: e, maxDimension: maxDimension, stage: .full)
-        let ext = baseImage(decoded, maxDimension: maxDimension).extent
+        let ext = baseImage(decoded, maxDimension: maxDimension, keyPhoto: e.keyPhoto).extent
         var probe = e
         var selected = LocalAdjustment(mask: path)
         selected.exposure = 1   // (so it isn't left out as changing nothing)
@@ -995,8 +1010,20 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     }
 
     /// The decoded image, downscaled once and cached when a proxy size is requested (keeps slider drags fast).
-    private func baseImage(_ decoded: DecodedImage, maxDimension: CGFloat?) -> CIImage {
+    /// With `keyPhoto`, a Live Photo's frame chosen as its key photo, as big as the still, in its place (the still
+    /// itself until that frame is ready: see `KeyPhotos.prepare`).
+    private func baseImage(_ decoded: DecodedImage, maxDimension: CGFloat?, keyPhoto: Double? = nil) -> CIImage {
         let longest = max(decoded.pixelSize.width, decoded.pixelSize.height)
+        if let keyPhoto, let frame = KeyPhotos.shared.frame(for: decoded.url, at: keyPhoto, hdr: decoded.isHDR) {
+            let size = maxDimension.map { longest > $0 ? CGSize(width: (decoded.pixelSize.width * $0 / longest).rounded(),
+                                                                height: (decoded.pixelSize.height * $0 / longest).rounded()) : decoded.pixelSize }
+                ?? decoded.pixelSize
+            let picture = CIImage(cgImage: frame)
+            return picture.clampedToExtent()
+                .applyingFilter("CILanczosScaleTransform", parameters: [kCIInputScaleKey: size.height / picture.extent.height,
+                                                                       kCIInputAspectRatioKey: (size.width / picture.extent.width) / (size.height / picture.extent.height)])
+                .cropped(to: CGRect(origin: .zero, size: size))
+        }
         guard let maxDimension, longest > maxDimension else { return CIImage(cgImage: decoded.cgImage) }
         let key = "\(decoded.url.path)|\(decoded.pageIndex)|\(ObjectIdentifier(decoded).hashValue)|\(Int(maxDimension))"
         if let hit = lock.withLock({ proxies.first { $0.key == key }?.image }) {

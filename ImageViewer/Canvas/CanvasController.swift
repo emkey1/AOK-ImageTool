@@ -1,4 +1,5 @@
 import AppKit
+import AVFoundation
 import VisionKit
 
 /// Owns the AppKit canvas: zoom/pan, display updates, animation playback and Live Text.
@@ -122,6 +123,7 @@ final class CanvasController: NSObject {
         display = new
         guard let new else {
             stopAnimation()
+            model?.stopLivePhoto()
             documentView.setImage(nil, hdr: false, checkerboard: false, pixelated: false)
             overlay?.analysis = nil
             analyzedContentKey = nil
@@ -131,6 +133,7 @@ final class CanvasController: NSObject {
         let urlChanged = old?.url != new.url
         let sizeChanged = old?.logicalSize != new.logicalSize
         if !new.animate || urlChanged { stopAnimation() }
+        if urlChanged || sizeChanged { model?.stopLivePhoto() }
         if transition && urlChanged { documentView.fadeNextChange() }
 
         documentView.setImage(new.image, hdr: new.isHDR, checkerboard: checkerboard && new.hasAlpha, pixelated: pixelated)
@@ -194,6 +197,50 @@ final class CanvasController: NSObject {
         animation?.stop()
         animation = nil
         animatingURL = nil
+    }
+
+    // MARK: - Live Photo motion
+
+    private var motionPlayer: AVPlayer?
+    private var motionEnded: [NSObjectProtocol] = []
+
+    /// Plays `movie` (a Live Photo's motion, made the picture's shape: see `LivePreviews`) over the part of the
+    /// picture it shows (`shown`, fractions from the top left), at its zoom; `ended` is called once it has played,
+    /// or couldn't (not when it's stopped).
+    func playMotion(_ movie: URL, in shown: CGRect, ended: @escaping () -> Void) {
+        stopMotion()
+        let player = AVPlayer(url: movie)
+        player.actionAtItemEnd = .pause
+        let layer = AVPlayerLayer(player: player)
+        layer.videoGravity = .resize
+        documentView.showMotion(layer, in: shown)
+        motionPlayer = player
+        let finish: (Notification) -> Void = { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self, self.motionPlayer === player else { return }
+                // (The picture shows again as the motion fades from it.)
+                self.stopMotion(fading: true)
+                ended()
+            }
+        }
+        for name in [AVPlayerItem.didPlayToEndTimeNotification, AVPlayerItem.failedToPlayToEndTimeNotification] {
+            motionEnded.append(NotificationCenter.default.addObserver(forName: name, object: player.currentItem, queue: .main, using: finish))
+        }
+        // (In case it never starts: a movie that can't be played says nothing.)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 10) { [weak self] in
+            guard let self, self.motionPlayer === player, player.currentItem?.status != .readyToPlay || player.rate == 0 else { return }
+            self.stopMotion()
+            ended()
+        }
+        player.play()
+    }
+
+    func stopMotion(fading: Bool = false) {
+        motionEnded.forEach(NotificationCenter.default.removeObserver)
+        motionEnded = []
+        motionPlayer?.pause()
+        motionPlayer = nil
+        documentView.showMotion(nil, fading: fading)
     }
 
     // MARK: - Zoom

@@ -33,12 +33,16 @@ nonisolated enum ImageWriteError: LocalizedError {
 nonisolated enum ImageWriter {
     /// Writes `image` with the metadata of the file it came from: `sourceProperties`, and the XMP of `source`
     /// (keywords, labels, panorama tags…), as `metadata` allows.
+    /// `extraProperties` are written as they are, whatever `metadata` says (a Live Photo's pairing). With
+    /// `unpair`, nothing of `source`'s says it's a Live Photo's still (it's carried in its metadata, out of sight).
     static func write(_ image: CGImage, to url: URL, format: ExportFormat, quality: Double,
-                      sourceProperties: [String: Any], metadata: MetadataPolicy, source: URL? = nil) throws {
+                      sourceProperties: [String: Any], metadata: MetadataPolicy, source: URL? = nil,
+                      extraProperties: [CFString: Any] = [:], unpair: Bool = false) throws {
         guard let dest = CGImageDestinationCreateWithURL(url as CFURL, format.utType.identifier as CFString, 1, nil) else {
             throw ImageWriteError.cannotCreateDestination(format.displayName)
         }
         var props: [CFString: Any] = metadata == .removeAll ? [:] : sanitized(sourceProperties, removeLocation: metadata == .removeLocation)
+        props.merge(extraProperties) { _, new in new }
         props[kCGImagePropertyOrientation] = 1
         if format.supportsQuality {
             props[kCGImageDestinationLossyCompressionQuality] = quality
@@ -48,7 +52,7 @@ nonisolated enum ImageWriter {
             // An SDR picture with an ISO gain map, as cameras write HDR photos: it looks right everywhere.
             props[kCGImageDestinationEncodeRequest] = kCGImageDestinationEncodeToISOGainmap
         }
-        if metadata != .removeAll, let source, let xmp = carriedXMP(from: source, removeLocation: metadata == .removeLocation) {
+        if metadata != .removeAll, let source, let xmp = carriedXMP(from: source, removeLocation: metadata == .removeLocation, rebuilt: unpair) {
             CGImageDestinationAddImageAndMetadata(dest, output, xmp, props as CFDictionary)
         } else {
             CGImageDestinationAddImage(dest, output, props as CFDictionary)
@@ -134,11 +138,18 @@ nonisolated enum ImageWriter {
     }
 
     /// The XMP of `source` that still holds for the new image: not its orientation or size (the pixels are
-    /// upright and may be cropped), and with `removeLocation`, no place.
-    static func carriedXMP(from source: URL, removeLocation: Bool) -> CGImageMetadata? {
+    /// upright and may be cropped), and with `removeLocation`, no place. `rebuilt`: made of its tags alone, without
+    /// what a copy carries out of sight (Apple's maker note, with a Live Photo's identifier).
+    static func carriedXMP(from source: URL, removeLocation: Bool, rebuilt: Bool = false) -> CGImageMetadata? {
         guard let src = CGImageSourceCreateWithURL(source as CFURL, nil),
               let original = CGImageSourceCopyMetadataAtIndex(src, CGImageSourceGetPrimaryImageIndex(src), nil),
-              let xmp = CGImageMetadataCreateMutableCopy(original) else { return nil }
+              let xmp = rebuilt ? CGImageMetadataCreateMutable() : CGImageMetadataCreateMutableCopy(original) else { return nil }
+        if rebuilt {
+            CGImageMetadataEnumerateTagsUsingBlock(original, nil, nil) { path, tag in
+                CGImageMetadataSetTagWithPath(xmp, nil, path, tag)
+                return true
+            }
+        }
         let location = ["exif:gps", "photoshop:city", "photoshop:state", "photoshop:country", "iptc4xmpcore:location",
                         "iptc4xmpcore:countrycode", "iptc4xmpext:locationshown", "iptc4xmpext:locationcreated"]
         var paths: [String] = []
@@ -160,22 +171,32 @@ nonisolated enum ImageWriter {
     /// Overwrites `original` atomically. When `trashOriginal` is set the previous version goes to the
     /// Trash (so it can be recovered) instead of being destroyed.
     static func replace(original: URL, with image: CGImage, format: ExportFormat, quality: Double,
-                        sourceProperties: [String: Any], trashOriginal: Bool) throws {
-        let fm = FileManager.default
+                        sourceProperties: [String: Any], trashOriginal: Bool, extraProperties: [CFString: Any] = [:],
+                        unpair: Bool = false) throws {
         let temp = original.deletingLastPathComponent()
             .appendingPathComponent(".\(UUID().uuidString)")
             .appendingPathExtension(original.pathExtension)
         try write(image, to: temp, format: format, quality: quality, sourceProperties: sourceProperties, metadata: .keepAll,
-                  source: original)
+                  source: original, extraProperties: extraProperties, unpair: unpair)
+        try replace(original, with: temp, trashOriginal: trashOriginal)
+    }
+
+    /// Puts the finished file `temp` (beside `original`) in `original`'s place, the original going to the Trash
+    /// with `trashOriginal`, keeping its Finder color label. `temp` is removed if it can't be.
+    static func replace(_ original: URL, with temp: URL, trashOriginal: Bool) throws {
+        let fm = FileManager.default
         let label = (try? original.resourceValues(forKeys: [.labelNumberKey]))?.labelNumber
+        var trashed: URL?
         do {
             if trashOriginal {
-                try fm.trashItem(at: original, resultingItemURL: nil)
+                trashed = try Trash.move(original)
                 try fm.moveItem(at: temp, to: original)
             } else {
                 _ = try fm.replaceItemAt(original, withItemAt: temp)
             }
         } catch {
+            // (The original back from the Trash, if it went there and the new file couldn't take its place.)
+            if let trashed, !fm.fileExists(atPath: original.path) { try? fm.moveItem(at: trashed, to: original) }
             try? fm.removeItem(at: temp)
             throw error
         }
@@ -252,14 +273,41 @@ nonisolated enum ImageWriter {
     }
 
     /// A non-colliding URL next to `url`, e.g. "Photo (Edited).jpg", "Photo (Edited 2).jpg".
-    static func uniqueURL(in folder: URL, baseName: String, ext: String) -> URL {
+    /// `alsoFree`: other extensions the name must be free with too (a Live Photo's movie).
+    static func uniqueURL(in folder: URL, baseName: String, ext: String, alsoFree: [String] = []) -> URL {
         let fm = FileManager.default
+        func taken(_ url: URL) -> Bool {
+            fm.fileExists(atPath: url.path) || alsoFree.contains { fm.fileExists(atPath: url.deletingPathExtension().appendingPathExtension($0).path) }
+        }
         var candidate = folder.appendingPathComponent(baseName).appendingPathExtension(ext)
         var n = 2
-        while fm.fileExists(atPath: candidate.path) {
+        while taken(candidate) {
             candidate = folder.appendingPathComponent("\(baseName) \(n)").appendingPathExtension(ext)
             n += 1
         }
         return candidate
+    }
+}
+
+/// Moving files to the Trash. (A self-test points it at a folder of its own: never the user's Trash.)
+nonisolated enum Trash {
+    #if DEBUG
+    nonisolated(unsafe) static var testFolder: URL?
+    #endif
+
+    /// Moves `url` to the Trash, giving where it is now.
+    @discardableResult
+    static func move(_ url: URL) throws -> URL? {
+        #if DEBUG
+        if let folder = testFolder {
+            let dest = folder.appendingPathComponent(UUID().uuidString).appendingPathComponent(url.lastPathComponent)
+            try FileManager.default.createDirectory(at: dest.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try FileManager.default.moveItem(at: url, to: dest)
+            return dest
+        }
+        #endif
+        var result: NSURL?
+        try FileManager.default.trashItem(at: url, resultingItemURL: &result)
+        return result as URL?
     }
 }

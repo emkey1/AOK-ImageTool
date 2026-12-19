@@ -41,6 +41,8 @@ enum ActiveTool: Equatable {
     case cloneHeal
     case removeShadows
     case removeReflections
+    /// A Live Photo's key photo, chosen from its motion.
+    case keyPhoto
 
     /// Remove and Change Objects, Clone & Heal, Remove Shadows and Remove Reflections: the tools that paint over the
     /// picture, with their own undo, zoom and brush.
@@ -193,6 +195,7 @@ final class ViewerModel {
             if activeTool != nil {
                 pickingWhiteBalance = false
                 pickingMixColor = false
+                stopLivePhoto()
             }
             // Adjust Objects put away some other way (another picture, the grid) is cancelled.
             if objectSession != nil, activeTool != .adjustObjects, activeTool != .selectToAdjust { leaveObjectSession() }
@@ -201,6 +204,9 @@ final class ViewerModel {
     }
     /// The image the open tool was opened on.
     @ObservationIgnored private var toolImage: URL?
+    /// A Live Photo's motion getting ready to play, or playing, on the canvas (see `playLivePhoto`).
+    var livePlayback = LivePlayback.idle
+    @ObservationIgnored var livePlaybackTask: Task<Void, Never>?
     /// How far in and where the picture is shown, while a tool with a picture of its own to zoom is open: the
     /// viewer's as it opened, then the tool's (see `ViewZoom`).
     @ObservationIgnored var viewZoom: ViewZoom?
@@ -348,6 +354,7 @@ final class ViewerModel {
     @ObservationIgnored var gridAnchor: Int?
     @ObservationIgnored var isSavingBeforeClose = false
     @ObservationIgnored private var subjectMaskLoads: Set<URL> = []
+    @ObservationIgnored private var keyPhotoLoads: Set<URL> = []
     @ObservationIgnored private var enhanceTask: Task<Void, Never>?
     /// The AI-upscaled display (by revision) and the image it was made from.
     @ObservationIgnored private var enhanced: (revision: Int, base: CGImage)?
@@ -1084,6 +1091,7 @@ final class ViewerModel {
                 let e = currentEdits
                 guard !e.isIdentity else { break }
                 if e.cutout == .subject { loadSubjectMaskIfNeeded(d) }
+                if let time = e.keyPhoto, KeyPhotos.shared.frame(for: d.url, at: time, hdr: d.isHDR) == nil { loadKeyPhotoIfNeeded(d, time: time) }
                 let output = await EditRenderer.shared.render(d, edits: e, maxDimension: Self.proxyDimension)
                 if !renderDirty, let output, decoded === d, currentEdits == e, !showOriginal {
                     displayRevision += 1
@@ -1102,7 +1110,8 @@ final class ViewerModel {
     /// without it meanwhile, computes it, and re-renders. Drops the cutout if no subject is found.
     private func loadSubjectMaskIfNeeded(_ d: DecodedImage) {
         let url = d.url
-        guard MaskStore.shared.subjectMask(for: url) == nil, subjectMaskLoads.insert(url).inserted else { return }
+        guard MaskStore.shared.subjectMask(for: MaskStore.subjectKey(url, keyPhoto: edits[url]?.keyPhoto)) == nil,
+              subjectMaskLoads.insert(url).inserted else { return }
         Task {
             defer { subjectMaskLoads.remove(url) }
             do {
@@ -1113,6 +1122,32 @@ final class ViewerModel {
                     setEditsDictionary(url, e.isIdentity ? nil : e)
                     window?.isDocumentEdited = hasUnsavedEdits
                 }
+            }
+            if decoded === d { refreshDisplay() }
+        }
+    }
+
+    /// A key photo restored from an earlier session (or its frame let go of): shows the still meanwhile, takes
+    /// the frame from the motion and renders again. If the motion is gone, the key photo is dropped, and said so;
+    /// if it couldn't be read, that's said, and the key photo is kept (it's tried again on the next render).
+    private func loadKeyPhotoIfNeeded(_ d: DecodedImage, time: Double) {
+        let url = d.url
+        guard keyPhotoLoads.insert(url).inserted else { return }
+        Task {
+            defer { keyPhotoLoads.remove(url) }
+            do {
+                try await KeyPhotos.shared.prepare(d, time: time)
+            } catch KeyPhotos.Failure.notLive {
+                if var e = edits[url], e.keyPhoto == time {
+                    e.keyPhoto = nil
+                    setEditsDictionary(url, e.isIdentity ? nil : e)
+                    window?.isDocumentEdited = hasUnsavedEdits
+                    showError("Couldn't show the key photo of “\(url.lastPathComponent)”", KeyPhotos.Failure.notLive)
+                }
+                return
+            } catch {
+                showError("Couldn't show the key photo of “\(url.lastPathComponent)”", error)
+                return
             }
             if decoded === d { refreshDisplay() }
         }

@@ -235,6 +235,7 @@ struct ViewerPane: View {
                 case .cloneHeal: RemoveObjectsEditor(mode: .clone)
                 case .removeShadows: RemoveObjectsEditor(mode: .shadow)
                 case .removeReflections: RemoveObjectsEditor(mode: .reflection)
+                case .keyPhoto: KeyPhotoEditor()
                 }
             } else {
                 stateOverlay
@@ -274,6 +275,10 @@ struct CanvasBadges: View {
     var body: some View {
         VStack {
             HStack(alignment: .top, spacing: 6) {
+                if model.currentIsLive, !model.pictureOnly {
+                    LiveBadge()
+                }
+                Group {
                 if let item = model.currentItem, item.flag != .none {
                     Badge(text: item.flag == .pick ? "Pick" : "Reject",
                           systemImage: item.flag == .pick ? "flag.fill" : "xmark.circle.fill",
@@ -290,6 +295,8 @@ struct CanvasBadges: View {
                 if model.lockZoom, !model.pictureOnly {
                     Badge(text: "Zoom Locked", systemImage: "lock.fill", tint: .secondary)
                 }
+                }
+                .allowsHitTesting(false)
                 Spacer()
                 if let busy = model.intelligence.busy {
                     HStack(spacing: 6) {
@@ -298,6 +305,7 @@ struct CanvasBadges: View {
                     }
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .glassBackground(in: .capsule)
+                    .allowsHitTesting(false)
                 } else if let progress = model.extendProgress {
                     HStack(spacing: 6) {
                         ProgressView().controlSize(.small)
@@ -306,10 +314,12 @@ struct CanvasBadges: View {
                     }
                     .padding(.horizontal, 10).padding(.vertical, 6)
                     .glassBackground(in: .capsule)
+                    .allowsHitTesting(false)
                 } else if model.isLoading && model.display != nil {
                     ProgressView().controlSize(.small)
                         .padding(8)
                         .glassBackground(in: .circle)
+                        .allowsHitTesting(false)
                 }
             }
             Spacer()
@@ -328,7 +338,33 @@ struct CanvasBadges: View {
             }
         }
         .padding(12)
-        .allowsHitTesting(model.pageCount > 1)
+    }
+}
+
+/// A Live Photo's badge, as in Photos: the pointer over it plays the motion (so does a click, again).
+struct LiveBadge: View {
+    @Environment(ViewerModel.self) private var model
+
+    var body: some View {
+        let preparing = if case .preparing = model.livePlayback { true } else { false }
+        HStack(spacing: 4) {
+            if preparing {
+                ProgressView().controlSize(.mini)
+            } else {
+                Image(systemName: "livephoto")
+            }
+            Text("LIVE")
+        }
+        .font(.caption.weight(.semibold))
+        .foregroundStyle(model.livePlayback == .idle ? Color.primary : Color.yellow)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .glassBackground(in: .capsule)
+        .contentShape(.capsule)
+        .onHover { inside in
+            if inside, model.livePlayback == .idle { model.playLivePhoto() }
+        }
+        .onTapGesture { model.playLivePhoto() }
+        .help("Play the Live Photo (Image ▸ Play Live Photo)")
     }
 }
 

@@ -90,6 +90,12 @@ nonisolated enum BlurFixer {
     }
     /// How much neighboring tiles overlap; they're blended across it (a tile's edges see less around them).
     static let tileOverlap = 48
+    #if DEBUG
+    /// What the last run did (for `-fixBlur`): tiles kept as they were, the share of pixels faded back, the share
+    /// taken from the brightness run, and the tiles run a second time.
+    nonisolated(unsafe) static var lastStats = (tiles: 0, keptTiles: 0, partlyBack: 0.0, allBack: 0.0, moved: 0.0, brightness: 0.0, secondTiles: 0)
+    nonisolated(unsafe) static var lastRaw: CGImage?
+    #endif
     /// GFPGAN's face template (FFHQ, 512 × 512, top-left origin): the eyes, the nose and the mouth's corners.
     static let template: [CGPoint] = [CGPoint(x: 192.98, y: 239.95), CGPoint(x: 318.90, y: 240.19), CGPoint(x: 256.63, y: 314.02),
                                       CGPoint(x: 201.26, y: 371.41), CGPoint(x: 313.09, y: 371.15)]
@@ -136,8 +142,30 @@ nonisolated enum BlurFixer {
     // MARK: Blur
 
     /// A blur model over the whole picture in overlapping tiles, each blended into the ones before it.
+    ///
+    /// Given colors, Restormer sometimes makes things up: Out of Focus painted dark blotches into the smooth
+    /// lavenders of an album cover (out of the faint grain any picture has, in fp32 as in fp16), and on the test
+    /// photos it roughened a fox's orange fur and a hummingbird's flowers; given the brightness alone, it didn't.
+    /// But it sharpens best seeing the colors (about 1 dB closer on photos blurred by hand). So each tile runs on
+    /// the colors, and a tile the model changed much (`needsSecondOpinion`) runs again on its brightness alone;
+    /// where the colors' run changed the brightness far more than that run did, that run's result is taken
+    /// (`secondOpinion`), added to the picture's own colors. A tile the model hardly changed has nothing to
+    /// second-guess, and runs once.
     private static func deblur(_ picture: CGImage, with model: ImageModel, space: CGColorSpace,
                                progress: (@Sendable (Double) -> Bool)?) async throws -> CGImage {
+        enum Runs { case colors, brightness, both }
+        #if DEBUG
+        // (To compare: AOK_BLUR_COLOR=1 runs only on the colors, as before 1.16; AOK_BLUR_BRIGHTNESS=1 only on the
+        // brightness; AOK_BLUR_EVERY_TILE=1 runs every tile twice.)
+        let env = ProcessInfo.processInfo.environment
+        let runs: Runs = env["AOK_BLUR_COLOR"] != nil ? .colors : env["AOK_BLUR_BRIGHTNESS"] != nil ? .brightness : .both
+        let everyTile = env["AOK_BLUR_EVERY_TILE"] != nil
+        #else
+        let runs = Runs.both, everyTile = false
+        #endif
+        let gray = runs == .colors ? nil : brightness(of: picture, space: space)
+        let grayImage = gray?.makeImage()
+        guard let first = runs == .brightness ? grayImage : picture, runs == .colors || grayImage != nil else { throw Failure.failed }
         let n = model.side, w = picture.width, h = picture.height
         func starts(_ length: Int) -> [Int] {
             guard length > n else { return [0] }
@@ -146,52 +174,265 @@ nonisolated enum BlurFixer {
             return s
         }
         let xs = starts(w), ys = starts(h)
-        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
-                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Failure.failed }
-        ctx.interpolationQuality = .none
-        let total = Double(xs.count * ys.count)
-        var done = 0.0
+        func canvas() throws -> CGContext {
+            guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { throw Failure.failed }
+            ctx.interpolationQuality = .none
+            return ctx
+        }
+        let main = try canvas(), second = runs == .both ? try canvas() : nil
+        let tw = min(n, w), th = min(n, h)
+        /// The tile of `source` at (x, y), and the model's result for it.
+        func run(_ source: CGImage, _ x: Int, _ y: Int, again: Bool = false) async throws -> (tile: CGImage, sharp: CGImage) {
+            guard let tile = source.cropping(to: CGRect(x: x, y: y, width: tw, height: th)) else { throw Failure.failed }
+            var input = tile
+            if tw < n || th < n {
+                // A picture smaller than a tile: the rest of the tile is its mirror image.
+                var square = RGBABitmap(width: n, height: n)
+                square.draw(tile, topLeftRect: CGRect(x: 0, y: 0, width: tw, height: th), space: space, quality: .none)
+                square.mirror(beyondWidth: tw, height: th)
+                guard let made = square.makeImage(space: space) else { throw Failure.failed }
+                input = made
+            }
+            let output = try await model.predict(input, space: space)
+            guard var sharp = output.cropping(to: CGRect(x: 0, y: 0, width: tw, height: th)) else { throw Failure.failed }
+            // (A tile the model got wrong, black or noise, keeps the picture as it was.)
+            if Self.differ(sharp, tile) {
+                sharp = tile
+                #if DEBUG
+                if !again { lastStats.keptTiles += 1 }
+                #endif
+            }
+            #if DEBUG
+            if !again { lastStats.tiles += 1 }
+            #endif
+            return (tile, sharp)
+        }
         var masks: [String: CGImage] = [:]
-        // Rows top-down (in the picture's own top-left coordinates); the context is y-up.
-        for (yi, y) in ys.enumerated() {
-            for (xi, x) in xs.enumerated() {
+        /// Draws a tile's result into `ctx`, fading in over the tiles already drawn (left and above).
+        func place(_ sharp: CGImage, in ctx: CGContext, _ xi: Int, _ yi: Int) {
+            let x = xs[xi], y = ys[yi]
+            let left = xi > 0 ? xs[xi - 1] + n - x : 0
+            let top = yi > 0 ? ys[yi - 1] + n - y : 0
+            let place = CGRect(x: x, y: h - y - th, width: tw, height: th)
+            if left == 0 && top == 0 {
+                ctx.draw(sharp, in: place)
+            } else {
+                let key = "\(tw)x\(th)|\(left)|\(top)"
+                let mask = masks[key] ?? fadeMask(width: tw, height: th, left: left, top: top)
+                masks[key] = mask
+                ctx.saveGState()
+                if let mask { ctx.clip(to: place, mask: mask) }
+                ctx.draw(sharp, in: place)
+                ctx.restoreGState()
+            }
+        }
+        let total = Double(xs.count * ys.count)
+        var done = 0.0, seconds = 0
+        // Rows top-down (in the picture's own top-left coordinates); the contexts are y-up.
+        for yi in ys.indices {
+            for xi in xs.indices {
                 if progress?(done / total) == true { throw Failure.cancelled }
-                let tw = min(n, w), th = min(n, h)
-                guard let tile = picture.cropping(to: CGRect(x: x, y: y, width: tw, height: th)) else { throw Failure.failed }
-                var input = tile
-                if tw < n || th < n {
-                    // A picture smaller than a tile: the rest of the tile is its mirror image.
-                    var square = RGBABitmap(width: n, height: n)
-                    square.draw(tile, topLeftRect: CGRect(x: 0, y: 0, width: tw, height: th), space: space, quality: .none)
-                    square.mirror(beyondWidth: tw, height: th)
-                    guard let made = square.makeImage(space: space) else { throw Failure.failed }
-                    input = made
-                }
-                let output = try await model.predict(input, space: space)
-                guard var sharp = output.cropping(to: CGRect(x: 0, y: 0, width: tw, height: th)) else { throw Failure.failed }
-                // (A tile the model got wrong, black or noise, keeps the picture as it was.)
-                if Self.differ(sharp, tile) { sharp = tile }
-                // Overlaps with the tiles already drawn (left and above) fade in.
-                let left = xi > 0 ? xs[xi - 1] + n - x : 0
-                let top = yi > 0 ? ys[yi - 1] + n - y : 0
-                let place = CGRect(x: x, y: h - y - th, width: tw, height: th)
-                if left == 0 && top == 0 {
-                    ctx.draw(sharp, in: place)
-                } else {
-                    let key = "\(tw)x\(th)|\(left)|\(top)"
-                    let mask = masks[key] ?? fadeMask(width: tw, height: th, left: left, top: top)
-                    masks[key] = mask
-                    ctx.saveGState()
-                    if let mask { ctx.clip(to: place, mask: mask) }
-                    ctx.draw(sharp, in: place)
-                    ctx.restoreGState()
+                let (tile, sharp) = try await run(first, xs[xi], ys[yi])
+                place(sharp, in: main, xi, yi)
+                if let second, let grayImage {
+                    if everyTile || needsSecondOpinion(before: tile, after: sharp) {
+                        if progress?((done + 0.5) / total) == true { throw Failure.cancelled }
+                        place(try await run(grayImage, xs[xi], ys[yi], again: true).sharp, in: second, xi, yi)
+                        seconds += 1
+                    } else {
+                        // (Not run again: the second picture is the first there, so the two agree.)
+                        place(sharp, in: second, xi, yi)
+                    }
                 }
                 done += 1
             }
         }
-        keepColors(of: picture, in: ctx, space: space)
-        guard let made = ctx.makeImage() else { throw Failure.failed }
+        #if DEBUG
+        lastRaw = main.makeImage()
+        lastStats.secondTiles = seconds
+        #endif
+        if let second, let gray, let grayImage, seconds > 0 {
+            grayed(second)
+            keepColors(of: grayImage, in: second, space: space)
+            // (The colors' run last, so that its figures are the ones `-fixBlur` prints.)
+            keepColors(of: picture, in: main, space: space)
+            // The brightness run's change, onto the picture's own colors; then taken where the two disagree.
+            guard addBrightness(from: second, gray: gray, to: picture) else { throw Failure.failed }
+            secondOpinion(color: main, brightness: second, gray: gray)
+        } else {
+            keepColors(of: first, in: main, space: space)
+            if runs == .brightness, let gray, !addBrightness(from: main, gray: gray, to: picture) { throw Failure.failed }
+        }
+        guard let made = main.makeImage() else { throw Failure.failed }
         return made
+    }
+
+    /// How much the model may change a tile's brightness before it's run again on the brightness alone: the
+    /// local RMS change (about 9 px across) that a hundredth of the tile passes. Measured (DEVELOPMENT.md).
+    static let secondOpinionChange: Float = 8
+
+    /// Whether the model changed this tile enough (`after` from `before`, the same size) to be worth a second run.
+    static func needsSecondOpinion(before: CGImage, after: CGImage) -> Bool {
+        let w = before.width, h = before.height
+        guard after.width == w, after.height == h else { return true }
+        func lumas(_ image: CGImage) -> [Float]? {
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            // (In sRGB, whatever the picture's own space, as the limit was measured: an HDR photo reaches here as
+            // 8-bit PQ, where the same change is two to four times fewer levels, and an extended-range space has no
+            // 8-bit context at all.)
+            guard let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                      space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return nil }
+            ctx.interpolationQuality = .none
+            ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return px.withUnsafeMutableBufferPointer { p in (0..<(w * h)).map { brightness(p.baseAddress! + $0 * 4) } }
+        }
+        guard let a = lumas(before), let b = lumas(after) else { return true }
+        // (Less its local average, which `keepColors` puts back: Out of Focus shifts whole tiles' level a little.)
+        var change = (0..<(w * h)).map { b[$0] - a[$0] }, level = change
+        for _ in 0..<3 { boxBlur1(&level, width: w, height: h, reach: 7) }
+        for i in change.indices { change[i] = (change[i] - level[i]) * (change[i] - level[i]) }
+        boxBlur1(&change, width: w, height: h, reach: 4)
+        let limit = secondOpinionChange * secondOpinionChange
+        return change.lazy.filter { $0 > limit }.count > w * h / 100
+    }
+
+    /// Puts each pixel's brightness in all three of its colors.
+    private static func grayed(_ ctx: CGContext) {
+        guard let base = ctx.data else { return }
+        for y in 0..<ctx.height {
+            let row = base.assumingMemoryBound(to: UInt8.self) + y * ctx.bytesPerRow
+            for x in 0..<ctx.width {
+                let p = row + x * 4, v = UInt8(min(max(brightness(p), 0), 255).rounded())
+                p[0] = v; p[1] = v; p[2] = v
+            }
+        }
+    }
+
+    /// Brightness from red, green and blue as stored (Rec. 709's weights), out of 255.
+    @inline(__always) private static func brightness(_ p: UnsafeMutablePointer<UInt8>) -> Float {
+        0.2126 * Float(p[0]) + 0.7152 * Float(p[1]) + 0.0722 * Float(p[2])
+    }
+
+    /// `picture` in gray: its brightness in all three colors, eight bits a color in `space`, opaque (as the model
+    /// sees a picture: a see-through one's colors darkened by their alpha, which `fix` puts back afterwards).
+    static func brightness(of picture: CGImage, space: CGColorSpace) -> CGContext? {
+        let w = picture.width, h = picture.height
+        guard let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                  bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let base = ctx.data else { return nil }
+        ctx.interpolationQuality = .none
+        ctx.draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
+        let rowBytes = ctx.bytesPerRow
+        for y in 0..<h {
+            let row = base.assumingMemoryBound(to: UInt8.self) + y * rowBytes
+            for x in 0..<w {
+                let p = row + x * 4, v = UInt8(min(max(brightness(p), 0), 255).rounded())
+                p[0] = v; p[1] = v; p[2] = v; p[3] = 255
+            }
+        }
+        return ctx
+    }
+
+    /// Turns `ctx`, the model's picture of `gray` (`brightness(of: picture)`), into `picture` with the change the
+    /// model made to its brightness added to each of its colors alike. All three the same size, eight bits a color.
+    static func addBrightness(from ctx: CGContext, gray: CGContext, to picture: CGImage) -> Bool {
+        let w = picture.width, h = picture.height
+        guard ctx.width == w, ctx.height == h, gray.width == w, gray.height == h, let sharpBase = ctx.data, let grayBase = gray.data,
+              let space = ctx.colorSpace,
+              let colors = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: space,
+                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue), let colorBase = colors.data else { return false }
+        colors.interpolationQuality = .none
+        colors.draw(picture, in: CGRect(x: 0, y: 0, width: w, height: h))
+        for y in 0..<h {
+            let s = sharpBase.assumingMemoryBound(to: UInt8.self) + y * ctx.bytesPerRow
+            let g = grayBase.assumingMemoryBound(to: UInt8.self) + y * gray.bytesPerRow
+            let o = colorBase.assumingMemoryBound(to: UInt8.self) + y * colors.bytesPerRow
+            for x in 0..<w {
+                let i = x * 4, change = brightness(s + i) - Float(g[i])
+                for c in 0..<3 { s[i + c] = UInt8(min(max(Float(o[i + c]) + change, 0), 255).rounded()) }
+                s[i + 3] = 255
+            }
+        }
+        return true
+    }
+
+    /// Where the two runs disagree: how much more the colors' run may change the brightness (its local RMS change,
+    /// less `extra` levels, over the brightness run's, plus one) before the brightness run's result is faded in,
+    /// from `keepsUpTo` (none of it) to `givesWayAt` (all of it). Measured on the album cover and on six test
+    /// photos blurred by hand and sharp (DEVELOPMENT.md): the cover's blotches go (7.6 levels from the brightness
+    /// run's result there, 1.2 after), the photos come closer to their sharp originals in 15 of 18, by up to 4
+    /// dB, and go further in three, by at most 0.35.
+    static let secondOpinionLimits = (keepsUpTo: Float(1.2), givesWayAt: Float(2.0), extra: Float(1))
+
+    /// Fades `color` (the colors' run) to `brightness` (the brightness run, as `addBrightness` left it) where
+    /// the colors' changed the brightness much more than the other did (see `secondOpinionLimits`). `gray` holds the
+    /// picture's own brightness. All the same size, eight bits a color.
+    static func secondOpinion(color: CGContext, brightness bright: CGContext, gray: CGContext) {
+        let w = color.width, h = color.height, n = w * h
+        guard bright.width == w, bright.height == h, gray.width == w, gray.height == h,
+              let cBase = color.data, let bBase = bright.data, let gBase = gray.data else { return }
+        func row(_ base: UnsafeMutableRawPointer, _ ctx: CGContext, _ y: Int) -> UnsafeMutablePointer<UInt8> {
+            base.assumingMemoryBound(to: UInt8.self) + y * ctx.bytesPerRow
+        }
+        // Each run's change to the brightness, squared, then its local RMS (about 9 px across).
+        var byColor = [Float](repeating: 0, count: n), byBrightness = [Float](repeating: 0, count: n)
+        for y in 0..<h {
+            let c = row(cBase, color, y), b = row(bBase, bright, y), g = row(gBase, gray, y)
+            for x in 0..<w {
+                let own = Float(g[x * 4]), dc = brightness(c + x * 4) - own, db = brightness(b + x * 4) - own
+                byColor[y * w + x] = dc * dc; byBrightness[y * w + x] = db * db
+            }
+        }
+        boxBlur1(&byColor, width: w, height: h, reach: 4)
+        boxBlur1(&byBrightness, width: w, height: h, reach: 4)
+        let o = secondOpinionLimits
+        var share = [Float](repeating: 0, count: n)
+        for i in 0..<n {
+            let more = (max(byColor[i], 0).squareRoot() - o.extra) / (max(byBrightness[i], 0).squareRoot() + 1)
+            share[i] = min(max((more - o.keepsUpTo) / (o.givesWayAt - o.keepsUpTo), 0), 1)
+        }
+        // (Softened, so the change from one to the other doesn't show.)
+        boxBlur1(&share, width: w, height: h, reach: 3)
+        boxBlur1(&share, width: w, height: h, reach: 3)
+        #if DEBUG
+        var faded = 0.0
+        defer { lastStats.brightness = faded / Double(n) }
+        #endif
+        for y in 0..<h {
+            let c = row(cBase, color, y), b = row(bBase, bright, y)
+            for x in 0..<w {
+                let s = min(max(share[y * w + x], 0), 1)
+                guard s > 0 else { continue }
+                #if DEBUG
+                faded += Double(s)
+                #endif
+                let i = x * 4
+                for k in 0..<3 { c[i + k] = UInt8(min(max(Float(c[i + k]) * (1 - s) + Float(b[i + k]) * s, 0), 255).rounded()) }
+            }
+        }
+    }
+
+    /// A box blur of one value a pixel, `reach` each side, edges repeated.
+    private static func boxBlur1(_ v: inout [Float], width w: Int, height h: Int, reach r: Int) {
+        var t = v
+        let n = Float(2 * r + 1)
+        for y in 0..<h {
+            var s: Float = 0
+            for d in -r...r { s += v[y * w + min(max(d, 0), w - 1)] }
+            for x in 0..<w {
+                t[y * w + x] = s / n
+                s += v[y * w + min(x + r + 1, w - 1)] - v[y * w + max(x - r, 0)]
+            }
+        }
+        for x in 0..<w {
+            var s: Float = 0
+            for d in -r...r { s += t[min(max(d, 0), h - 1) * w + x] }
+            for y in 0..<h {
+                v[y * w + x] = s / n
+                s += t[min(y + r + 1, h - 1) * w + x] - t[max(y - r, 0) * w + x]
+            }
+        }
     }
 
     /// How far the model may move a part's average color (in steps of 255, the most of red, green and blue) before
@@ -232,6 +473,13 @@ nonisolated enum BlurFixer {
         }
         let low = (sharp: averages(sharp), original: averages(original))
         let drift = colorDrift
+        #if DEBUG
+        var partly = 0, all = 0, movedSum = 0.0
+        defer {
+            lastStats.partlyBack = Double(partly) / Double(w * h); lastStats.allBack = Double(all) / Double(w * h)
+            lastStats.moved = movedSum / Double(w * h)
+        }
+        #endif
         for y in 0..<h {
             let sy = min(max((Float(y) + 0.5) / Float(f) - 0.5, 0), Float(lh - 1))
             let y0 = Int(sy), y1 = min(y0 + 1, lh - 1), ty = sy - Float(y0)
@@ -248,6 +496,9 @@ nonisolated enum BlurFixer {
                 let o0 = at(low.original, 0), o1 = at(low.original, 1), o2 = at(low.original, 2)
                 let moved = max(abs(s0 - o0), abs(s1 - o1), abs(s2 - o2))
                 let back = min(max((moved - drift) / drift, 0), 1)
+                #if DEBUG
+                if back > 0 { partly += 1 }; if back >= 1 { all += 1 }; movedSum += Double(moved)
+                #endif
                 let i = x * 4, top = Float(srow[i + 3])
                 func keep(_ c: Int, _ s: Float, _ o: Float) {
                     let kept = (Float(srow[i + c]) - s + o) * (1 - back) + Float(orow[i + c]) * back
@@ -282,6 +533,39 @@ nonisolated enum BlurFixer {
                 }
             }
         }
+    }
+
+    /// Below this `sharpening`, the sheet says there was little blur to take out. (Measured: see DEVELOPMENT.md.)
+    static let littleSharpening = 1.05
+
+    /// How much sharper `after` is than `before` (the same place, the same size): their mean edge strength (the
+    /// brightness's Laplacian), as a ratio; 1 is no sharper, less is softer.
+    static func sharpening(from before: CGImage, to after: CGImage) -> Double {
+        func edges(_ image: CGImage) -> Double {
+            let w = image.width, h = image.height
+            guard w > 2, h > 2 else { return 0 }
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            px.withUnsafeMutableBytes { buf in
+                guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                          space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else { return }
+                ctx.interpolationQuality = .none
+                ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            }
+            var l = [Float](repeating: 0, count: w * h)
+            for i in 0..<(w * h) { l[i] = 0.299 * Float(px[i * 4]) + 0.587 * Float(px[i * 4 + 1]) + 0.114 * Float(px[i * 4 + 2]) }
+            var sum: Double = 0
+            for y in 1..<(h - 1) {
+                var row: Float = 0
+                for x in 1..<(w - 1) {
+                    let i = y * w + x
+                    row += abs(4 * l[i] - l[i - 1] - l[i + 1] - l[i - w] - l[i + w])
+                }
+                sum += Double(row)
+            }
+            return sum / Double((w - 2) * (h - 2))
+        }
+        let b = edges(before)
+        return b > 0.01 ? edges(after) / b : 1
     }
 
     /// Whether two pictures of the same place differ by far more than sharpening changes (compared small).

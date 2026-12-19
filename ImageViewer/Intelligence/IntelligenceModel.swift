@@ -523,10 +523,14 @@ final class IntelligenceModel {
         }
     }
 
-    private func subjectMask(for d: DecodedImage) async throws -> CIImage {
-        if let mask = MaskStore.shared.subjectMask(for: d.url) { return mask }
-        let mask = try await VisionServices.subjectMask(for: d.cgImage)
-        MaskStore.shared.setSubjectMask(mask, for: d.url)
+    /// The subject of `d`, or with `keyPhoto`, of a Live Photo's key photo.
+    private func subjectMask(for d: DecodedImage, keyPhoto: Double? = nil) async throws -> CIImage {
+        let key = MaskStore.subjectKey(d.url, keyPhoto: keyPhoto)
+        if let mask = MaskStore.shared.subjectMask(for: key) { return mask }
+        if let keyPhoto { try await KeyPhotos.shared.prepare(d, time: keyPhoto) }
+        guard let picture = EditRenderer.shared.picture(d, keyPhoto: keyPhoto) else { throw KeyPhotos.Failure.notLive }
+        let mask = try await VisionServices.subjectMask(for: picture)
+        MaskStore.shared.setSubjectMask(mask, for: key)
         return mask
     }
 
@@ -537,7 +541,7 @@ final class IntelligenceModel {
             return
         }
         withBusy("Finding the subject…") { [weak self] in
-            _ = try await self?.subjectMask(for: d)
+            _ = try await self?.subjectMask(for: d, keyPhoto: viewer.currentEdits.keyPhoto)
             self?.viewer?.updateEdits("Remove Background", of: d.url) { $0.cutout = .subject }
         }
     }
