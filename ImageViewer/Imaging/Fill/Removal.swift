@@ -109,13 +109,138 @@ nonisolated enum ObjectRemover {
     /// The area worked on is at least this big (when the image is), so small objects are removed at full
     /// resolution with plenty around them; LaMa looks at it at this size.
     static let minRegion: CGFloat = 800
-    /// Match Photo works on bigger areas at this size, then enlarges the fill.
     /// How far past a clicked object's outline Remove Objects fills: objects' outlines are tight, so past their
-    /// edges (and a little shadow). `bounds` is the object's, in a picture `shown` big (turned as shown: long sides
-    /// are compared); the result is in the image's own pixels.
-    static func objectGrow(bounds: CGRect, shown: CGSize, pixelSize: CGSize) -> CGFloat {
+    /// edges (and a little shadow). `mask` is the object and `bounds` its box, in a picture `shown` big (turned as
+    /// shown: long sides are compared); the result is in the image's own pixels. It goes by the object's length,
+    /// but no more than five times its thickness: a railing across a whole photo was grown by 110 pixels, twice
+    /// its own thickness, and took the arm of someone standing in front of it (the user's report, 2026-12-27).
+    static func objectGrow(of mask: CIImage, bounds: CGRect, shown: CGSize, pixelSize: CGSize) -> CGFloat {
         let scale = max(pixelSize.width, pixelSize.height) / max(shown.width, shown.height)
-        return 0.02 * max(bounds.width, bounds.height) * scale + 0.003 * max(pixelSize.width, pixelSize.height)
+        let size = min(max(bounds.width, bounds.height), 5 * thickness(of: mask, shown: shown))
+        return 0.02 * size * scale + 0.003 * max(pixelSize.width, pixelSize.height)
+    }
+
+    /// How thick what `mask` marks is where it's thickest (the side of the largest square inside it), in the
+    /// pixels of a picture `shown` big.
+    static func thickness(of mask: CIImage, shown: CGSize) -> CGFloat {
+        guard mask.extent.width > 0, mask.extent.height > 0 else { return 0 }
+        let small = SmallMasks(size: shown)
+        let outside = small.read(mask).map { !$0 }
+        // (Past the picture's edge counts as outside too: half a thing at the edge is as thick as what's seen.)
+        var most: Int32 = 0
+        let far = small.distances(from: outside)
+        for y in 0..<small.h {
+            for x in 0..<small.w {
+                most = max(most, min(far[y * small.w + x], Int32(min(x, y, small.w - 1 - x, small.h - 1 - y)) + 1))
+            }
+        }
+        return CGFloat(max(0, 2 * most - 1)) / small.scale
+    }
+
+    /// Masks of a picture looked at small (`side` pixels on the long side at most), rows top-down.
+    struct SmallMasks {
+        let w: Int, h: Int, scale: CGFloat
+        init(size: CGSize, side: CGFloat = 1024) {
+            scale = min(1, side / max(size.width, size.height, 1))
+            w = max(1, Int((size.width * scale).rounded()))
+            h = max(1, Int((size.height * scale).rounded()))
+        }
+        func read(_ mask: CIImage) -> [Bool] {
+            let fitted = mask.transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: CGFloat(w) / mask.extent.width, y: CGFloat(h) / mask.extent.height))
+            return ImageDecoder.ciContext.renderGray(fitted, bounds: CGRect(x: 0, y: 0, width: w, height: h)).map { $0 > 127 }
+        }
+        /// How far each pixel is from the nearest of `marked` (chessboard), in two passes.
+        func distances(from marked: [Bool]) -> [Int32] {
+            let far = Int32(w + h)
+            var dist = marked.map { $0 ? Int32(0) : far }
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = y * w + x
+                    var d = dist[i]
+                    if x > 0 { d = min(d, dist[i - 1] + 1) }
+                    if y > 0 {
+                        d = min(d, dist[i - w] + 1)
+                        if x > 0 { d = min(d, dist[i - w - 1] + 1) }
+                        if x < w - 1 { d = min(d, dist[i - w + 1] + 1) }
+                    }
+                    dist[i] = d
+                }
+            }
+            for y in stride(from: h - 1, through: 0, by: -1) {
+                for x in stride(from: w - 1, through: 0, by: -1) {
+                    let i = y * w + x
+                    var d = dist[i]
+                    if x < w - 1 { d = min(d, dist[i + 1] + 1) }
+                    if y < h - 1 {
+                        d = min(d, dist[i + w] + 1)
+                        if x < w - 1 { d = min(d, dist[i + w + 1] + 1) }
+                        if x > 0 { d = min(d, dist[i + w - 1] + 1) }
+                    }
+                    dist[i] = d
+                }
+            }
+            return dist
+        }
+        /// The connected groups of `marked` (4 neighbors), each as its pixels.
+        func groups(of marked: [Bool]) -> [[Int]] {
+            var seen = [Bool](repeating: false, count: w * h), all: [[Int]] = []
+            for start in marked.indices where marked[start] && !seen[start] {
+                var group = [start], next = 0
+                seen[start] = true
+                while next < group.count {
+                    let i = group[next], x = i % w
+                    next += 1
+                    if x > 0, marked[i - 1], !seen[i - 1] { seen[i - 1] = true; group.append(i - 1) }
+                    if x < w - 1, marked[i + 1], !seen[i + 1] { seen[i + 1] = true; group.append(i + 1) }
+                    if i >= w, marked[i - w], !seen[i - w] { seen[i - w] = true; group.append(i - w) }
+                    if i + w < w * h, marked[i + w], !seen[i + w] { seen[i + w] = true; group.append(i + w) }
+                }
+                all.append(group)
+            }
+            return all
+        }
+        /// The share of `part` whose color isn't found (within 40 of 255) in the rest of `whole` near it.
+        func unlike(_ part: [Bool], among whole: [Bool], in picture: CGImage) -> Double {
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            let fitted = CIImage(cgImage: picture).transformed(by: CGAffineTransform(scaleX: CGFloat(w) / CGFloat(picture.width), y: CGFloat(h) / CGFloat(picture.height)))
+            ImageDecoder.ciContext.render(fitted, toBitmap: &px, rowBytes: w * 4, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBA8,
+                                          colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+            let rest = part.indices.map { whole[$0] && !part[$0] }, away = distances(from: rest)
+            let all = part.indices.filter { part[$0] }, step = max(1, all.count / 1500)
+            var asked = 0, odd = 0
+            for i in stride(from: 0, to: all.count, by: step).map({ all[$0] }) where away[i] <= 60 {
+                let r = Int(away[i]) + 6, x = i % w, y = i / w
+                asked += 1
+                let found = (max(0, y - r)...min(h - 1, y + r)).contains { v in
+                    (max(0, x - r)...min(w - 1, x + r)).contains { u in
+                        let j = v * w + u
+                        return rest[j] && (0..<3).allSatisfy { abs(Int(px[i * 4 + $0]) - Int(px[j * 4 + $0])) <= 40 }
+                    }
+                }
+                if !found { odd += 1 }
+            }
+            return asked > 0 ? Double(odd) / Double(asked) : 0
+        }
+        /// How many of `inner`'s pixels (where `counted`) have `outer` on both sides, across or up and down, with no
+        /// more than `gap` pixels between the two.
+        func between(_ inner: [Bool], _ outer: [Bool], gap: Int = .max, counted: (Int) -> Bool = { _ in true }) -> Int {
+            var amid = [Bool](repeating: false, count: w * h)
+            func scan(_ start: Int, _ step: Int, _ count: Int) {
+                var last = -1
+                for k in 0..<count where outer[start + k * step] {
+                    if last >= 0, k - last > 1, k - last - 1 <= gap { for g in (last + 1)..<k { amid[start + g * step] = true } }
+                    last = k
+                }
+            }
+            for y in 0..<h { scan(y * w, 1, w) }
+            for x in 0..<w { scan(x, w, h) }
+            return inner.indices.count { inner[$0] && amid[$0] && counted($0) }
+        }
+        /// Vision's point (0…1, y up) at pixel `i`.
+        func point(_ i: Int) -> CGPoint {
+            CGPoint(x: (Double(i % w) + 0.5) / Double(w), y: 1 - (Double(i / w) + 0.5) / Double(h))
+        }
     }
 
     /// How near in color (of 255, the most of red, green and blue) a pixel round a clicked object must be to
@@ -135,45 +260,12 @@ nonisolated enum ObjectRemover {
     static func objectsInFront(of object: CIImage, in picture: CGImage, ring: CGFloat) async -> CIImage? {
         let size = CGSize(width: picture.width, height: picture.height)
         // Looked at small: about 512 pixels on the long side.
-        let scale = min(1, 512 / max(size.width, size.height))
-        let sw = max(1, Int((size.width * scale).rounded())), sh = max(1, Int((size.height * scale).rounded()))
-        let small = CGRect(x: 0, y: 0, width: sw, height: sh)
-        func shrunk(_ mask: CIImage) -> [Bool] {
-            let fitted = mask.transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY))
-                .transformed(by: CGAffineTransform(scaleX: CGFloat(sw) / mask.extent.width, y: CGFloat(sh) / mask.extent.height))
-            return ImageDecoder.ciContext.renderGray(fitted, bounds: small).map { $0 > 127 }
-        }
+        let small = SmallMasks(size: size, side: 512)
+        let scale = small.scale, sw = small.w, sh = small.h
+        func shrunk(_ mask: CIImage) -> [Bool] { small.read(mask) }
         guard object.extent.width > 0, object.extent.height > 0 else { return nil }
         let obj = shrunk(object)
-        // Distance from the object (chessboard), in two passes.
-        let far = Int32(sw + sh)
-        var dist = obj.map { $0 ? Int32(0) : far }
-        for y in 0..<sh {
-            for x in 0..<sw {
-                let i = y * sw + x
-                var d = dist[i]
-                if x > 0 { d = min(d, dist[i - 1] + 1) }
-                if y > 0 {
-                    d = min(d, dist[i - sw] + 1)
-                    if x > 0 { d = min(d, dist[i - sw - 1] + 1) }
-                    if x < sw - 1 { d = min(d, dist[i - sw + 1] + 1) }
-                }
-                dist[i] = d
-            }
-        }
-        for y in stride(from: sh - 1, through: 0, by: -1) {
-            for x in stride(from: sw - 1, through: 0, by: -1) {
-                let i = y * sw + x
-                var d = dist[i]
-                if x < sw - 1 { d = min(d, dist[i + 1] + 1) }
-                if y < sh - 1 {
-                    d = min(d, dist[i + sw] + 1)
-                    if x < sw - 1 { d = min(d, dist[i + sw + 1] + 1) }
-                    if x > 0 { d = min(d, dist[i + sw - 1] + 1) }
-                }
-                dist[i] = d
-            }
-        }
+        let dist = small.distances(from: obj)
         let reach = max(2, Int32((ring * scale).rounded()))
         let out = max(2, Int32((Double(reach) * 0.6).rounded()))
         var objBox = (minX: sw, minY: sh, maxX: -1, maxY: -1), objArea = 0, cx = 0.0, cy = 0.0
@@ -198,8 +290,9 @@ nonisolated enum ObjectRemover {
         circle.sort { atan2(Double($0 / sw) - cy, Double($0 % sw) - cx) < atan2(Double($1 / sw) - cy, Double($1 % sw) - cx) }
         let tries = 16, most = 8
         let seeds = (0..<min(tries, circle.count)).map { circle[$0 * circle.count / min(tries, circle.count)] }
-        var covered = [Bool](repeating: false, count: sw * sh)
-        var found: CIImage?
+        // People who hide some of it, and what it's cut in two by, are looked for first (see below).
+        var found = await hidingParts(of: object, in: picture, ring: ring)
+        var covered = found.map { shrunk($0) } ?? [Bool](repeating: false, count: sw * sh)
         var asked = 0
         for seed in seeds where !covered[seed] && asked < most {
             if Task.isCancelled { return nil }
@@ -240,6 +333,156 @@ nonisolated enum ObjectRemover {
         return found?.cropped(to: CGRect(origin: .zero, size: size))
     }
 
+    /// The part of `objectsInFront` that goes by what's hidden: people in front of the object, and anything that
+    /// cuts it in two (someone in front of a railing, a pole in front of a wall). Click segmentation gives exact
+    /// outlines, but only of what it's asked about, and round a long object the points asked about missed the
+    /// person altogether; Vision's people masks say who's there, but only roughly (one cut through a hand). So the
+    /// second says where to ask, and the first draws the outline. `painted`: `object` is a brush stroke, and
+    /// people it's mostly beside are looked for, whether they hide anything or not. `people`: rough masks of who's
+    /// there, for the checks; Vision's if nil.
+    @available(macOS 27, *)
+    @concurrent
+    static func hidingParts(of object: CIImage, in picture: CGImage, ring: CGFloat, painted: Bool = false,
+                            people given: [CIImage]? = nil) async -> CIImage? {
+        let size = CGSize(width: picture.width, height: picture.height)
+        guard object.extent.width > 0, object.extent.height > 0 else { return nil }
+        let small = SmallMasks(size: size)
+        let obj = small.read(object), objArea = obj.count { $0 }
+        guard objArea > 0 else { return nil }
+        let dist = small.distances(from: obj)
+        let reach = max(2, Int32((ring * small.scale).rounded(.up)))
+        // The object's pieces, its specks left out.
+        let pieces = small.groups(of: obj).filter { $0.count * 50 >= objArea }
+        func piecesTouched(_ far: [Int32]) -> Int { pieces.count { $0.contains { far[$0] <= reach + 3 } } }
+        let thick = Int((thickness(of: object, shown: size) * small.scale).rounded(.up))
+        /// Whether the object runs across `m` (`far` is how far from it), so it's in front of it: what's near it of the
+        /// object has it on both sides, no further apart than the object is thick.
+        func crosses(_ m: [Bool], _ far: [Int32]) -> Bool {
+            let zone = max(8, 2 * reach)
+            let near = obj.indices.count { obj[$0] && !m[$0] && far[$0] <= zone }
+            return small.between(obj, m, gap: max(6, thick)) { far[$0] <= zone } * 5 >= near && near > 0
+        }
+        /// Whether `m` is between parts of the object, so it hides some of it, rather than beside it: an eighth of what's
+        /// near the object at least. (A sign in front of someone 37%; the wall behind someone, touching both their vest
+        /// and their legs, none; the ground round a sign's post half a percent.)
+        func amid(_ m: [Bool]) -> Bool {
+            let near = m.indices.count { m[$0] && dist[$0] <= max(8, 2 * reach) }
+            return near > 0 && small.between(m, obj) * 8 >= near
+        }
+        func fitted(_ mask: CIImage) -> CIImage {
+            mask.transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY))
+                .transformed(by: CGAffineTransform(scaleX: size.width / mask.extent.width, y: size.height / mask.extent.height))
+        }
+        func joined(_ a: CIImage?, _ b: CIImage) -> CIImage {
+            a.map { b.applyingFilter("CIMaximumCompositing", parameters: [kCIInputBackgroundImageKey: $0]) } ?? b
+        }
+        var covered = [Bool](repeating: false, count: obj.count), found: CIImage?
+
+        var people = given ?? []
+        if given == nil { people = (try? await VisionServices.peopleMasks(for: picture)) ?? [] }
+        let roughs = people.map { small.read($0) }
+        // (A person, or something someone's wearing or carrying, is told from who's beside them by the rules for objects.)
+        let onPeople = roughs.map { rough in obj.indices.count { obj[$0] && rough[$0] } }
+        if !painted, onPeople.contains(where: { $0 * 2 > objArea }) { return nil }
+        for (rough, on) in zip(roughs, onPeople) where on * 5 <= objArea {
+            if Task.isCancelled { return nil }
+            // (Someone who's mostly painted over, one of a group circled, is what's to go.)
+            if painted, on * 2 > rough.count(where: { $0 }) { continue }
+            guard rough.indices.contains(where: { rough[$0] && dist[$0] <= reach + 6 }) else { continue }
+            // (A clicked object that goes on past them on both sides, and is what's seen of them in between, is in front.)
+            if !painted {
+                let past = rough.indices.map { obj[$0] && !rough[$0] }
+                let amid = small.between(rough, past), seen = small.between(rough, past) { obj[$0] }
+                if seen * 2 > amid { continue }
+            }
+            let inside = small.distances(from: rough.map { !$0 }), around = small.distances(from: rough)
+            let window = max(24, 2 * reach)
+            var left = rough.indices.map { rough[$0] && inside[$0] >= 3 && dist[$0] <= window && (painted || !obj[$0]) }
+            var exact: CIImage?, m = [Bool](repeating: false, count: obj.count)
+            // What of them is near the object is asked about until it's all found: a bag they carry is often apart.
+            for _ in 0..<4 {
+                guard let group = small.groups(of: left).max(by: { $0.count < $1.count }), group.count >= 12,
+                      let seed = group.max(by: { inside[$0] < inside[$1] }) else { break }
+                for i in group where abs(i % small.w - seed % small.w) <= 12 && abs(i / small.w - seed / small.w) <= 12 { left[i] = false }
+                guard let mask = try? await VisionServices.objectMask(for: picture, included: [small.point(seed)], excluded: []),
+                      mask.extent.width > 0, mask.extent.height > 0 else { continue }
+                let part = small.read(mask), area = part.count { $0 }
+                // (It's them, not the ground between their legs.)
+                guard area > 0, part.indices.count(where: { part[$0] && around[$0] <= 8 }) * 5 >= 4 * area else { continue }
+                for i in part.indices where part[i] { m[i] = true; left[i] = false }
+                exact = joined(exact, fitted(mask))
+            }
+            guard var exact else { continue }
+            let far = small.distances(from: m)
+            // Whether what's painted is in front of them (a pole across their coat) shows in how much of it that's on them
+            // isn't them; or, where Vision took the pole for part of them, in the paint going on past them on both
+            // sides and what's under it being unlike the rest of them beside it.
+            if painted {
+                let on = rough.indices.map { rough[$0] && obj[$0] }, onArea = on.count { $0 }
+                let notThem = on.indices.count { on[$0] && inside[$0] >= 3 && far[$0] > 1 }
+                if notThem * 5 >= max(onArea, 100) { continue }
+                let past = on.indices.map { obj[$0] && !rough[$0] }
+                if small.between(on, past) * 2 > onArea, small.unlike(on, among: rough, in: picture) > 0.25 { continue }
+            } else if crosses(m, far) {
+                continue
+            }
+            // The outlines leave out dark lettering on a white bag: gaps that small are closed where what's round them is
+            // surely them (in the corner between an arm and a strap, only half sure, the closing took a bit of the
+            // railing), and well inside the person, all of it is them.
+            let close = (0.003 * max(size.width, size.height)).rounded(.up)
+            let closed = exact.clampedToExtent().applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: close])
+                .applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: close])
+                .applyingFilter("CIColorMatrix", parameters: ["inputRVector": CIVector(x: 5, y: 0, z: 0, w: 0), "inputGVector": CIVector(x: 0, y: 5, z: 0, w: 0),
+                                                              "inputBVector": CIVector(x: 0, y: 0, z: 5, w: 0), "inputBiasVector": CIVector(x: -3, y: -3, z: -3, w: 0)])
+                .applyingFilter("CIColorClamp").cropped(to: CGRect(origin: .zero, size: size))
+            exact = joined(exact, closed)
+            if let whole = maskImage(inside.map { $0 >= 2 ? 255 : 0 }, width: small.w, height: small.h) { exact = joined(exact, fitted(whole)) }
+            if !painted, !amid(m) {
+                // Beside it, or hiding an end of it: which can't be told, so what's next to it goes, in case it's them
+                // behind. (A line of a sign's edge left on someone behind it, LaMa carried on as a pane of glass.)
+                let clear = maskImage(dist.map { $0 > max(1, reach / 2) ? 255 : 0 }, width: small.w, height: small.h).map(fitted)
+                if let clear { exact = exact.applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: clear]) }
+            }
+            for i in m.indices where m[i] || inside[i] >= 2 { covered[i] = true }
+            found = joined(found, exact)
+        }
+
+        // What else cuts it in two: asked about from the longest stretches of its surroundings not accounted for.
+        if !painted, pieces.count >= 2 {
+            let out = max(2, Int32((Double(reach) * 0.6).rounded()))
+            for _ in 0..<6 {
+                if Task.isCancelled { return nil }
+                let left = dist.indices.map { dist[$0] >= out && dist[$0] <= out + 1 && !covered[$0] }
+                guard let stretch = small.groups(of: left).max(by: { $0.count < $1.count }), stretch.count >= 8 else { break }
+                let seed = stretch[stretch.count / 2]
+                for i in stretch where abs(i % small.w - seed % small.w) <= 12 && abs(i / small.w - seed / small.w) <= 12 { covered[i] = true }
+                guard let mask = try? await VisionServices.objectMask(for: picture, included: [small.point(seed)], excluded: []),
+                      mask.extent.width > 0, mask.extent.height > 0 else { continue }
+                let m = small.read(mask), area = m.count { $0 }, onObject = m.indices.count { m[$0] && obj[$0] }
+                for i in m.indices where m[i] { covered[i] = true }
+                guard area > 0, onObject * 10 < area, area * 5 < 2 * m.count else { continue }
+                let far = small.distances(from: m)
+                guard piecesTouched(far) >= 2, amid(m), !crosses(m, far) else { continue }
+                found = joined(found, fitted(mask))
+            }
+        }
+        return found?.cropped(to: CGRect(origin: .zero, size: size))
+    }
+
+    /// Remove Objects' brush: `stroke` without the people it's mostly beside, and those people, to be left as they are
+    /// (in `picture`'s pixels), so painting up to someone doesn't take their edge. Nil when there's nobody (or they're
+    /// what's painted): then all of it is filled, as painted.
+    @available(macOS 27, *)
+    @concurrent
+    static func besidePeople(_ stroke: CIImage, in picture: CGImage, ring: CGFloat, people given: [CIImage]? = nil) async -> (mask: CIImage, people: CIImage)? {
+        guard let people = await hidingParts(of: stroke, in: picture, ring: ring, painted: true, people: given) else { return nil }
+        let rest = people.applyingFilter("CIColorInvert").applyingFilter("CIMinimumCompositing", parameters: [kCIInputBackgroundImageKey: stroke])
+            .cropped(to: CGRect(x: 0, y: 0, width: picture.width, height: picture.height))
+        guard VisionServices.maskBounds(rest, imageSize: rest.extent.size) != nil else { return nil }
+        return (rest, people)
+    }
+
+    /// Match Photo works on bigger areas at this size, then enlarges the fill.
     static let matchMaxSide = 2048
     /// How much Change Objects' Generate redraws what's there: enough for a new look, little enough to keep its
     /// shape and folds.
@@ -278,7 +521,16 @@ nonisolated enum ObjectRemover {
         // The area and what to fill in it (1), rows top-down.
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
         renderer.context.render(source, toBitmap: &pixels, rowBytes: w * 4, bounds: region, format: .RGBA8, colorSpace: space)
-        var hole = renderer.context.renderGray(grown, bounds: region).map { $0 > 127 ? UInt8(1) : 0 }
+        // (Half sure is 55 here: `renderGray` reads Vision's masks as gray levels made linear. A clicked object is what
+        // it's three quarters sure of, 127, and what it's more sure of than not, 80, where that's thick, and grown less:
+        // a railing's far post, little more than half sure all through, went in patches; the thin line like that round
+        // someone behind a sign is the sign's border.)
+        func sure(_ m: CIImage, _ level: UInt8) -> [UInt8] { renderer.context.renderGray(m, bounds: region).map { $0 > level ? 1 : 0 } }
+        func either(_ a: [UInt8], _ b: [UInt8]) -> [UInt8] { zip(a, b).map { $0 | $1 } }
+        let thin = (0.003 * max(full.width, full.height)).rounded(.up)
+        let thick = mask.applyingGaussianBlur(sigma: thin / 5).applyingFilter("CIMorphologyMinimum", parameters: [kCIInputRadiusKey: thin])
+        var hole = sure(grown, 127)
+        if keepAround { hole = either(hole, sure(thick.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: thin + grow / 2]), 80)) }
         guard hole.contains(1) else { throw RemovalError.nothingMarked }
         // What's grown round an object found under a click, and looks like what's beyond it (a sign or a post
         // the object stood behind), is put back once it's filled; its outline and shadow stay filled. (All of
@@ -286,22 +538,27 @@ nonisolated enum ObjectRemover {
         // carried that edge on through the hole as a post.) The object and the inner half of what's filled
         // round it are then covered fully: next to what's put back, a fade let the object show through.
         var shown = hole
-        var sure: [UInt8]?
+        var whole: [UInt8]?
         if keepAround {
-            let core = renderer.context.renderGray(mask, bounds: region).map { $0 > 127 ? UInt8(1) : 0 }
+            let core = either(sure(mask, 127), sure(thick.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: thin]), 80))
             let always = max(2, Int((grow / 8).rounded()))
             if iv_removal_band(pixels, core, &shown, Int32(w), Int32(h), Int32(always), Int32(grow), Int32(Self.bandMatch), Int32(Self.bandApart)) >= 0 {
                 // (Even when nothing's put back: what's found in front is left out below, and a fade beside it let
                 // the object show through.)
-                sure = shown.map { $0 == 2 ? 255 : 0 }
+                whole = shown.map { $0 == 2 ? 255 : 0 }
             }
             for i in shown.indices where shown[i] == 2 { shown[i] = 1 }
         }
-        /// What's in front of the object (`inFront`, where it's surer of it than of the object), over `rect`.
+        /// What's in front of the object (`inFront`, where it's surer of it than of the object), over `rect`. (Only
+        /// where it's quite sure: at half sure, stubs of a railing beside someone were kept, and the fill made
+        /// smudges of them.)
         func before(_ rect: CGRect) -> [Bool]? {
             guard let inFront else { return nil }
             let front = renderer.context.renderGray(inFront, bounds: rect), object = renderer.context.renderGray(mask, bounds: rect)
-            return zip(front, object).map { $0 > 127 && $0 > $1 }
+            var kept = zip(front, object).map { $0 > 127 && $0 > $1 }
+            // (Specks by themselves are the object's own edge, a pixel or two of it left standing.)
+            dropSpecks(&kept, width: Int(rect.width), smaller: Int(pow(0.002 * max(full.width, full.height), 2)))
+            return kept
         }
         // What's in front of it is neither filled nor changed: the fill continues up to its edge. (Unlike what's
         // only put back for its color, its whole outline is known, so the fill sees its edge as an edge, not a
@@ -315,7 +572,7 @@ nonisolated enum ObjectRemover {
         do {
             switch method {
             case .erase:
-                filled = try await erase(pixels, hole: hole, width: w, height: h, space: space)
+                filled = try await erase(pixels, hole: hole, width: w, height: h, space: space, progress: progress)
             case .match:
                 filled = try match(pixels, hole: hole, width: w, height: h, seed: seed, space: space, progress: progress)
             case .generate where keepShape:
@@ -355,10 +612,10 @@ nonisolated enum ObjectRemover {
         var color = [UInt8](repeating: 0, count: pw * ph * 4)
         renderer.context.render(fill, toBitmap: &color, rowBytes: pw * 4, bounds: patchRect, format: .RGBA8, colorSpace: space)
         var fade = renderer.context.renderGray(area.applyingGaussianBlur(sigma: feather), bounds: patchRect)
-        if let sure, let sureImage = maskImage(sure, width: w, height: h)?
+        if let whole, let wholeImage = maskImage(whole, width: w, height: h)?
             .transformed(by: CGAffineTransform(translationX: region.minX, y: region.minY)).composited(over: CIImage(color: .black)) {
             // (Softened by a pixel or two where it meets what's put back, so there's no seam.)
-            let full = renderer.context.renderGray(sureImage.applyingGaussianBlur(sigma: 1.5), bounds: patchRect)
+            let full = renderer.context.renderGray(wholeImage.applyingGaussianBlur(sigma: 1.5), bounds: patchRect)
             for i in fade.indices { fade[i] = max(fade[i], full[i]) }
         }
         // (Nor does the fade reach into what's in front.)
@@ -881,7 +1138,13 @@ nonisolated enum ObjectRemover {
     // MARK: Fills (all `width` × `height` RGBA, rows top-down; `hole` 1 = fill)
 
     /// LaMa, at its 800 × 800: the area scaled to fit, the rest of the square its mirror image.
-    private static func erase(_ pixels: [UInt8], hole: [UInt8], width w: Int, height h: Int, space: CGColorSpace) async throws -> [UInt8] {
+    private static func erase(_ pixels: [UInt8], hole: [UInt8], width w: Int, height h: Int, space: CGColorSpace,
+                              progress: (@Sendable (Double) -> Bool)? = nil) async throws -> [UInt8] {
+        if let filled = try await eraseInPieces(pixels, hole: hole, width: w, height: h, space: space, progress: progress) { return filled }
+        return try await eraseWhole(pixels, hole: hole, width: w, height: h, space: space)
+    }
+
+    private static func eraseWhole(_ pixels: [UInt8], hole: [UInt8], width w: Int, height h: Int, space: CGColorSpace) async throws -> [UInt8] {
         let n = RemovalModel.side
         let scale = CGFloat(n) / CGFloat(max(w, h))
         let sw = min(n, max(1, Int((CGFloat(w) * scale).rounded()))), sh = min(n, max(1, Int((CGFloat(h) * scale).rounded())))
@@ -898,6 +1161,71 @@ nonisolated enum ObjectRemover {
         var result = RGBABitmap(width: w, height: h)
         result.draw(painted, topLeftRect: CGRect(x: 0, y: 0, width: w, height: h), space: space, quality: .high)
         return result.pixels
+    }
+
+    /// The model's fill of a long thin mark (a railing, a wire), in overlapping pieces, each continuing the photo and
+    /// the pieces before it: seen whole, a railing across a photo was made six times smaller for the model, and came
+    /// back as a smooth smear in the gravel. A piece is several times as wide as the mark is thick, so there's
+    /// plenty round it to go by. Nil when the mark isn't thin beside the area: then it's filled in one.
+    private static func eraseInPieces(_ pixels: [UInt8], hole: [UInt8], width w: Int, height h: Int, space: CGColorSpace,
+                                      progress: (@Sendable (Double) -> Bool)?) async throws -> [UInt8]? {
+        let longest = max(w, h), least = RemovalModel.side * 5 / 4
+        guard longest >= least * 2, let marked = maskImage(hole.map { $0 != 0 ? 255 : 0 }, width: w, height: h) else { return nil }
+        let side = max(least, Int(3.5 * thickness(of: marked, shown: CGSize(width: w, height: h))))
+        guard longest >= side * 2 else { return nil }
+        let pw = min(side, w), ph = min(side, h), margin = side / 8
+        func starts(_ length: Int, _ piece: Int) -> [Int] {
+            guard length > piece else { return [0] }
+            let count = Int((Double(length - piece) / Double(piece - 2 * margin)).rounded(.up)) + 1
+            return (0..<count).map { Int((Double($0) * Double(length - piece) / Double(count - 1)).rounded()) }
+        }
+        var canvas = RGBABitmap(width: w, height: h, pixels: pixels), left = hole
+        /// What's left to fill of a piece, short of its margin (where it doesn't see enough round it).
+        func own(_ x0: Int, _ y0: Int) -> [Int] {
+            let xs = (x0 == 0 ? 0 : x0 + margin)..<(x0 + pw == w ? w : x0 + pw - margin)
+            let ys = (y0 == 0 ? 0 : y0 + margin)..<(y0 + ph == h ? h : y0 + ph - margin)
+            return ys.flatMap { y in xs.lazy.map { y * w + $0 }.filter { left[$0] != 0 } }
+        }
+        var pieces = starts(h, ph).flatMap { y in starts(w, pw).map { (x: $0, y: y) } }.filter { !own($0.x, $0.y).isEmpty }
+        let count = pieces.count
+        while !pieces.isEmpty {
+            // (The one with the least to fill next: the more of what's round it is known, the better.)
+            let fills = pieces.map { own($0.x, $0.y) }
+            let next = fills.indices.min { fills[$0].count < fills[$1].count }!
+            let (x0, y0) = pieces.remove(at: next), mine = fills[next]
+            guard !mine.isEmpty else { continue }
+            if Task.isCancelled || progress?(Double(count - pieces.count - 1) / Double(count)) == true { throw RemovalError.cancelled }
+            var mask = [UInt8](repeating: 0, count: pw * ph)
+            for y in 0..<ph { mask.replaceSubrange((y * pw)..<((y + 1) * pw), with: left[((y0 + y) * w + x0)..<((y0 + y) * w + x0 + pw)]) }
+            let made = try await eraseWhole(canvas.crop(x: x0, y: y0, width: pw, height: ph), hole: mask, width: pw, height: ph, space: space)
+            for i in mine {
+                let from = ((i / w - y0) * pw + i % w - x0) * 4
+                for c in 0..<4 { canvas.pixels[i * 4 + c] = made[from + c] }
+                left[i] = 0
+            }
+        }
+        return canvas.pixels
+    }
+
+    /// Clears the connected groups of `mask` (`width` across) with fewer than `least` pixels.
+    static func dropSpecks(_ mask: inout [Bool], width w: Int, smaller least: Int) {
+        guard least > 1, w > 0 else { return }
+        var seen = [Bool](repeating: false, count: mask.count), group: [Int] = []
+        for start in mask.indices where mask[start] && !seen[start] {
+            group.removeAll(keepingCapacity: true)
+            group.append(start)
+            seen[start] = true
+            var next = 0
+            while next < group.count {
+                let i = group[next], x = i % w
+                next += 1
+                for j in [i - w, i + w, x > 0 ? i - 1 : -1, x + 1 < w ? i + 1 : -1] where j >= 0 && j < mask.count && mask[j] && !seen[j] {
+                    seen[j] = true
+                    group.append(j)
+                }
+            }
+            if group.count < least { for i in group { mask[i] = false } }
+        }
     }
 
     /// The photo's own texture (the C engine), at most `matchMaxSide` on a side.

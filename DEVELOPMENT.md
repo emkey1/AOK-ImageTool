@@ -150,8 +150,8 @@ decoded pixels, grown a little, and the area around it (at least 800 px, square 
 what changed is kept, as a PNG patch with a soft edge (`RemovalStore`, an `EditState.removals` entry with its rect),
 drawn first in the pipeline, so later crops, turns, Extend and adjustments keep it.
 
-A clicked object's mask is grown a long way (`ObjectRemover.objectGrow`: 2% of the object's size plus 0.3% of the
-photo's, about 30 px on a 12 MP photo), because Vision's outlines are tight and soft and leave a rim and shadow. Grown
+A clicked object's mask is grown a long way (`ObjectRemover.objectGrow`: 2% of the object's size, its length
+but at most five times its thickness, plus 0.3% of the photo's: about 30 px on a 12 MP photo), because Vision's outlines are tight and soft and leave a rim and shadow. Grown
 that far it also took the edge of whatever the object was behind: a person walking behind a sign had the sign's corner
 and logo smeared (2026-12-09, the user's report). So for a click (`keepAround`), `iv_removal_band`
 (`RemovalBand.c`) puts back the pixels of the grown band that look like what's beyond it (within 12 of 255 of a pixel
@@ -166,7 +166,7 @@ missed blurred edge, beside a post of nearly its gray, stays without the 48 rule
 intact; on a street of people, a man beside the removed woman kept his jeans and bag, which the grow used to eat.
 Limits: an occluder the object's color (a dark sign behind a dark coat) is still filled over, and a part of the object
 Vision missed that's unlike the rest of it and continues past the band (a sandwich board's thin white frame) is kept,
-as it was half-kept before. Painted and circled marks are filled whole, as before.
+as it was half-kept before. Painted and circled marks are filled whole, but for people they only run onto (below).
 
 That still filled the sign's lower right corner: there it sat between the person's two legs and coat, so nothing beyond
 the band was near enough to match, and the corner was shaded darker than the sign's clean white (the user's second
@@ -191,6 +191,38 @@ nor kept from showing it, the check fails. Limits: what's found must be an objec
 beside it; a small thing in front of the object and inside its outline's box (a cup held up) isn't taken as in front;
 below the sign, where the leg was, LaMa's guess at the road has a darker sliver (hiding the sign's rim from LaMa turned
 it into a pale smear instead). On macOS 15 the color rules alone apply.
+
+*A railing behind someone* (the user's report, 2026-12-27: Erase on a railing across a whole photo mangled the arm of
+the woman standing in front of it). Four things were wrong, and each has a check seen failing without its rule:
+
+- **The grow** went by length: 110 px each way for a rail about 45 px thick. It goes by thickness too now (27 px).
+- **Nobody was found in front of it.** Points spread round a long object missed her, and the rules for boxes suit
+  compact things. `ObjectRemover.hidingParts` goes by what's hidden instead. Vision's people masks
+  (`VisionServices.peopleMasks`, 512 px, one cut through a hand) say who's there and where to ask; click segmentation,
+  asked up to 4 times about each person near the object (a bag is often apart), draws the outline. Then up to 6 points
+  along what's left of its surroundings, when the object is in pieces, for anything else that cuts it in two. What's
+  found counts when an eighth or more of it near the object is between parts of the object (`amid`: a sign in front of
+  someone 37%, the wall behind someone 0, the ground round a post 0.5%), and not when the object runs across it. Someone
+  beside it loses what's within half the grow, in case they're behind: a line of a sign's edge left on someone behind
+  it, LaMa carried on as a pane of glass. Dark lettering on a bag, which the outlines leave out, is closed over
+  (0.3% of the photo) where what's round it is surely them; closed anywhere, it kept a bit of the rail beside her arm.
+- **The far post stayed in patches**: Vision is little more than half sure of it. What it's more sure of than not now
+  counts where that's thick (0.6% of the photo); where it's a thin line it's the border of a sign someone stood behind.
+- **The fill was a smear**: the whole width, 4,700 px, made six times smaller for LaMa. A mark that's thin beside its
+  area is filled in overlapping pieces (`eraseInPieces`, at least 1,000 px and 3.5 times the mark's thickness), the one
+  with the least to fill first, each continuing the ones before. It takes about three times as long (14 s against 5).
+
+The brush leaves people alone too (`besidePeople`), who are mostly outside the paint and under a fifth of it. If the
+paint goes on past them on both sides and what's under it is unlike the rest of them beside it, or Vision's outline of
+them leaves it out, what's painted is in front of them, and goes. Generate, which puts something new where it's painted,
+fills all of it.
+
+Measured on the user's photo: of 354,246 pixels surely her, 26,101 changed by more than 8 of 255 in 1.17.1; none now, by
+three clicks on the railing and a stroke (the most is 1). On the sign photo and a street, seven clicks as before or better.
+Limits: black railing against black trousers isn't told apart, by Vision or by a second click, and stays there, as do the
+far post's cap and foot; a brush stroke over it took the people's feet too. A bag's strap that Vision takes for neither
+the person nor the bag can come out ragged where it's painted over. `-extendTest -remove` with
+`STROKE="x y x y … width"` (0 to 1, from the top left) replays a stroke.
 
 A patch is put together with straight alpha (`ObjectRemover.patch`: its color in 8 bits, and how much of it shows
 beside it), never faded out by Core Image into 8 premultiplied bits. Premultiplied, a color has one or two levels left

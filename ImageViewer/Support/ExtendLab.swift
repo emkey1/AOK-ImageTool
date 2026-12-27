@@ -672,11 +672,36 @@ enum ExtendLab {
             do {
                 guard let picture = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 4096, stage: .full)?.image else { exit(1) }
                 let size = CGSize(width: picture.width, height: picture.height)
+                // (STROKE="x y x y … width": a brush stroke along those points instead, all 0…1, the width of the picture's.)
+                if let stroke = ProcessInfo.processInfo.environment["STROKE"]?.split(separator: " ").compactMap({ Double($0) }), stroke.count >= 5 {
+                    let points = stride(from: 0, to: stroke.count - 2, by: 2).map { CGPoint(x: stroke[$0] * size.width, y: (1 - stroke[$0 + 1]) * size.height) }
+                    guard let drawn = RemoveObjectsEditor.strokeMask(points, diameter: stroke.last! * size.width, closed: false, width: picture.width, height: picture.height)
+                    else { exit(1) }
+                    let grow = max(2, 0.003 * max(d.pixelSize.width, d.pixelSize.height)), painted = CIImage(cgImage: drawn)
+                    let beside = ProcessInfo.processInfo.environment["INFRONT"] == "0" ? nil
+                        : await ObjectRemover.besidePeople(painted, in: picture, ring: grow * max(size.width, size.height) / max(d.pixelSize.width, d.pixelSize.height))
+                    print(String(format: "beside people: %@ in %.1f s", beside == nil ? "no" : "yes", Date().timeIntervalSince(t0)))
+                    let place = { (m: CIImage) in ObjectRemover.sourceMask(m, shownWith: EditState(), size: d.pixelSize) }
+                    for (name, m) in [("MASK_OUT", beside?.mask ?? painted), ("FRONT_OUT", beside?.people)] {
+                        if let m, let path = ProcessInfo.processInfo.environment[name],
+                           let cg = ImageDecoder.ciContext.createCGImage(place(m), from: CGRect(origin: .zero, size: d.pixelSize), format: .L8, colorSpace: CGColorSpaceCreateDeviceGray()) {
+                            try? ImageWriter.write(cg, to: URL(fileURLWithPath: path), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                        }
+                    }
+                    let removal = try await ObjectRemover.remove(d, after: [], mask: place(beside?.mask ?? painted), grow: grow, method: method, seed: 7,
+                                                                 inFront: beside.map { place($0.people) })
+                    var e = EditState()
+                    e.removals = [removal]
+                    guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
+                    try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                    print(String(format: "%d×%d in %.1f s", made.width, made.height, Date().timeIntervalSince(t0)))
+                    exit(0)
+                }
                 var mask = try await VisionServices.objectMask(for: picture, included: [CGPoint(x: x, y: 1 - y)], excluded: [])
                 mask = mask.transformed(by: CGAffineTransform(translationX: -mask.extent.minX, y: -mask.extent.minY))
                     .transformed(by: CGAffineTransform(scaleX: size.width / mask.extent.width, y: size.height / mask.extent.height))
                 guard let bounds = VisionServices.maskBounds(mask, imageSize: size) else { exit(1) }
-                let grow = ObjectRemover.objectGrow(bounds: bounds, shown: size, pixelSize: d.pixelSize)
+                let grow = ObjectRemover.objectGrow(of: mask, bounds: bounds, shown: size, pixelSize: d.pixelSize)
                 // (INFRONT=0: without looking for what's in front; FRONT_OUT: where to write what was found.)
                 var inFront: CIImage?
                 if ProcessInfo.processInfo.environment["INFRONT"] != "0" {

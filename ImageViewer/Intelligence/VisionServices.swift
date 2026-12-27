@@ -97,6 +97,13 @@ nonisolated enum VisionServices {
         return CIImage(cvPixelBuffer: buffer)
     }
 
+    /// A rough mask of each of the people Vision finds (the most prominent few), small and lower-left origin.
+    @concurrent
+    static func peopleMasks(for image: CGImage) async throws -> [CIImage] {
+        guard let found = try await ImageRequestHandler(plainCopySync(image)).perform(GeneratePersonInstanceMaskRequest()) else { return [] }
+        return try found.allInstances.map { CIImage(cvPixelBuffer: try found.generateMask(for: IndexSet(integer: $0))) }
+    }
+
     /// Click-to-select segmentation (macOS 27): include/exclude points refine the selection. The request is
     /// iterative: it's run on the first point, then again after each point added (adding them all before the
     /// first run fails).

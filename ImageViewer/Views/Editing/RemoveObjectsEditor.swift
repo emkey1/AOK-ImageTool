@@ -807,7 +807,18 @@ struct RemoveObjectsEditor: View {
         let closed = Self.isLoop(points, diameter: diameter)
         guard let mask = Self.strokeMask(points, diameter: diameter, closed: closed, width: picture.width, height: picture.height) else { return }
         let longest = max(d.pixelSize.width, d.pixelSize.height)
-        remove(RemovalMark(mask: sourceMask(CIImage(cgImage: mask)), grow: max(2, 0.003 * longest)))
+        let grow = max(2, 0.003 * longest), painted = CIImage(cgImage: mask)
+        // People it's painted up to are left as they are. (Generate paints something new just where it's painted.)
+        guard #available(macOS 27, *), method != .generate else { return remove(RemovalMark(mask: sourceMask(painted), grow: grow)) }
+        busy = true
+        message = nil
+        progress.value = nil
+        task = Task {
+            let beside = await ObjectRemover.besidePeople(painted, in: picture, ring: grow * max(w, h) / longest)
+            busy = false
+            guard !Task.isCancelled else { return stroke = [] }
+            remove(RemovalMark(mask: sourceMask(beside?.mask ?? painted), grow: grow, inFront: beside.map { sourceMask($0.people) }))
+        }
     }
 
     private func removeObject(at p: CGPoint) {
@@ -831,7 +842,7 @@ struct RemoveObjectsEditor: View {
                 guard let d = model.decoded, let bounds = VisionServices.maskBounds(found, imageSize: size) else {
                     throw VisionError.noSelection
                 }
-                let grow = ObjectRemover.objectGrow(bounds: bounds, shown: size, pixelSize: d.pixelSize)
+                let grow = ObjectRemover.objectGrow(of: found, bounds: bounds, shown: size, pixelSize: d.pixelSize)
                 var inFront: CIImage?
                 if #available(macOS 27, *) {
                     let ring = grow * max(size.width, size.height) / max(d.pixelSize.width, d.pixelSize.height)
@@ -1289,7 +1300,7 @@ struct RemoveObjectsEditor: View {
     }
 
     /// A stroke (`points` in pixels, y up) as a mask the picture's size; a loop also takes everything inside it.
-    private static func strokeMask(_ points: [CGPoint], diameter: CGFloat, closed: Bool, width: Int, height: Int) -> CGImage? {
+    static func strokeMask(_ points: [CGPoint], diameter: CGFloat, closed: Bool, width: Int, height: Int) -> CGImage? {
         guard let first = points.first,
               let ctx = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8, bytesPerRow: 0,
                                   space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return nil }

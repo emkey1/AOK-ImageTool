@@ -147,6 +147,149 @@ enum SelfTest {
         }
     }
 
+    /// Remove Objects: a long railing taken out from behind someone (the user's report, 2026-12-27: it took her arm),
+    /// by a click and by the brush. Made pictures, so what should be there is known.
+    @available(macOS 27, *)
+    private static func railingChecks(out: URL) async {
+        guard RemovalModel.isInstalled else { return print("  • removal model not installed; skipping the railing") }
+        let w = 2400, h = 1800, rail = (y0: 1000, y1: 1040), body = (x0: 1000, x1: 1280, y0: 700, y1: 1650), bag = (x0: 1230, x1: 1420, y0: 930, y1: 1260)
+        let cx = 1140, cy = 590, radius = 105
+        func inBag(_ x: Int, _ y: Int) -> Bool { x >= bag.x0 && x < bag.x1 && y >= bag.y0 && y < bag.y1 }
+        func inThem(_ x: Int, _ y: Int) -> Bool {
+            (x >= body.x0 && x < body.x1 && y >= body.y0 && y < body.y1) || inBag(x, y) || (x - cx) * (x - cx) + (y - cy) * (y - cy) < radius * radius
+        }
+        func inRail(_ x: Int, _ y: Int) -> Bool { y >= rail.y0 && y < rail.y1 }
+        /// The picture; `inFront`: with the railing in front of them.
+        func scene(inFront: Bool) -> (DecodedImage, [UInt8])? {
+            var px = [UInt8](repeating: 255, count: w * h * 4)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = (y * w + x) * 4
+                    // Gravel, in stones of 3 pixels.
+                    let n = Int((UInt32(truncatingIfNeeded: (x / 3) &* 73856093) ^ UInt32(truncatingIfNeeded: (y / 3) &* 19349663)) % 61) - 30
+                    var c = (168 + n, 126 + n, 112 + n)
+                    if inThem(x, y) {
+                        c = y < body.y0 ? (222, 178, 150) : y < 1150 ? (112, 58, 40) : (120, 160, 205)
+                        if inBag(x, y) {
+                            c = (238, 236, 228)
+                            // Lettering the railing's color, right up to it.
+                            if y >= 995 && y < 1045 && x >= bag.x0 + 20 && x < bag.x1 - 4 && (x / 12) % 2 == 0 { c = (26, 26, 32) }
+                        }
+                    }
+                    if inRail(x, y), inFront || !inThem(x, y) { c = (30, 30, 38) }
+                    px[i] = UInt8(c.0); px[i + 1] = UInt8(c.1); px[i + 2] = UInt8(c.2)
+                }
+            }
+            guard let provider = CGDataProvider(data: Data(px) as CFData),
+                  let made = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4,
+                                     space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+                                     provider: provider, decode: nil, shouldInterpolate: false, intent: .defaultIntent) else { return nil }
+            return (DecodedImage(url: out.appendingPathComponent("railing.png"), cgImage: made, isHDR: false, isAnimated: false, pageCount: 1,
+                                 pageIndex: 0, typeIdentifier: nil, properties: [:], sourceOrientation: .up, isVector: false), px)
+        }
+        func mask(_ inside: (Int, Int) -> Double) -> CIImage? {
+            var bytes = [UInt8](repeating: 0, count: w * h)
+            for y in 0..<h { for x in 0..<w { bytes[y * w + x] = UInt8(255 * inside(x, y)) } }
+            return ObjectRemover.maskImage(bytes, width: w, height: h)
+        }
+        func removed(_ picture: DecodedImage, _ name: String, _ mark: CIImage, grow: CGFloat, keepAround: Bool, inFront: CIImage?) async throws -> [UInt8] {
+            var e = EditState()
+            e.removals = [try await ObjectRemover.remove(picture, after: [], mask: mark, grow: grow, method: .erase, seed: 7, keepAround: keepAround, inFront: inFront)]
+            guard let after = EditRenderer.shared.renderSync(picture, edits: e, maxDimension: nil)?.image else { throw RemovalError.failed }
+            writeJPEG(after, to: out.appendingPathComponent("railing-\(name).jpg"))
+            var result = [UInt8](repeating: 0, count: w * h * 4)
+            let ctx = CGContext(data: &result, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4,
+                                space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.draw(after, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return result
+        }
+        /// The share of them (short of their outermost 3 pixels) that changed by more than 6.
+        func changed(_ result: [UInt8], _ px: [UInt8]) -> Double {
+            var count = 0, all = 0
+            for y in stride(from: rail.y0 - 150, to: rail.y1 + 150, by: 1) {
+                for x in body.x0..<bag.x1 where inThem(x, y) && inThem(x - 3, y) && inThem(x + 3, y) && inThem(x, y - 3) && inThem(x, y + 3) {
+                    let i = (y * w + x) * 4
+                    all += 1
+                    if (0..<3).contains(where: { abs(Int(result[i + $0]) - Int(px[i + $0])) > 6 }) { count += 1 }
+                }
+            }
+            return Double(count) / Double(max(all, 1))
+        }
+        /// (`them` is as rough as Vision's masks of people are: it stops short of the bag's edge.)
+        /// The share of the railing in `xs` that's still dark, away from them.
+        func dark(_ result: [UInt8], _ xs: Range<Int>, them: Bool = false) -> Double {
+            var count = 0, all = 0
+            for y in rail.y0..<rail.y1 { for x in xs where them || !inThem(x, y) {
+                all += 1
+                if result[(y * w + x) * 4] < 70 { count += 1 }
+            } }
+            return Double(count) / Double(max(all, 1))
+        }
+        /// How rough the ground is, pixel to pixel, in rows `ys` right of them.
+        func rough(_ result: [UInt8], _ ys: Range<Int>) -> Double {
+            var sum = 0, all = 0
+            for y in ys { for x in 1550..<2300 {
+                let i = (y * w + x) * 4
+                sum += abs(Int(result[i]) - Int(result[i + 4]))
+                all += 1
+            } }
+            return Double(sum) / Double(all)
+        }
+        do {
+            guard let (behind, px) = scene(inFront: false), let (before, over) = scene(inFront: true),
+                  let railing = mask({ inRail($0, $1) && !inThem($0, $1) ? 1 : 0 }), let them = mask({ inThem($0, $1) && $0 < bag.x1 - 40 ? 1 : 0 }) else { throw RemovalError.failed }
+            let shown = CGSize(width: w, height: h), bounds = CGRect(x: 0, y: h - rail.y1, width: w, height: rail.y1 - rail.y0)
+            let grow = ObjectRemover.objectGrow(of: railing, bounds: bounds, shown: shown, pixelSize: shown)
+            let square = CGRect(x: 600, y: 600, width: 600, height: 600)
+            let thickGrow = ObjectRemover.objectGrow(of: CIImage(color: .white).cropped(to: square).composited(over: CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: shown))),
+                                                     bounds: square, shown: shown, pixelSize: shown)
+            check(grow < 14 && abs(thickGrow - 19.2) < 0.5,
+                  String(format: "a railing 40 pixels thick and 2,400 long is grown by its thickness (%.1f pixels), a square thing by its size (%.1f)", grow, thickGrow))
+            let found = await ObjectRemover.hidingParts(of: railing, in: behind.cgImage, ring: grow, people: [them])
+            let click = try await removed(behind, "click", railing, grow: grow, keepAround: true, inFront: found)
+            // (By what's found alone: grown as far as it was, without what's put back for its color.)
+            let held = try await removed(behind, "held", railing, grow: 55, keepAround: false, inFront: found)
+            let bare = try await removed(behind, "bare", railing, grow: 55, keepAround: false, inFront: nil)
+            let left = dark(click, 0..<w)
+            check(found != nil && changed(click, px) < 0.001 && changed(held, px) < 0.001 && changed(bare, px) > 0.005 && left < 0.01,
+                  String(format: "Erase takes a railing from behind someone without touching them or the lettering on their bag (%.2f%% of them changed; not looked for: %.2f%%; %.1f%% of it left)",
+                         max(changed(click, px), changed(held, px)) * 100, changed(bare, px) * 100, left * 100))
+            let filled = rough(click, rail.y0..<rail.y1), around = rough(px, 1200..<1240)
+            check(filled > 0.8 * around, String(format: "the ground where it was keeps its grain (%.1f a pixel; the ground around, %.1f)", filled, around))
+            // Clicked where it's in front of them, nothing's found in front of it.
+            if let whole = mask({ inRail($0, $1) ? 1 : 0 }) {
+                let none = await ObjectRemover.hidingParts(of: whole, in: before.cgImage, ring: grow, people: [them])
+                check(none == nil, "someone behind a clicked railing isn't taken for being in front of it")
+            }
+            // The brush: along the railing and over their edge, then along one that's in front of them.
+            func stroke(_ x0: Int, _ x1: Int) -> CIImage? { mask { $1 >= rail.y0 - 25 && $1 < rail.y1 + 25 && $0 >= x0 && $0 < x1 ? 1 : 0 } }
+            guard let up = stroke(1330, w), let across = stroke(0, w) else { throw RemovalError.failed }
+            let beside = await ObjectRemover.besidePeople(up, in: behind.cgImage, ring: 7, people: [them])
+            let brushed = try await removed(behind, "brush", beside?.mask ?? up, grow: 7, keepAround: false, inFront: beside?.people)
+            check(beside != nil && changed(brushed, px) < 0.002 && dark(brushed, 1430..<2380) < 0.01,
+                  String(format: "painting along the railing and a little over someone's bag takes the railing and leaves them (%.2f%% changed; %.1f%% of it left)",
+                         changed(brushed, px) * 100, dark(brushed, 1430..<2380) * 100))
+            let hides = await ObjectRemover.besidePeople(across, in: before.cgImage, ring: 7, people: [them])
+            let gone = try await removed(before, "over", hides?.mask ?? across, grow: 7, keepAround: false, inFront: hides?.people)
+            check(dark(over, 1010..<1220, them: true) == 1 && dark(gone, 1010..<1220, them: true) < 0.05,
+                  String(format: "painted, a railing in front of someone goes all the way across (%.1f%% of it left on them)", dark(gone, 1010..<1220, them: true) * 100))
+            let circled = mask { x, y in x >= 100 && x < 2300 && y >= 100 && y < 1750 ? 1 : 0 }
+            if let circled {
+                let kept = await ObjectRemover.besidePeople(circled, in: behind.cgImage, ring: 7, people: [them])
+                check(kept == nil, "someone inside what's circled isn't left out of it")
+            }
+            // What Vision is little more than half sure of: a thick part goes, a thin line round something stays.
+            let half = 0.38
+            guard let unsure = mask({ x, y in inRail(x, y) && x >= 1500 ? (x < 1900 ? 1 : half) : (y >= 1300 && y < 1310 && x >= 1500 && x < 1900 ? half : 0) }) else { throw RemovalError.failed }
+            let part = try await removed(behind, "unsure", unsure, grow: grow, keepAround: true, inFront: nil)
+            func same(_ y: Int) -> Bool { (1550..<1850).allSatisfy { abs(Int(part[(y * w + $0) * 4]) - Int(px[(y * w + $0) * 4])) <= 2 } }
+            check(dark(part, 1920..<2380) < 0.01 && same(1305),
+                  String(format: "a part Vision is only half sure of goes with the rest where it's thick (%.1f%% left), not where it's a thin line (%@)", dark(part, 1920..<2380) * 100, same(1305) ? "kept" : "taken"))
+        } catch {
+            check(false, "removing a railing from behind someone: \(error.localizedDescription)")
+        }
+    }
+
     /// Remove Objects: the boat taken off the lake by each fill; a patch changes only what it covers.
     /// (`AOK_SELFTEST_ONLY=remove` runs just these.)
     private static func removeObjectsChecks(_ boat: DecodedImage, out: URL) async {
@@ -226,6 +369,7 @@ enum SelfTest {
                 }
             }
             await removeBehindSignChecks(methods: methods, out: out)
+            if #available(macOS 27, *) { await railingChecks(out: out) }
             // Generate replaces: it needs to be told with what.
             do {
                 _ = try await ObjectRemover.remove(boat, after: [], mask: mask, grow: 6, method: .generate, seed: 7, prompt: " ")
