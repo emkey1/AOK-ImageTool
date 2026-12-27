@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.17.1
 
 - **Extend's Generate no longer makes the new area pale or dark beside the photo.** Where something in the new area (a tree trunk, say) landed a few pixels from where it was at the photo's edge, the difference was taken for a color cast and spread over the whole new area: beside a fox in the snow, the new side came out up to 53 levels of 255 too pale, and beside a harbor a patch of sky turned cyan. The colors are now measured a little way inside the photo, where they can be compared, and only what's left at the edge is blended there. Generate a Background had the same fault, a shadow or glow around the subject; so could the other tools that generate.
 
