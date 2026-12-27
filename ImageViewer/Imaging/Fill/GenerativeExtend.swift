@@ -128,6 +128,11 @@ nonisolated enum GenerativeExtend {
     /// Of which it runs `refineStrength` × this many (DPM-Solver++ needs few at low strength).
     static let refineSteps = 14
     static let refineOverlap = 128
+    /// How far inside what's known (pixels at the working size) the model paints it again, and may paint something
+    /// else: its mask reaches 4 pixels in, and it works in squares of 8. Its colors are measured further in than that.
+    static let redrawnMargin: Int32 = 8
+    /// How far (pixels) from what's known a difference that's left at the seam takes to fade out.
+    static let seamFade: Float = 6
     static let negativePrompt = "frame, border, edge, margin, vignette, text, letters, caption, watermark, signature, logo, "
         + "blurry, low quality, jpeg artifacts, distorted, deformed, collage, split image, panel, grid, duplicate"
 
@@ -231,10 +236,27 @@ nonisolated enum GenerativeExtend {
             } catch StableDiffusionInpainter.Failure.cancelled {
                 throw ExtendError.cancelled
             }
-            // Meet what's known exactly (the model's own version of it drifts a little in color).
+            #if DEBUG
+            // (`-extendTest` with STAGES=<folder>: each window as the model made it, before it's blended, and what it was given.)
+            if let folder = ProcessInfo.processInfo.environment["STAGES"], ExtendLab.isRequested {
+                for (name, px) in [("made", made), ("given", pixels), ("start", initial)] {
+                    var opaque = px
+                    for i in 0..<(n * n) { opaque[i * 4 + 3] = 255 }
+                    if let image = RGBABitmap(width: n, height: n, pixels: opaque).makeImage(space: CGColorSpace(name: CGColorSpace.sRGB)!) {
+                        try? ImageWriter.writeAsIs(image, to: URL(fileURLWithPath: folder).appendingPathComponent("\(seed)-\(finished)-x\(w.x)-\(name).png"), format: .png, quality: 1)
+                    }
+                }
+            }
+            #endif
+            // Meet what's known exactly. (The model's own version of it drifts a little in color, which is measured
+            // where it's still of the same thing. Until December 2026 it was measured right at the seam, where the
+            // model paints again and a tree may land a few pixels over: beside Red Fox the new snow came out up to 53
+            // levels of 255 too pale.)
             let status = made.withUnsafeMutableBufferPointer { out in
                 pixels.withUnsafeBufferPointer { ref in
-                    windowKnown.withUnsafeBufferPointer { k in iv_seam_blend(out.baseAddress, ref.baseAddress, k.baseAddress, Int32(n), Int32(n)) }
+                    windowKnown.withUnsafeBufferPointer { k in
+                        iv_drift_blend(out.baseAddress, ref.baseAddress, k.baseAddress, Int32(n), Int32(n), redrawnMargin, seamFade)
+                    }
                 }
             }
             guard Int(status) == IV_FILL_OK else { throw ExtendError.failed }

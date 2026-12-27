@@ -589,6 +589,7 @@ typedef struct {
     const uint8_t *known;
     int w, h, color, rowsPerChunk;
     float omega;
+    float screen;   // 0: Laplace; above 0, values fall off away from the fixed ones, over 1 / sqrt(screen) pixels
 } MembraneJob;
 
 /// One red-black half sweep of Laplace's equation over the unknown pixels (known ones are fixed values).
@@ -607,7 +608,7 @@ static void membrane_chunk(void *ctx, size_t index) {
             if (x < w - 1) { count++; for (int ch = 0; ch < 3; ch++) sum[ch] += J->c[ch][p + 1]; }
             if (y > 0) { count++; for (int ch = 0; ch < 3; ch++) sum[ch] += J->c[ch][p - w]; }
             if (y < h - 1) { count++; for (int ch = 0; ch < 3; ch++) sum[ch] += J->c[ch][p + w]; }
-            for (int ch = 0; ch < 3; ch++) J->c[ch][p] += J->omega * (sum[ch] / (float)count - J->c[ch][p]);
+            for (int ch = 0; ch < 3; ch++) J->c[ch][p] += J->omega * (sum[ch] / ((float)count + J->screen) - J->c[ch][p]);
         }
     }
 }
@@ -641,7 +642,7 @@ int iv_seam_blend(uint8_t *rgba, const uint8_t *reference, const uint8_t *known,
         const size_t chunks = (size_t)((h + rows - 1) / rows);
         for (int sweep = 0; sweep < 2 * POISSON_SWEEPS; sweep++) {
             for (int color = 0; color < 2; color++) {
-                MembraneJob job = {{c[0], c[1], c[2]}, fixed, w, h, color, rows, 1.9f};
+                MembraneJob job = {{c[0], c[1], c[2]}, fixed, w, h, color, rows, 1.9f, 0};
                 dispatch_apply_f(chunks, DISPATCH_APPLY_AUTO, &job, membrane_chunk);
             }
         }
@@ -660,6 +661,108 @@ int iv_seam_blend(uint8_t *rgba, const uint8_t *reference, const uint8_t *known,
     status = IV_FILL_OK;
 done:
     free(c[0]); free(c[1]); free(c[2]); free(wgt); free(fixed);
+    return status;
+}
+
+/// The side of the squares the drift is averaged over (`iv_drift_blend`): its noise on texture evens out in one,
+/// and light that changes along a seam still shows between one and the next.
+#define DRIFT_CELL 16
+/// How far past `margin` the drift is measured.
+#define DRIFT_REACH 64
+
+/// `cells` (one value a DRIFT_CELL square) read smoothly at pixel (x, y).
+static float at_cell(const float *cells, int cw, int ch, int x, int y) {
+    float sx = (x + 0.5f) / DRIFT_CELL - 0.5f, sy = (y + 0.5f) / DRIFT_CELL - 0.5f;
+    if (sx < 0) sx = 0;
+    if (sy < 0) sy = 0;
+    const int x0 = (int)sx < cw ? (int)sx : cw - 1, y0 = (int)sy < ch ? (int)sy : ch - 1;
+    const int x1 = x0 + 1 < cw ? x0 + 1 : x0, y1 = y0 + 1 < ch ? y0 + 1 : y0;
+    const float fx = sx - x0, fy = sy - y0;
+    return (1 - fy) * ((1 - fx) * cells[y0 * cw + x0] + fx * cells[y0 * cw + x1])
+         + fy * ((1 - fx) * cells[y1 * cw + x0] + fx * cells[y1 * cw + x1]);
+}
+
+int iv_drift_blend(uint8_t *rgba, const uint8_t *reference, const uint8_t *known, int width, int height, int margin, float fade) {
+    if (!rgba || !reference || !known || width < 2 || height < 2 || margin < 0 || !(fade > 0)) return IV_FILL_BAD_INPUT;
+    const int w = width, h = height, n = w * h;
+    const int cw = (w + DRIFT_CELL - 1) / DRIFT_CELL, chh = (h + DRIFT_CELL - 1) / DRIFT_CELL, cn = cw * chh;
+    int32_t *far = malloc(sizeof(int32_t) * (size_t)n);     // pixels from the nearest new one (the larger of across and down)
+    float *c[3] = {calloc((size_t)n, sizeof(float)), calloc((size_t)n, sizeof(float)), calloc((size_t)n, sizeof(float))};
+    float *drift[3] = {calloc((size_t)cn, sizeof(float)), calloc((size_t)cn, sizeof(float)), calloc((size_t)cn, sizeof(float))};
+    float *wgt = calloc((size_t)cn, sizeof(float));
+    int status = IV_FILL_BAD_INPUT;
+    if (!far || !c[0] || !c[1] || !c[2] || !drift[0] || !drift[1] || !drift[2] || !wgt) goto done;
+
+    int unknown = 0;
+    const int32_t none = w + h;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        const int p = y * w + x;
+        if (!known[p]) { far[p] = 0; unknown++; continue; }
+        int32_t d = none;
+        if (x > 0 && far[p - 1] + 1 < d) d = far[p - 1] + 1;
+        if (y > 0) for (int dx = -1; dx <= 1; dx++) if (x + dx >= 0 && x + dx < w && far[p - w + dx] + 1 < d) d = far[p - w + dx] + 1;
+        far[p] = d;
+    }
+    for (int y = h - 1; y >= 0; y--) for (int x = w - 1; x >= 0; x--) {
+        const int p = y * w + x;
+        if (x < w - 1 && far[p + 1] + 1 < far[p]) far[p] = far[p + 1] + 1;
+        if (y < h - 1) for (int dx = -1; dx <= 1; dx++) if (x + dx >= 0 && x + dx < w && far[p + w + dx] + 1 < far[p]) far[p] = far[p + w + dx] + 1;
+    }
+
+    if (unknown > 0 && unknown < n) {
+        // The drift: how the fill's version of what's known differs from it, past `margin` from anything new, where
+        // the fill is of the same thing. (Known everywhere only nearer than that, a thin strip: all of it.)
+        for (int from = margin, any = 0; !any; from = 0) {
+            for (int p = 0; p < n; p++) if (far[p] > from && far[p] <= from + DRIFT_REACH) {
+                const int cell = (p / w / DRIFT_CELL) * cw + (p % w) / DRIFT_CELL;
+                for (int ch = 0; ch < 3; ch++) drift[ch][cell] += (float)reference[p * 4 + ch] - (float)rgba[p * 4 + ch];
+                wgt[cell] += 1;
+                any = 1;
+            }
+            if (from == 0) break;
+        }
+        for (int i = 0; i < cn; i++) if (wgt[i] > 0) {
+            for (int ch = 0; ch < 3; ch++) drift[ch][i] /= wgt[i];
+            wgt[i] = wgt[i] >= DRIFT_CELL * DRIFT_CELL ? 1 : wgt[i] / (DRIFT_CELL * DRIFT_CELL);
+        }
+        pull_push(drift, wgt, cw, chh);
+
+        // Added to everything new; `c` is what's still off at the seam after that, fading out from it.
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            const int p = y * w + x;
+            if (far[p] != 1) continue;
+            for (int ch = 0; ch < 3; ch++)
+                c[ch][p] = (float)reference[p * 4 + ch] - (float)rgba[p * 4 + ch] - at_cell(drift[ch], cw, chh, x, y);
+        }
+        const int rows = 16;
+        const size_t chunks = (size_t)((h + rows - 1) / rows);
+        for (int sweep = 0; sweep < 2 * POISSON_SWEEPS; sweep++) {
+            for (int color = 0; color < 2; color++) {
+                MembraneJob job = {{c[0], c[1], c[2]}, known, w, h, color, rows, 1.9f, 1 / (fade * fade)};
+                dispatch_apply_f(chunks, DISPATCH_APPLY_AUTO, &job, membrane_chunk);
+            }
+        }
+        for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+            const int p = y * w + x;
+            if (known[p]) continue;
+            for (int ch = 0; ch < 3; ch++) c[ch][p] += at_cell(drift[ch], cw, chh, x, y);
+        }
+    }
+    for (int p = 0; p < n; p++) {
+        if (known[p]) {
+            memcpy(&rgba[p * 4], &reference[p * 4], 3);
+        } else {
+            for (int ch = 0; ch < 3; ch++) {
+                const float f = (float)rgba[p * 4 + ch] + c[ch][p];
+                rgba[p * 4 + ch] = (uint8_t)(f < 0 ? 0 : f > 255 ? 255 : f + 0.5f);
+            }
+        }
+        rgba[p * 4 + 3] = 255;
+    }
+    status = IV_FILL_OK;
+done:
+    free(far); free(wgt);
+    for (int ch = 0; ch < 3; ch++) { free(c[ch]); free(drift[ch]); }
     return status;
 }
 

@@ -34,4 +34,12 @@ int iv_content_aware_fill(uint8_t *rgba, const uint8_t *known, const uint8_t *av
 /// - reference: width * height * 4 bytes, the original where `known` is nonzero.
 int iv_seam_blend(uint8_t *rgba, const uint8_t *reference, const uint8_t *known, int width, int height);
 
+/// As `iv_seam_blend`, for a fill that was made again a little way inside what's known, where it needn't be of the
+/// same thing any more (a model's own version of a photo, whose mask reaches past the seam: a tree trunk may end up
+/// a few pixels over). There a difference at the seam says nothing about the fill's colors, and spread over all
+/// that's new it makes it pale or dark. So the two are taken apart: how far the fill's colors have drifted is
+/// measured more than `margin` pixels inside what's known, and added smoothly to everything new; what's still off
+/// at the seam fades out over about `fade` pixels.
+int iv_drift_blend(uint8_t *rgba, const uint8_t *reference, const uint8_t *known, int width, int height, int margin, float fade);
+
 #endif

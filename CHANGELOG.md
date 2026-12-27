@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Extend's Generate no longer makes the new area pale or dark beside the photo.** Where something in the new area (a tree trunk, say) landed a few pixels from where it was at the photo's edge, the difference was taken for a color cast and spread over the whole new area: beside a fox in the snow, the new side came out up to 53 levels of 255 too pale, and beside a harbor a patch of sky turned cyan. The colors are now measured a little way inside the photo, where they can be compared, and only what's left at the edge is blended there. Generate a Background had the same fault, a shadow or glow around the subject; so could the other tools that generate.
+
 ## 1.17.0
 
 - **Auto Straighten levels far more photos, and levels them right.** It went by the longest line or two, so a pool's edge or a roof seen at an angle could tilt a photo, and people in front of a horizon hid it. It now works out how the camera was held from all the picture's straight lines together, knowing that level lines slant and uprights lean as they recede, reads the lens from the photo where it can, and finds a sea horizon behind people and palms, by its color too when a sunset makes sea and sky equally bright. On 169 iPhone photos it has an answer for 124, where it had one for 41, and half of its answers are within half a degree. A picture with nothing clear to go by is still left as it is. On a photo that was level already, Adjust's Auto now also takes off a turn that was set.

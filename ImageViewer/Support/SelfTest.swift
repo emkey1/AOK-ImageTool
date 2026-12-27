@@ -4772,6 +4772,54 @@ enum SelfTest {
         }
     }
 
+    /// How a generated window meets what's known (`iv_drift_blend`), on a made one: a gray picture known from column
+    /// 190 on, with a dark post at its edge; and a model's version of it, its colors a little off (darker at the top,
+    /// lighter at the bottom), with the post painted eight pixels over, into the new area. Measured at the edge, as it
+    /// was until December 2026, the post counted as a color cast and made all of the new area dark (or, the other way
+    /// round, pale: the snow beside Red Fox, extended).
+    private static func driftBlendChecks() {
+        let w = 512, h = 400, edge = 190
+        func truth(_ y: Int) -> Int { 120 + y / 8 }
+        func off(_ y: Int) -> Int { y * 12 / h - 6 }
+        var reference = [UInt8](repeating: 255, count: w * h * 4), fill = reference
+        var known = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = y * w + x
+                known[i] = x >= edge ? 1 : 0
+                let kept = x >= edge && x < edge + 8 ? 40 : truth(y), painted = x >= edge - 8 && x < edge ? 40 : truth(y) + off(y)
+                for c in 0..<3 {
+                    reference[i * 4 + c] = x >= edge ? UInt8(kept) : 0
+                    fill[i * 4 + c] = UInt8(painted)
+                }
+            }
+        }
+        func blended(_ mask: [UInt8]) -> [UInt8]? {
+            var out = fill
+            let status = out.withUnsafeMutableBufferPointer { o in
+                reference.withUnsafeBufferPointer { r in
+                    mask.withUnsafeBufferPointer { iv_drift_blend(o.baseAddress, r.baseAddress, $0.baseAddress, Int32(w), Int32(h),
+                                                                  GenerativeExtend.redrawnMargin, GenerativeExtend.seamFade) }
+                }
+            }
+            return Int(status) == IV_FILL_OK ? out : nil
+        }
+        guard let out = blended(known) else { return check(false, "a generated window meets what's known") }
+        var worst = 0, kept = true
+        for y in 0..<h {
+            for x in 0..<w {
+                let v = Int(out[(y * w + x) * 4])
+                if x < edge - 40 { worst = max(worst, abs(v - truth(y))) }
+                if x >= edge, v != Int(reference[(y * w + x) * 4]) { kept = false }
+            }
+        }
+        // (Far from the photo the drift settles to its average along the edge, here up to 6 off either way.)
+        check(worst <= 4, "a thing painted a few pixels over at the photo's edge doesn't color the whole new area (off by at most \(worst) of 255)")
+        check(kept, "what's known is kept as it was where a generated window meets it")
+        // Only a sliver known (less than the part that's painted again): nothing to measure the colors by but that.
+        check(blended(known.indices.map { $0 % w >= w - 5 ? 1 : 0 }) != nil, "a generated window meets a sliver of a photo")
+    }
+
     /// Extend on an HDR photo: the photo folded into an ordinary picture comes back as it was, to the step eight
     /// bits allow, with its colors as they were. (`AOK_SELFTEST_ONLY=extendhdr` runs just these.)
     /// Generate's finished fill is given the photo's fine texture at the photo's own size (`ExtendRenderer.textured`):
@@ -8243,6 +8291,7 @@ enum SelfTest {
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "extendtexture" {
             print("\n[Extend's texture]")
             await extendTextureChecks(out: out)
+        driftBlendChecks()
             await extendSampleChecks(out: out)
             print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
@@ -9513,6 +9562,7 @@ enum SelfTest {
         await extendHDRChecks(out: out)
         print("\n[Extend's texture and sample area]")
         await extendTextureChecks(out: out)
+        driftBlendChecks()
         await extendSampleChecks(out: out)
         print("\n[Sharpness and Noise Reduction]")
         await detailChecks(out: out)
