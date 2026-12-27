@@ -20,7 +20,7 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
 - **Pick the keepers.** P, X and U pick, reject and unflag (as Finder color labels); 1–5 rate with stars (half
   stars too), written into the file's XMP (a sidecar for RAW) so Lightroom and Bridge see them; filter, sort by
   rating or Apple's judgment of the best shots, find duplicates and similar photos.
-- **Edit without fear.** Light, color, detail and filters, crop and straighten (by the degree or tenth of a degree, or
+- **Edit without fear.** Light, color, detail and filters (Pencil Sketch and Colored Pencil among them), crop and straighten (by the degree or tenth of a degree, or
   Auto, which levels the horizon), and Photos' Vertical and Horizontal sliders, which make a building's leaning
   sides upright. Corners squares up a framed picture, a page or a sign photographed from one side: drag four
   handles onto its corners, and its true shape is worked out from them and the lens. Copy one picture's edits and paste them onto a whole shoot (⇧⌘C, ⇧⌘V), or save a
@@ -38,7 +38,7 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   back as a Photos edit you can revert, synced by iCloud Photos. Or use Photos' Image ▸ Edit With, or import photos
   into a folder as ordinary files (a Live Photo as its still and its movie).
 - **Extend a photo** past its edges, to 16:9 or any frame: continue its own texture, or **Generate** new content with
-  an image model that runs on your Mac.
+  an image model that runs on your Mac. Mark a sample area to choose what the new area is made of.
 - **Fix blur:** take soft focus or camera shake out of a photo, and restore blurry faces, with models that run on
   your Mac.
 - **Remove objects:** paint over a passer-by, a sign or a power line, click it or circle it, and it's filled in from

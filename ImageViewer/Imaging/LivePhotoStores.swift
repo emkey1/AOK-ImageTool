@@ -276,7 +276,7 @@ nonisolated final class LivePreviews: @unchecked Sendable {
         h.combine((try? d.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate)
         h.combine(m.url.path)
         h.combine((try? m.url.resourceValues(forKeys: [.contentModificationDateKey]))?.contentModificationDate)
-        h.combine(try? JSONEncoder().encode(e))
+        h.combine(e.fingerprint)
         h.combine(Int(maxDimension))
         let name = String(UInt(bitPattern: h.finalize()), radix: 36) + ".mov"
         let dest = Self.folder.appendingPathComponent(name)

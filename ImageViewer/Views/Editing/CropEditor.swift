@@ -145,6 +145,9 @@ struct CropEditor: View {
                         } else if !baseForCorners {
                             CropOverlay(crop: Binding(get: { working.crop ?? Self.fullRect }, set: { working.crop = $0 }),
                                         frame: fitted, bounds: b, dimFrame: boundsFrame, aspect: normalizedAspect, fineGrid: turning)
+                            if extending, working.cropExtendsBeyondImage, let sample = working.extendSample {
+                                SampleOverlay(sample: Binding(get: { sample }, set: { working.extendSample = $0 }), frame: fitted)
+                            }
                         }
                         if extending {
                             extendHint
@@ -172,9 +175,11 @@ struct CropEditor: View {
                 setExtending(true)
                 aspect = .r16x9
                 if DebugHooks.generateOnLaunch { setMethod(.generate) }
+                if DebugHooks.sampleOnLaunch { setSampling(true) }
             }
         }
         .onChange(of: working.crop) { schedulePreview() }
+        .onChange(of: working.extendSample) { schedulePreview() }
         .onChange(of: ModelDownloads.shared.installCount) {
             modelInstalled = GenerativeModel.isInstalled
             if modelInstalled && generateWhenInstalled {
@@ -220,11 +225,14 @@ struct CropEditor: View {
     }
 
     private var previewKey: String {
-        "\(working.effectiveExtendMethod.rawValue)|\(working.extendPrompt ?? "")|\(working.extendSeed ?? 1)"
+        "\(working.effectiveExtendMethod.rawValue)|\(working.extendPrompt ?? "")|\(working.extendSeed ?? 1)|\(working.extendSample.map { "\($0)" } ?? "")"
     }
 
     private var hintText: String {
         guard working.cropExtendsBeyondImage else { return "Drag the frame's edges past the photo, or choose an Aspect such as 16:9, to extend it." }
+        if working.extendSample != nil, generation.value == nil, !previewing {
+            return "The new area is made from the marked sample. Drag it onto what the new area should be."
+        }
         if isGenerating {
             if let p = generation.value { return "Generating the new area on this Mac… \(Int(p * 100))%" }
             if preview?.generated == true { return "Generated on this Mac. Done keeps it and sharpens the detail." }
@@ -407,6 +415,13 @@ struct CropEditor: View {
                     .help(settingText.map { "Apple Intelligence described the setting as “\($0)”, and Generate continues that. Type to ask for something else." }
                           ?? "For example “sandy beach and blue sky”. Leave empty to continue the scene.")
             }
+            Toggle(isOn: Binding(get: { working.extendSample != nil }, set: { setSampling($0) })) {
+                Label("Sample Area", systemImage: "square.dashed")
+            }
+            .toggleStyle(.button)
+            .fixedSize()
+            .disabled(!working.cropExtendsBeyondImage)
+            .help("Mark the part of the photo the new area should be made of, such as a stretch of lawn, sky or sand")
             Button("Try Again", action: tryAgain)
             .disabled(!working.cropExtendsBeyondImage)
             .help("Fill the new area differently")
@@ -435,6 +450,21 @@ struct CropEditor: View {
         working.extendMethod = method == .match ? nil : method
         if method == .generate { commitPrompt(preview: false) }
         schedulePreview(immediate: true)
+    }
+
+    /// The sample area on: it starts inside the photo next to the edge extended furthest (what's there is usually
+    /// what the new area continues), a quarter of the photo across. Off: the whole photo, as before.
+    private func setSampling(_ on: Bool) {
+        guard on else { working.extendSample = nil; return }
+        let c = working.crop ?? Self.fullRect
+        let reach = [("left", -c.minX), ("right", c.maxX - 1), ("top", -c.minY), ("bottom", c.maxY - 1)].max { $0.1 < $1.1 }?.0
+        let side: CGFloat = 0.25, margin: CGFloat = 0.04
+        working.extendSample = switch reach {
+        case "left": CGRect(x: margin, y: 0.5 - side / 2, width: side, height: side)
+        case "top": CGRect(x: 0.5 - side / 2, y: margin, width: side, height: side)
+        case "bottom": CGRect(x: 0.5 - side / 2, y: 1 - margin - side, width: side, height: side)
+        default: CGRect(x: 1 - margin - side, y: 0.5 - side / 2, width: side, height: side)
+        }
     }
 
     private func commitPrompt(preview: Bool = true) {
@@ -500,6 +530,7 @@ struct CropEditor: View {
             result.extendFill = nil
             result.extendMethod = nil
             result.extendPrompt = nil
+            result.extendSample = nil
         }
         if abs(result.straighten) < 0.05 { result.straighten = 0 }
         if abs(result.vertical) < 0.05 { result.vertical = 0 }
@@ -571,7 +602,7 @@ struct CropEditor: View {
                 }
             }
             // Generate shows only its own result (a copied preview first would look like a bad result).
-            if !generate, let quick = try? await ExtendRenderer.previewFill(base: base, crop: crop, seed: seed, fold: decoded.flatMap { HighlightFold($0) }) {
+            if !generate, let quick = try? await ExtendRenderer.previewFill(base: base, crop: crop, seed: seed, sample: edits.extendSample, fold: decoded.flatMap { HighlightFold($0) }) {
                 guard !Task.isCancelled else { return }
                 preview = PreviewFill(canvas: crop, image: quick.image, key: key, generated: false, content: quick.content)
             }
@@ -665,7 +696,7 @@ struct CropEditor: View {
         busy = true
         Task {
             if let proxy = await EditRenderer.shared.render(d, edits: e, maxDimension: 1024, stage: .beforeCrop)?.image,
-               let angle = await VisionServices.straightenAngle(proxy) {
+               let angle = await VisionServices.straightenAngle(proxy, focal: VisionServices.focal(of: d, edits: e, in: proxy)) {
                 if abs(angle) < 0.15 {
                     working.straighten = 0
                     model.showToast("Already level", systemImage: "level")
@@ -721,6 +752,82 @@ struct CheckerboardFill: View {
             }
         }
         .allowsHitTesting(false)
+    }
+}
+
+/// Extend's sample area: a dashed rectangle on the photo, moved by dragging inside it and sized by its corners,
+/// kept inside the photo.
+struct SampleOverlay: View {
+    @Binding var sample: CGRect        // normalized, top-left origin, inside 0...1
+    let frame: CGRect                  // image frame in view coordinates
+
+    @State private var start: CGRect?
+    /// (Smaller, and the fill engines have too little to copy from at the preview's size.)
+    static let minSize: CGFloat = 0.05
+
+    private var viewRect: CGRect {
+        CGRect(x: frame.minX + sample.minX * frame.width, y: frame.minY + sample.minY * frame.height,
+               width: sample.width * frame.width, height: sample.height * frame.height)
+    }
+
+    var body: some View {
+        let r = viewRect
+        ZStack {
+            Rectangle()
+                .fill(Color.yellow.opacity(0.12))
+                .overlay(Rectangle().strokeBorder(Color.yellow, style: StrokeStyle(lineWidth: 1.5, dash: [6, 4])))
+                .contentShape(Rectangle())
+                .frame(width: r.width, height: r.height)
+                .position(x: r.midX, y: r.midY)
+                .gesture(moveGesture)
+                .onHover { inside in inside ? NSCursor.openHand.push() : NSCursor.pop() }
+                .help("The sample: the new area is made from what's in here. Drag it, or its corners.")
+            Text("Sample")
+                .font(.caption2.weight(.semibold))
+                .foregroundStyle(.black)
+                .padding(.horizontal, 5).padding(.vertical, 1)
+                .background(Color.yellow, in: .rect(cornerRadius: 3))
+                .position(x: r.minX + 28, y: r.minY + 10)
+                .allowsHitTesting(false)
+            ForEach(0..<4, id: \.self) { i in
+                let corner = (i % 2 == 1, i >= 2)
+                Circle()
+                    .fill(Color.yellow)
+                    .frame(width: 10, height: 10)
+                    .shadow(color: .black.opacity(0.4), radius: 2)
+                    .frame(width: 26, height: 26)
+                    .contentShape(Rectangle())
+                    .position(x: corner.0 ? r.maxX : r.minX, y: corner.1 ? r.maxY : r.minY)
+                    .gesture(resizeGesture(right: corner.0, bottom: corner.1))
+            }
+        }
+    }
+
+    private var moveGesture: some Gesture {
+        DragGesture(minimumDistance: 1)
+            .onChanged { value in
+                if start == nil { start = sample }
+                guard let s = start else { return }
+                var r = s
+                r.origin.x = min(max(s.minX + value.translation.width / frame.width, 0), 1 - s.width)
+                r.origin.y = min(max(s.minY + value.translation.height / frame.height, 0), 1 - s.height)
+                sample = r
+            }
+            .onEnded { _ in start = nil }
+    }
+
+    private func resizeGesture(right: Bool, bottom: Bool) -> some Gesture {
+        DragGesture(minimumDistance: 0)
+            .onChanged { value in
+                if start == nil { start = sample }
+                guard let s = start else { return }
+                let m = Self.minSize, dx = value.translation.width / frame.width, dy = value.translation.height / frame.height
+                var minX = s.minX, minY = s.minY, maxX = s.maxX, maxY = s.maxY
+                if right { maxX = max(min(1, s.maxX + dx), minX + m) } else { minX = min(max(0, s.minX + dx), maxX - m) }
+                if bottom { maxY = max(min(1, s.maxY + dy), minY + m) } else { minY = min(max(0, s.minY + dy), maxY - m) }
+                sample = CGRect(x: minX, y: minY, width: maxX - minX, height: maxY - minY)
+            }
+            .onEnded { _ in start = nil }
     }
 }
 

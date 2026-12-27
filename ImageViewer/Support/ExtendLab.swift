@@ -579,6 +579,53 @@ enum ExtendLab {
             }
             exit(0)
         }
+        // `-extendTest -filter <preset> <out folder> <image>…`: each image with a filter (a `FilterPreset` raw value), as
+        // the app shows it fitted to a window (2048 px, "-seen") and as it saves it at full size ("-full"), with its tile and
+        // a video frame of it; `CROP="x y w h"`
+        // crops both first (normalized, as `EditState.crop`).
+        if let i = args.firstIndex(of: "-filter"), i + 2 < args.count, let preset = FilterPreset(rawValue: args[i + 1]) {
+            let folder = URL(fileURLWithPath: args[i + 2])
+            for path in args.dropFirst(i + 3) {
+                let url = URL(fileURLWithPath: path)
+                guard let d = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true) else { print("\(url.lastPathComponent): couldn't open it"); continue }
+                var e = EditState()
+                e.filter = preset
+                if let c = ProcessInfo.processInfo.environment["CROP"]?.split(separator: " ").compactMap({ Double($0) }), c.count == 4 {
+                    e.crop = CGRect(x: c[0], y: c[1], width: c[2], height: c[3])
+                }
+                for (name, size) in [("seen", CGFloat?(EditRenderer.seenSide)), ("full", nil)] {
+                    let start = Date()
+                    guard let image = await EditRenderer.shared.render(d, edits: e, maxDimension: size)?.image else { continue }
+                    let out = folder.appendingPathComponent(url.deletingPathExtension().lastPathComponent + "-\(preset.rawValue)-\(name).jpg")
+                    try? ImageWriter.write(image, to: out, format: .jpeg, quality: 0.9, sourceProperties: [:], metadata: .removeAll)
+                    // (The brightest it gets, as the screen's tones of its own space: 1 is white.)
+                    let ci = CIImage(cgImage: image)
+                    var top = [Float](repeating: 0, count: 4)
+                    EditRenderer.shared.context.render(ci.applyingFilter("CIAreaMaximum", parameters: [kCIInputExtentKey: CIVector(cgRect: ci.extent)]), toBitmap: &top,
+                                                       rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1), format: .RGBAf, colorSpace: CGColorSpace(name: CGColorSpace.extendedSRGB)!)
+                    print(String(format: "%@ %@: %d×%d%@ in %.2f s, brightest %.2f %.2f %.2f", url.lastPathComponent, name, image.width, image.height,
+                                 d.isHDR ? " (HDR)" : "", Date().timeIntervalSince(start), top[0], top[1], top[2]))
+                }
+                if preset.isArtistic { print("\(url.lastPathComponent): \(PencilSketch.drawings.made) drawings made so far") }
+                // (Its tile in Adjust, and a Live Photo's video frame of it.)
+                var start = Date()
+                if let tile = EditRenderer.shared.presetPreviews(d, edits: EditState(), size: 150)[preset] {
+                    try? ImageWriter.write(tile, to: folder.appendingPathComponent(url.deletingPathExtension().lastPathComponent + "-\(preset.rawValue)-tile.png"), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
+                    print(String(format: "%@ all the tiles in %.2f s", url.lastPathComponent, Date().timeIntervalSince(start)))
+                }
+                if let small = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 1920)?.image {
+                    start = Date()
+                    var last: CGImage?
+                    for _ in 0..<5 {
+                        let frame = EditRenderer.shared.applyToFrame(CIImage(cgImage: small), edits: e, still: d, renderScale: 1)
+                        last = EditRenderer.shared.createCGImage(frame, like: d)
+                    }
+                    print(String(format: "%@ a video frame in %.2f s", url.lastPathComponent, Date().timeIntervalSince(start) / 5))
+                    if let last { try? ImageWriter.write(last, to: folder.appendingPathComponent(url.deletingPathExtension().lastPathComponent + "-\(preset.rawValue)-frame.png"), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll) }
+                }
+            }
+            exit(0)
+        }
         // `-extendTest -smartcrop <image>… [aspect=<w>:<h>]`: what Smart Crop sees in each picture and answers, as the
         // app does it (the picture decoded and rendered as it's shown, HDR included).
         if let i = args.firstIndex(of: "-smartcrop"), i + 1 < args.count {
@@ -817,6 +864,9 @@ enum ExtendLab {
         if methods.contains(.generate) {
             var plain = EditState()
             plain.crop = CGRect(x: x, y: y, width: w, height: h)
+            if let numbers = env["SAMPLE"]?.split(separator: " ").compactMap({ Double($0) }), numbers.count == 4 {
+                plain.extendSample = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+            }
             print("setting:", await ExtendRenderer.settingDescription(decoded, edits: plain) ?? "(none)")
         }
         for method in methods {
@@ -824,9 +874,28 @@ enum ExtendLab {
             e.crop = CGRect(x: x, y: y, width: w, height: h)
             e.extendSeed = seed
             e.extendMethod = method == .generate ? .generate : nil
+            // PROMPT=<words>: as if typed in the sheet. DRAFT=1: the first pass alone (what the crop tool
+            // previews), written at its working size, without the second pass.
+            if let typed = env["PROMPT"] { e.extendPrompt = typed }
+            // SAMPLE="x y w h": the sample area (normalized, as `EditState.extendSample`).
+            if let numbers = env["SAMPLE"]?.split(separator: " ").compactMap({ Double($0) }), numbers.count == 4 {
+                e.extendSample = CGRect(x: numbers[0], y: numbers[1], width: numbers[2], height: numbers[3])
+            }
             let t0 = Date()
+            if method == .generate, env["DRAFT"] == "1" {
+                do {
+                    let entry = try await ExtendRenderer.generatedCanvas(decoded, edits: e, crop: e.crop!)
+                    let file = out.appendingPathComponent("\(name)-draft-\(seed)\(tag).png")
+                    try ImageWriter.writeAsIs(entry.image, to: file, format: .png, quality: 1)
+                    print(String(format: "draft: %d×%d in %.1f s → %@", entry.image.width, entry.image.height, Date().timeIntervalSince(t0), file.path))
+                } catch {
+                    print("draft: \(error.localizedDescription)")
+                }
+                continue
+            }
             do {
-                let made = try await ExtendRenderer.makeFill(decoded, edits: e)
+                // CANVAS=<pixels>: the fill made at most this long (else the app's own size).
+                let made = try await ExtendRenderer.makeFill(decoded, edits: e, maxCanvas: env["CANVAS"].flatMap { Double($0) }.map { CGFloat($0) } ?? ExtendRenderer.finalCanvas)
                 e.extendFill = made.extendFill(try ExtendFillStore.save(made.fill, folded: made.headroom != nil))
                 if env["FILL"] == "1" {
                     print("fill:", made.fill.width, made.fill.height, made.fill.bitsPerComponent, "bits", made.fill.colorSpace?.name ?? "?" as CFString)

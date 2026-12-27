@@ -354,6 +354,8 @@ nonisolated enum DebugHooks {
     }()
     /// With `-debugExtend`, `-debugGenerate` also switches the fill to Generate.
     static let generateOnLaunch: Bool = extendOnLaunch && ProcessInfo.processInfo.arguments.contains("-debugGenerate")
+    /// With `-debugExtend`, `-debugSample` also turns the sample area on.
+    static let sampleOnLaunch: Bool = extendOnLaunch && ProcessInfo.processInfo.arguments.contains("-debugSample")
     /// `-debugScene viewer|grid|adjust|intelligence|background`: puts the first window in that state, for
     /// the Guide's screenshots. `-debugAppearance light|dark` and `-debugWindowSize 1280x800` go with it.
     static let scene: String? = value(after: "-debugScene")

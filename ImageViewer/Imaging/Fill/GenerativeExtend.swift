@@ -118,16 +118,16 @@ nonisolated enum GenerativeExtend {
     /// How much the model redraws the rough start (1 = everything, from pure noise).
     static let strength: Float = 0.9
     static let guidance: Float = 7.5
-    /// Blur applied to the rough start (a content-aware fill), so only its layout and colors carry over.
+    /// Blur applied to the rough start of Stitch's and Remove Objects' generated fills, so only its layout and
+    /// colors carry over. Extend's own rough start isn't blurred (see `generate`).
     static let roughBlur = 12
-    /// The second pass redraws texture at a finer scale but keeps the first pass's layout.
+    /// A light second pass, for Stitch's Fill, Remove Objects and the model's backgrounds and new pictures (Extend
+    /// no longer has one: see `ExtendRenderer.makeGenerativeFill`): redraws texture at a finer scale but keeps the
+    /// first pass's layout.
     static let refineStrength: Float = 0.3
     /// Of which it runs `refineStrength` × this many (DPM-Solver++ needs few at low strength).
     static let refineSteps = 14
     static let refineOverlap = 128
-    /// The band just inside the photo's extended edges that the second pass redraws and the photo then
-    /// cross-fades into, as a fraction of the photo's shorter side.
-    static let bandFraction: CGFloat = 0.04
     static let negativePrompt = "frame, border, edge, margin, vignette, text, letters, caption, watermark, signature, logo, "
         + "blurry, low quality, jpeg artifacts, distorted, deformed, collage, split image, panel, grid, duplicate"
 
@@ -160,7 +160,12 @@ nonisolated enum GenerativeExtend {
         let ky0 = max(0, Int(rect.minY.rounded(.up)) + 1), ky1 = min(wh, Int(rect.maxY.rounded(.down)) - 1)
         if kx0 < kx1, ky0 < ky1 { for y in ky0..<ky1 { for x in kx0..<kx1 { known[y * ww + x] = 1 } } }
 
-        // The rough start: a content-aware fill (copied from the picture itself), blurred.
+        // The rough start: a content-aware fill (copied from the picture itself), not blurred. Blurred (by 12, as it
+        // was until December 2026), the model sometimes kept the blur and took it for something out of focus in
+        // front: beside a sharp lawn it painted a soft panel of close-up grass or reeds with a straight edge where
+        // the photo ended, in 4 of 12 seeds (the user's report, 2026-12-20); unblurred, in none. Blurred by 4,
+        // still 3 of 12; from pure noise (strength 1), no panels but things at the wrong scale (a tiny house, a
+        // post) in 3. Eight photos extended before came out alike either way. (`-extendTest … DRAFT=1`.)
         var start = canvas
         if let rough {
             start.draw(rough, topLeftRect: CGRect(x: 0, y: 0, width: ww, height: wh), space: sRGB, quality: .high)
@@ -169,41 +174,11 @@ nonisolated enum GenerativeExtend {
                 known.withUnsafeBufferPointer { k in iv_content_aware_fill(px.baseAddress, k.baseAddress, nil, Int32(ww), Int32(wh), seed, nil, nil) }
             }
         }
-        start.blur(radius: roughBlur)
 
         try await paint(&canvas, known: &known, start: start, prompt: prompt, seed: seed, strength: strength, steps: steps,
                         overlap: overlap, engine: engine, progress: progress)
         guard let result = canvas.makeImage(space: sRGB) else { throw ExtendError.failed }
         return result
-    }
-
-    /// Second pass: redraws the generated area, and a band just inside the photo's extended edges, at
-    /// `scale` × the working size, starting from the first pass (`coarse`: the whole canvas at the working
-    /// size). Each 512 × 512 window sees the original nearby at that size, so the new area gets detail at
-    /// the original's scale instead of being an enlargement. Returns the refined canvas and the band's width
-    /// in its pixels.
-    static func refine(_ coarse: CGImage, original image: CGImage, width: Int, height: Int, origin: CGPoint,
-                       prompt: String, seed: UInt64, scale: CGFloat, engine: GenerativeEngine = .shared,
-                       progress: (@Sendable (Double) -> Bool)? = nil) async throws -> (image: CGImage, band: Int) {
-        let n = window
-        let rw = max(n, Int((CGFloat(coarse.width) * scale).rounded())), rh = max(n, Int((CGFloat(coarse.height) * scale).rounded()))
-        let s = CGFloat(rw) / CGFloat(width)
-        let rect = CGRect(x: origin.x * s, y: origin.y * s, width: CGFloat(image.width) * s, height: CGFloat(image.height) * s)
-        let sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
-        var canvas = RGBABitmap(width: rw, height: rh)
-        canvas.draw(coarse, topLeftRect: CGRect(x: 0, y: 0, width: rw, height: rh), space: sRGB, quality: .high)
-        canvas.draw(image, topLeftRect: rect, space: sRGB, quality: .high)
-        let band = bandWidth(photo: rect.size)
-        let inner = innerRect(rect, band: CGFloat(band), width: rw, height: rh)
-        var known = [UInt8](repeating: 0, count: rw * rh)
-        let kx0 = max(0, Int(inner.minX.rounded(.up))), kx1 = min(rw, Int(inner.maxX.rounded(.down)))
-        let ky0 = max(0, Int(inner.minY.rounded(.up))), ky1 = min(rh, Int(inner.maxY.rounded(.down)))
-        if kx0 < kx1, ky0 < ky1 { for y in ky0..<ky1 { for x in kx0..<kx1 { known[y * rw + x] = 1 } } }
-
-        try await paint(&canvas, known: &known, start: nil, prompt: prompt, seed: seed, strength: refineStrength, steps: refineSteps,
-                        overlap: refineOverlap, engine: engine, progress: progress)
-        guard let result = canvas.makeImage(space: sRGB) else { throw ExtendError.failed }
-        return (result, band)
     }
 
     /// The windowed painter under every generation: redraws the pixels of `canvas` that aren't `known`, in
@@ -269,11 +244,6 @@ nonisolated enum GenerativeExtend {
             let now = known
             pending = pending.filter { unknown($0, in: now) > 0 }
         }
-    }
-
-    /// The cross-fade band for a photo this size (pixels).
-    static func bandWidth(photo size: CGSize) -> Int {
-        max(8, Int((bandFraction * min(size.width, size.height)).rounded()))
     }
 
     /// The photo's rectangle on the canvas, pulled in by `band` on the sides the canvas extends past.
@@ -356,6 +326,21 @@ nonisolated struct RGBABitmap {
             ctx.interpolationQuality = quality
             ctx.draw(image, in: CGRect(x: rect.minX, y: CGFloat(h) - rect.maxY, width: rect.width, height: rect.height))
         }
+    }
+
+    /// Makes the `by` pixels just inside `rect`'s sides see-through (alpha 0), on the sides that lie inside the
+    /// bitmap (an edge of the bitmap itself has nothing beyond it).
+    mutating func uncover(edgesOf rect: CGRect, by inset: Int) {
+        let w = width, h = height
+        let x0 = max(0, Int(rect.minX)), x1 = min(w, Int(rect.maxX)), y0 = max(0, Int(rect.minY)), y1 = min(h, Int(rect.maxY))
+        guard x0 < x1, y0 < y1, inset > 0 else { return }
+        func clear(_ xa: Int, _ xb: Int, _ ya: Int, _ yb: Int) {
+            for y in max(ya, 0)..<min(yb, h) { for x in max(xa, 0)..<min(xb, w) { pixels[(y * w + x) * 4 + 3] = 0 } }
+        }
+        if x0 > 0 { clear(x0, x0 + inset, y0, y1) }
+        if x1 < w { clear(x1 - inset, x1, y0, y1) }
+        if y0 > 0 { clear(x0, x1, y0, y0 + inset) }
+        if y1 < h { clear(x0, x1, y1 - inset, y1) }
     }
 
     func crop(x: Int, y: Int, width w: Int, height h: Int) -> [UInt8] {

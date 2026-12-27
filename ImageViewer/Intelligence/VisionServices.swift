@@ -274,88 +274,61 @@ nonisolated enum VisionServices {
 
     // MARK: - Geometry helpers
 
-    /// How far to turn `image` clockwise to level it (degrees), or nil when there's nothing clear to go by.
-    /// Wary, because turning a picture that was fine is worse than leaving one a little off:
-    /// - Upright lines (walls, door frames, window edges, posts) show a tilted camera best: horizontal ones that
-    ///   recede (a counter, a facade, a railing seen at an angle) slant in perspective anyway. So where there
-    ///   are uprights they decide, and horizontal lines only count when they agree with them; a picture with
-    ///   none (an open horizon) goes by its horizontal lines.
-    /// - Weak lines may only make a small turn; a big one takes long, clear lines. Strong horizontal lines that
-    ///   tilt different ways (a breakwater's waterline and a quay's edge, converging) are perspective too: then
-    ///   they don't count.
-    /// - Vision's horizon only counts when a line in the picture backs it up (on its own it finds "horizons"
-    ///   in portraits), by the same rule, and never against uprights.
-    static func straightenAngle(_ image: CGImage) async -> Double? {
-        guard let gray = GrayProxy(image), let f = gray.families() else { return nil }
-        if let lines = lineTilt(f) { return lines }
-        guard let o = try? await DetectHorizonRequest().perform(on: image, orientation: nil) else { return nil }
-        let vision = -atan2(Double(o.transform.b), Double(o.transform.a)) * 180 / .pi
-        let support = gray.horizontalStrength(near: vision, tolerance: 1)
-        // (Not when the horizontal lines disagree among themselves: they recede, and Vision follows one.)
-        guard abs(vision) <= largestTurn(strength: support), f.hDisagreement <= 2,
-              !hasUprights(f) || abs(f.vertical - vision) <= 1.5 else { return nil }
-        return vision
+    /// How far to turn `image` clockwise to level it (degrees), or nil when there's nothing clear to go by. From all
+    /// its straight lines together, as a camera would see them, and the horizon (Imaging/Straighten): a railing or a
+    /// roof that slants because it recedes doesn't tilt it, and a horizon counts with people and palms in front.
+    /// `focal`: the lens's focal length in the image's pixels, when it's known.
+    ///
+    /// (Vision's own horizon isn't asked. On 169 photos with the phone's motion sensor to check it by, it had an
+    /// answer for fewer than half, and followed the longest roof, tram or railing: half its answers were off by
+    /// more than 2.6°.)
+    @concurrent
+    static func straightenAngle(_ image: CGImage, focal: Double? = nil) async -> Double? {
+        guard let planes = LevelPlanes(image) else { return nil }
+        var level = IVLevel()
+        guard iv_level(planes.gray, planes.warm, Int32(planes.width), Int32(planes.height), (focal ?? 0) * planes.scale, &level) == 1,
+              level.margin >= surety(for: level.degrees) else { return nil }
+        return level.degrees
     }
 
-    /// Upright lines clear enough to judge by (if not to turn by).
-    private static func hasUprights(_ f: (horizontal: Double, hStrength: Double, hDisagreement: Double, vertical: Double, vStrength: Double)) -> Bool {
-        f.vStrength >= 0.2 && abs(f.vertical) <= 10
+    /// The lens's focal length in the pixels of `proxy`, a small render of `d` with `edits`, uncropped; nil when the photo doesn't
+    /// say, or when the picture has been squared up or tilted and isn't as the lens drew it any more.
+    nonisolated static func focal(of d: DecodedImage, edits: EditState, in proxy: CGImage) -> Double? {
+        guard edits.perspective == nil, edits.verticalTilt == nil, edits.horizontalTilt == nil,
+              let focal = Quad.focal(from: d.properties, pixels: d.pixelSize) else { return nil }
+        return focal * Double(max(proxy.width, proxy.height)) / Double(max(d.pixelSize.width, d.pixelSize.height))
     }
 
-    /// The tilt the lines make convincing (see `straightenAngle`), or nil.
-    static func lineTilt(_ f: (horizontal: Double, hStrength: Double, hDisagreement: Double, vertical: Double, vStrength: Double)) -> Double? {
-        let horizontal = f.hStrength >= 0.3 && abs(f.horizontal) <= largestTurn(strength: f.hStrength) && f.hDisagreement <= 2
-        let vertical = f.vStrength >= 0.3 && abs(f.vertical) <= largestTurn(strength: f.vStrength)
-        guard hasUprights(f) else { return horizontal ? f.horizontal : nil }
-        if horizontal, abs(f.horizontal - f.vertical) <= 1.5 { return f.hStrength > f.vStrength ? f.horizontal : f.vertical }
-        return vertical ? f.vertical : nil
-    }
+    /// How sure a turn has to be (`IVLevel.margin`): the more the further, since turning a picture that was fine is
+    /// worse than leaving one a little off.
+    nonisolated static func surety(for degrees: Double) -> Double { 0.2 + 0.03 * abs(degrees) }
 
-    /// The largest turn lines this convincing may make (strength: the best line's length as a fraction of the
-    /// picture's width, or height for vertical lines).
-    nonisolated static func largestTurn(strength: Double) -> Double {
-        strength >= 0.5 ? 15 : strength >= 0.4 ? 8 : strength >= 0.3 ? 4 : 0
-    }
-
-    /// A small grayscale copy for the C line finder (Imaging/Straighten).
-    struct GrayProxy {
-        let pixels: [UInt8]
-        let width: Int, height: Int
+    /// A small copy as the line finder takes it: how bright each pixel is, and how yellow against blue.
+    private struct LevelPlanes {
+        var gray: [UInt8], warm: [UInt8]
+        let width: Int, height: Int, scale: Double
 
         init?(_ image: CGImage) {
-            let scale = min(1, 640 / Double(max(image.width, image.height)))
-            let w = max(16, Int(Double(image.width) * scale)), h = max(16, Int(Double(image.height) * scale))
-            var gray = [UInt8](repeating: 0, count: w * h)
-            let drew = gray.withUnsafeMutableBytes { buf -> Bool in
-                guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w,
-                                          space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.none.rawValue) else { return false }
+            scale = min(1, 1024 / Double(max(image.width, image.height)))
+            let w = max(1, Int(Double(image.width) * scale)), h = max(1, Int(Double(image.height) * scale))
+            var pixels = [UInt8](repeating: 255, count: w * h * 4)
+            let drew = pixels.withUnsafeMutableBytes { buf -> Bool in
+                guard let ctx = CGContext(data: buf.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
                 ctx.interpolationQuality = .high
                 ctx.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
                 return true
             }
             guard drew else { return nil }
-            (pixels, width, height) = (gray, w, h)
+            (width, height) = (w, h)
+            gray = [UInt8](repeating: 0, count: w * h)
+            warm = gray
+            for i in 0..<(w * h) {
+                let r = Int(pixels[i * 4]), g = Int(pixels[i * 4 + 1]), b = Int(pixels[i * 4 + 2])
+                gray[i] = UInt8((r * 299 + g * 587 + b * 114 + 500) / 1000)
+                warm[i] = UInt8(min(255, max(0, 128 + (r + g - 2 * b) / 4)))
+            }
         }
-
-        /// Both kinds of lines: the strongest near-horizontal one's tilt, and the near-vertical ones'.
-        func families(maxDegrees: Double = 20) -> (horizontal: Double, hStrength: Double, hDisagreement: Double, vertical: Double, vStrength: Double)? {
-            var h = 0.0, hs = 0.0, hd = 0.0, v = 0.0, vs = 0.0
-            guard iv_tilt_families(pixels, Int32(width), Int32(height), maxDegrees, &h, &hs, &hd, &v, &vs) == 1 else { return nil }
-            return (h, hs, hd, v, vs)
-        }
-
-        /// The strongest near-horizontal line tilted within `tolerance` of `degrees`.
-        func horizontalStrength(near degrees: Double, tolerance: Double) -> Double {
-            iv_horizontal_strength_near(pixels, Int32(width), Int32(height), degrees, tolerance)
-        }
-    }
-
-    /// The C line finder on its own (the old way, kept for the self-test's "no false horizon" check).
-    static func tiltFromLines(_ image: CGImage, maxDegrees: Double = 20) -> (degrees: Double, strength: Double)? {
-        guard let gray = GrayProxy(image) else { return nil }
-        var degrees = 0.0, strength = 0.0, kind: Int32 = 0
-        guard iv_estimate_tilt(gray.pixels, Int32(gray.width), Int32(gray.height), maxDegrees, &degrees, &strength, &kind) == 1 else { return nil }
-        return (degrees, strength)
     }
 
     @concurrent

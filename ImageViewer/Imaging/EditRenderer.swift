@@ -105,7 +105,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         let image = makeImage(decoded, edits: edits, maxDimension: maxDimension, stage: stage)
         let fullSize = maxDimension == nil
             ? image.extent.size
-            : makeImage(decoded, edits: edits, maxDimension: nil, stage: stage).extent.size
+            : makeImage(decoded, edits: edits, maxDimension: nil, stage: stage, sizeOnly: true).extent.size
         let made = fold.map { $0.picture(of: image, context: context) } ?? createCGImage(image, like: decoded)
         guard let cg = made else { return nil }
         return Output(image: cg, fullSize: fullSize)
@@ -113,7 +113,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
 
     /// Output size of a full-resolution render, without rendering pixels.
     func outputSize(_ decoded: DecodedImage, edits: EditState) -> CGSize {
-        makeImage(decoded, edits: edits, maxDimension: nil, stage: .full).extent.size
+        makeImage(decoded, edits: edits, maxDimension: nil, stage: .full, sizeOnly: true).extent.size
     }
 
     /// The picture edits start from, whole: the still, or a Live Photo's key photo in its place (once it's ready).
@@ -134,14 +134,24 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         return CGColorSpace(name: CGColorSpace.sRGB)!
     }
 
-    /// Small previews of every filter preset applied on top of the current edits.
+    /// `work` away from the main thread, for a view's `.task`: cancelled with it (a detached task on its own isn't),
+    /// so that while a slider is dragged the previews of where it was aren't all made as well.
+    static func inBackground<T: Sendable>(priority: TaskPriority, _ work: @escaping @Sendable () -> T) async -> T {
+        let task = Task.detached(priority: priority) { work() }
+        return await withTaskCancellationHandler { await task.value } onCancel: { task.cancel() }
+    }
+
+    /// Small previews of every filter preset applied on top of the current edits. (What there is of them, when the
+    /// task they're for is cancelled.)
     func presetPreviews(_ decoded: DecodedImage, edits: EditState, size: CGFloat) -> [FilterPreset: CGImage] {
         var result: [FilterPreset: CGImage] = [:]
         for preset in FilterPreset.allCases {
+            if Task.isCancelled { break }
             var e = edits
             e.filter = preset
             e.filterIntensity = 1
-            let img = makeImage(decoded, edits: e, maxDimension: size, stage: .full)
+            // (A drawing made at a tile's size has no room for strokes: it's made larger and shrunk to fit.)
+            let img = makeImage(decoded, edits: e, maxDimension: preset.isArtistic ? PencilSketch.tileSide : size, stage: .full)
             if let cg = context.createCGImage(img, from: img.extent, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) {
                 result[preset] = cg
             }
@@ -154,6 +164,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     func adjustmentPresetPreviews(_ decoded: DecodedImage, edits: EditState, presets: [AdjustmentPreset], size: CGFloat) -> [UUID: CGImage] {
         var result: [UUID: CGImage] = [:]
         for preset in presets {
+            if Task.isCancelled { break }
             var e = edits
             e.takeAdjustments(from: preset.edits)
             let img = makeImage(decoded, edits: e, maxDimension: size, stage: .full)
@@ -173,7 +184,15 @@ nonisolated final class EditRenderer: @unchecked Sendable {
 
     // MARK: - Pipeline
 
-    func makeImage(_ decoded: DecodedImage, edits e: EditState, maxDimension: CGFloat?, stage: Stage) -> CIImage {
+    /// `sizeOnly`: only its extent is wanted, and an artistic filter needn't draw anything.
+    func makeImage(_ decoded: DecodedImage, edits e: EditState, maxDimension: CGFloat?, stage: Stage, sizeOnly: Bool = false) -> CIImage {
+        makeImage(decoded, edits: e, maxDimension: maxDimension, stage: stage, sizeOnly: sizeOnly, forDrawing: false)
+    }
+
+    /// `forDrawing`: the picture as an artistic filter draws it: everything up to the filter, whole (not cropped).
+    private func makeImage(_ decoded: DecodedImage, edits: EditState, maxDimension: CGFloat?, stage: Stage, sizeOnly: Bool, forDrawing: Bool) -> CIImage {
+        var e = edits
+        if forDrawing { e.filter = .none }
         // 0. Objects painted out (Remove Objects), part of the picture from here on.
         let base = withRemovals(baseImage(decoded, maxDimension: maxDimension, keyPhoto: e.keyPhoto), e.removals)
         var img = base
@@ -227,7 +246,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
             // Whole pixels, as the crop below rounds outward; the fill's edge pixels cover the last sliver.
             let canvas = Self.pixelRect(c, in: frame).integral
             var under = CIImage(color: .clear).cropped(to: canvas)
-            if let fill = e.extendFill, fill.covers(c), let picture = backdropPicture(fill.path) {
+            if let fill = e.extendFill, fill.covers(c), let picture = backdropPicture(fill.path, whole: true) {
                 let target = Self.pixelRect(fill.canvas, in: frame)
                 // An HDR picture's fill is unfolded first, so it's enlarged as light, not as the fold of it. Under
                 // the same picture opened in standard range (HDR turned off, or as Stitch and Combine take it) it
@@ -254,8 +273,16 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         }
 
         // 6–9. Auto enhance, light & color (the selected objects' own too), detail, look.
-        img = applyAdjustments(img, e, decoded: decoded, scale: scale, locals: locals)
-        if stage == .beforeCrop { return normalized(img) }
+        //      A drawing (Pencil Sketch, Colored Pencil) is made from the picture at one size of its own whatever
+        //      size is wanted here, so the window, the crop tool and the saved copy all have the same strokes.
+        var model: PencilSketch.Model?
+        if e.filter.isArtistic {
+            let side = PencilSketch.side(for: decoded.pixelSize, shownAt: maxDimension)
+            model = PencilSketch.Model(picture: makeImage(decoded, edits: e, maxDimension: side, stage: stage, sizeOnly: false, forDrawing: true),
+                                       unit: PencilSketch.unit(side: side, of: decoded.pixelSize), keeps: !PencilSketch.isTile(maxDimension), findsFaces: !PencilSketch.isTile(maxDimension))
+        }
+        img = applyAdjustments(img, e, decoded: decoded, scale: scale, locals: locals, model: model, sizeOnly: sizeOnly)
+        if stage == .beforeCrop || forDrawing { return normalized(img) }
 
         // 10. Crop (possibly beyond the original frame, onto the Extend fill).
         if let c = e.crop {
@@ -556,6 +583,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     /// The picture as `e` shows it in full, `maxDimension` big, darkened outside the selection kept at `path` (a
     /// `LocalAdjustment.mask`): which object the Adjust panel is adjusting.
     func selectionPreview(_ decoded: DecodedImage, edits e: EditState, mask path: String, maxDimension: CGFloat) -> CGImage? {
+        if Task.isCancelled { return nil }
         let picture = makeImage(decoded, edits: e, maxDimension: maxDimension, stage: .full)
         let ext = baseImage(decoded, maxDimension: maxDimension, keyPhoto: e.keyPhoto).extent
         var probe = e
@@ -625,9 +653,10 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     }
 
     /// The per-pixel adjustments, in pipeline order. `scale` is the image's size relative to the source. `locals`
-    /// are the selected objects' own adjustments, with their selections over `input` (see `localLayers`).
+    /// are the selected objects' own adjustments, with their selections over `input` (see `localLayers`). `model`:
+    /// what an artistic filter draws from (the picture as it's here, made smaller, when there's none).
     private func applyAdjustments(_ input: CIImage, _ e: EditState, decoded: DecodedImage, scale: CGFloat,
-                                  locals: [(adjustment: LocalAdjustment, mask: CIImage)] = []) -> CIImage {
+                                  locals: [(adjustment: LocalAdjustment, mask: CIImage)] = [], model: PencilSketch.Model? = nil, sizeOnly: Bool = false) -> CIImage {
         var img = input
         let gamut = outputColorSpace(for: decoded), longest = max(decoded.pixelSize.width, decoded.pixelSize.height)
         // 6. Auto enhance.
@@ -663,7 +692,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
 
         // 9. Look.
         if e.filter != .none {
-            let filtered = applyPreset(e.filter, to: img, gamut: gamut)
+            let filtered = applyPreset(e.filter, to: img, gamut: gamut, model: model ?? PencilSketch.Model(frame: img, side: longest * scale), sizeOnly: sizeOnly)
             img = e.filterIntensity >= 0.999 ? filtered : img.applyingFilter("CIDissolveTransition", parameters: [
                 kCIInputTargetImageKey: filtered, kCIInputTimeKey: e.filterIntensity,
             ])
@@ -953,11 +982,14 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         return patch
     }
 
-    /// Backdrop pictures, decoded once (upright, at most 4096 px) and kept for later renders.
-    private func backdropPicture(_ path: String) -> CIImage? {
-        if let hit = lock.withLock({ backdrops[path] }) { return hit }
+    /// Backdrop pictures, decoded once (upright, at most 4096 px) and kept for later renders. `whole`: at their own
+    /// size instead, for Extend's fills, which are made as big as the photo (up to 40 MP) to carry its fine texture;
+    /// at 4096 px a 6,000 px fill was shrunk and enlarged again (on a lawn, a tenth of its fine contrast lost).
+    private func backdropPicture(_ path: String, whole: Bool = false) -> CIImage? {
+        let key = whole ? path + "|whole" : path
+        if let hit = lock.withLock({ backdrops[key] }) { return hit }
         guard let src = CGImageSourceCreateWithURL(URL(fileURLWithPath: path) as CFURL, nil),
-              let cg = CGImageSourceCreateThumbnailAtIndex(src, 0, [
+              let cg = whole ? CGImageSourceCreateImageAtIndex(src, 0, nil) : CGImageSourceCreateThumbnailAtIndex(src, 0, [
                   kCGImageSourceCreateThumbnailFromImageAlways: true,
                   kCGImageSourceCreateThumbnailWithTransform: true,
                   kCGImageSourceThumbnailMaxPixelSize: 4096,
@@ -966,7 +998,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         let picture = CIImage(cgImage: cg)
         lock.withLock {
             if backdrops.count > 8 { backdrops.removeAll() }
-            backdrops[path] = picture
+            backdrops[key] = picture
         }
         return picture
     }
@@ -1135,7 +1167,8 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         return img
     }
 
-    private func applyPreset(_ preset: FilterPreset, to img: CIImage, gamut: CGColorSpace) -> CIImage {
+    /// `model`: what the artistic filters draw from.
+    private func applyPreset(_ preset: FilterPreset, to img: CIImage, gamut: CGColorSpace, model: PencilSketch.Model, sizeOnly: Bool) -> CIImage {
         switch preset {
         case .none:
             return img
@@ -1165,6 +1198,8 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         case .process: return img.applyingFilter("CIPhotoEffectProcess")
         case .transfer: return img.applyingFilter("CIPhotoEffectTransfer")
         case .sepia: return img.applyingFilter("CISepiaTone", parameters: [kCIInputIntensityKey: 0.85])
+        case .pencil: return PencilSketch.apply(img, from: model, colored: false, sizeOnly: sizeOnly)
+        case .coloredPencil: return PencilSketch.apply(img, from: model, colored: true, sizeOnly: sizeOnly)
         }
     }
 

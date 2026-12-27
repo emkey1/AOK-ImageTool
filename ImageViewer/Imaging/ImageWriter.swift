@@ -63,11 +63,19 @@ nonisolated enum ImageWriter {
     /// The image as `format` should store it: HDR as a gain map (HEIC, JPEG) or tone mapped to SDR (the
     /// rest); whole numbers rather than half floats; an alpha channel only for real transparency; and
     /// flattened onto white for formats without alpha. `gainMap`: write it with an ISO gain map.
+    ///
+    /// An HDR picture with nothing in it brighter than white (an HDR photo in black and white, as a pencil sketch, or
+    /// one without highlights) is written as an ordinary picture. As a gain map its white came out a light gray
+    /// (0.73) wherever the gain map isn't applied, in apps and on screens that show standard range only: ImageIO's
+    /// encoder leaves room in the picture underneath for highlights there aren't any of. Tone mapping it for the
+    /// other formats would dim it the same way.
     static func prepared(_ image: CGImage, for format: ExportFormat) -> (image: CGImage, gainMap: Bool) {
         var output = image
         var gainMap = false
         if ImageDecoder.isHDR(image) {
-            if format == .heic || format == .jpeg {
+            if !reachesPastWhite(image) {
+                output = standardRange(image) ?? image
+            } else if format == .heic || format == .jpeg {
                 gainMap = true
                 // (Its encoder takes floating point only: not an 8-bit picture in an HDR space, say.)
                 if !output.bitmapInfo.contains(.floatComponents) { output = halfFloats(output) ?? output }
@@ -109,6 +117,30 @@ nonisolated enum ImageWriter {
         guard let space = image.colorSpace else { return nil }
         return ImageDecoder.ciContext.createCGImage(CIImage(cgImage: image), from: CGRect(x: 0, y: 0, width: image.width, height: image.height),
                                                     format: .RGBAh, colorSpace: space)
+    }
+
+    /// Whether anything in the picture is brighter than white. Measured in extended linear Rec. 2020, so that a
+    /// color counts by its brightness and not by being outside sRGB: Display P3's red is over 1 in sRGB. (Converted
+    /// before the maximum is taken: `CIAreaMaximum` takes each channel's in Core Image's working space, sRGB.)
+    static func reachesPastWhite(_ image: CGImage) -> Bool {
+        guard let ci = CIImage(cgImage: image).matchedFromWorkingSpace(to: CGColorSpace(name: CGColorSpace.extendedLinearITUR_2020)!) else { return true }
+        let top = ci.applyingFilter("CIAreaMaximum", parameters: [kCIInputExtentKey: CIVector(cgRect: ci.extent)])
+        var px = [Float](repeating: 0, count: 4)
+        ImageDecoder.ciContext.render(top, toBitmap: &px, rowBytes: 16, bounds: CGRect(x: 0, y: 0, width: 1, height: 1),
+                                      format: .RGBAf, colorSpace: nil)
+        return max(px[0], px[1], px[2]) > 1.01
+    }
+
+    /// An HDR picture that has nothing brighter than white, as an ordinary one (Display P3, 16 bits), not tone
+    /// mapped: its white stays white. (Colors outside Display P3 are clipped to it.) Core Image tone maps a picture in
+    /// an HDR space (PQ) that it draws into a standard-range one, whatever headroom it's told the picture has (white
+    /// came out 0.90), so it goes by way of extended linear Display P3, and from there as a picture with no headroom.
+    static func standardRange(_ image: CGImage) -> CGImage? {
+        let rect = CGRect(x: 0, y: 0, width: image.width, height: image.height)
+        guard let linear = ImageDecoder.ciContext.createCGImage(CIImage(cgImage: image), from: rect, format: .RGBAh,
+                                                                colorSpace: CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!) else { return nil }
+        return ImageDecoder.ciContext.createCGImage(CIImage(cgImage: linear, options: [.contentHeadroom: 1.0]), from: rect, format: .RGBA16,
+                                                    colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
     }
 
     /// HDR brought down to SDR (Display P3, 16 bits) for formats that can't hold it.

@@ -3,6 +3,8 @@ import Foundation
 
 nonisolated enum FilterPreset: String, CaseIterable, Identifiable, Codable, Sendable {
     case none, vivid, warm, cool, dramatic, mono, noir, silvertone, chrome, fade, instant, process, transfer, sepia
+    /// Artistic: the picture drawn rather than toned (`PencilSketch`).
+    case pencil, coloredPencil
 
     var id: String { rawValue }
 
@@ -22,8 +24,13 @@ nonisolated enum FilterPreset: String, CaseIterable, Identifiable, Codable, Send
         case .process: "Process"
         case .transfer: "Transfer"
         case .sepia: "Sepia"
+        case .pencil: "Pencil Sketch"
+        case .coloredPencil: "Colored Pencil"
         }
     }
+
+    /// Shown under Artistic in Adjust, apart from the looks that tone the photo.
+    var isArtistic: Bool { self == .pencil || self == .coloredPencil }
 }
 
 /// What part of the image to keep when cutting out.
@@ -266,6 +273,12 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
     var extendPrompt: String? {
         didSet { if extendPrompt != oldValue { extendFill = nil } }
     }
+    /// The part of the photo the new area is made of (normalized, like `crop`, inside 0...1): Match Photo copies
+    /// only from it, and Generate starts from it and takes its texture. nil: the whole photo, as before this
+    /// existed. (Optional, like everything added later, so saved edits still decode.)
+    var extendSample: CGRect? {
+        didSet { if extendSample != oldValue { extendFill = nil } }
+    }
 
     var effectiveExtendMethod: ExtendMethod { extendMethod ?? .match }
 
@@ -381,6 +394,7 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
             e.extendSeed = nil
             e.extendMethod = nil
             e.extendPrompt = nil
+            e.extendSample = nil
         }
         if e.filter == .none { e.filterIntensity = 1 }
         return e
@@ -439,6 +453,7 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
         copy.extendSeed = nil
         copy.extendMethod = nil
         copy.extendPrompt = nil
+        copy.extendSample = nil
         copy.removals = nil
         copy.keyPhoto = nil
         copy.removeCutout()
@@ -453,6 +468,11 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
         extendFill = nil
         if let c = crop {
             crop = clockwise
+                ? CGRect(x: 1 - c.maxY, y: c.minX, width: c.height, height: c.width)
+                : CGRect(x: c.minY, y: 1 - c.maxX, width: c.height, height: c.width)
+        }
+        if let c = extendSample {
+            extendSample = clockwise
                 ? CGRect(x: 1 - c.maxY, y: c.minX, width: c.height, height: c.width)
                 : CGRect(x: c.minY, y: 1 - c.maxX, width: c.height, height: c.width)
         }
@@ -471,21 +491,26 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
                 ? CGRect(x: 1 - c.maxX, y: c.minY, width: c.width, height: c.height)
                 : CGRect(x: c.minX, y: 1 - c.maxY, width: c.width, height: c.height)
         }
+        if let c = extendSample {
+            extendSample = horizontal
+                ? CGRect(x: 1 - c.maxX, y: c.minY, width: c.width, height: c.height)
+                : CGRect(x: c.minX, y: 1 - c.maxY, width: c.width, height: c.height)
+        }
     }
 
     /// What belongs to this picture alone, as opposed to its adjustments (light, color, detail, the filter): its
     /// turn, crop, straightening and tilt, Extend, retouching, cutout and background, its selected objects'
     /// adjustments (their selections fit only this picture), and a Live Photo's key photo.
     private var ownParts: (Int, Bool, Bool, Double, Double?, Double?, CGRect?, Quad?, Cutout?, Backdrop?, Double?, [Removal]?, UInt64?,
-                           ExtendMethod?, String?, [LocalAdjustment]?, Double?, ExtendFill?) {
+                           ExtendMethod?, String?, CGRect?, [LocalAdjustment]?, Double?, ExtendFill?) {
         get {
             (quarterTurns, flipHorizontal, flipVertical, straighten, verticalTilt, horizontalTilt, crop, perspective, cutout, background,
-             matchLighting, removals, extendSeed, extendMethod, extendPrompt, localAdjustments, keyPhoto, extendFill)
+             matchLighting, removals, extendSeed, extendMethod, extendPrompt, extendSample, localAdjustments, keyPhoto, extendFill)
         }
         set {
             // The fill comes last: setting straighten, a tilt, perspective or the key photo clears it.
             (quarterTurns, flipHorizontal, flipVertical, straighten, verticalTilt, horizontalTilt, crop, perspective, cutout, background,
-             matchLighting, removals, extendSeed, extendMethod, extendPrompt, localAdjustments, keyPhoto, extendFill) = newValue
+             matchLighting, removals, extendSeed, extendMethod, extendPrompt, extendSample, localAdjustments, keyPhoto, extendFill) = newValue
         }
     }
 
@@ -554,6 +579,7 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
         extendSeed = nil
         extendMethod = nil
         extendPrompt = nil
+        extendSample = nil
     }
 
     /// The pictures the edits use (an Extend fill, a background, removed objects' patches, the selections of
@@ -576,5 +602,18 @@ nonisolated struct EditState: Codable, Equatable, Sendable {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .sortedKeys
         return (try? encoder.encode(g)).map { String(decoding: $0, as: UTF8.self) } ?? ""
+    }
+}
+
+nonisolated extension EditState {
+    /// The same for the same edits, different for others: to tell whether something made from them is out of date.
+    /// (With its keys in order. `JSONEncoder` puts them in any order otherwise, the same value coming out one way now
+    /// and another a moment later: the Adjust panel's previews then never stopped being made again.)
+    var fingerprint: Data? { Self.fingerprint(of: self) }
+
+    static func fingerprint<T: Encodable>(of value: T) -> Data? {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return try? encoder.encode(value)
     }
 }

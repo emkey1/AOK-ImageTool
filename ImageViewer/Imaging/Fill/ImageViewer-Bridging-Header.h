@@ -8,3 +8,4 @@
 #include "../Stitch/Stitch.h"
 #include "../Stitch/StitchCut.h"
 #include "../Stitch/StitchDetail.h"
+#include "../Drawing/PencilDrawing.h"

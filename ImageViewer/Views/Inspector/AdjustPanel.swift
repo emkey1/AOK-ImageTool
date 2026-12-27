@@ -101,9 +101,9 @@ struct AdjustPanel: View {
             base.filter = .none
             base.crop = nil
             base.vignette = 0
-            let previews = await Task.detached(priority: .utility) {
+            let previews = await EditRenderer.inBackground(priority: .utility) {
                 EditRenderer.shared.presetPreviews(d, edits: base, size: 150)
-            }.value
+            }
             guard !Task.isCancelled else { return }
             presetPreviews = previews
         }
@@ -114,9 +114,9 @@ struct AdjustPanel: View {
             guard !Task.isCancelled, let d = model.decoded else { return }
             var base = model.currentEdits
             base.crop = nil
-            let previews = await Task.detached(priority: .utility) {
+            let previews = await EditRenderer.inBackground(priority: .utility) {
                 EditRenderer.shared.adjustmentPresetPreviews(d, edits: base, presets: presets, size: 150)
-            }.value
+            }
             guard !Task.isCancelled else { return }
             savedPreviews = previews
         }
@@ -133,9 +133,9 @@ struct AdjustPanel: View {
             try? await Task.sleep(for: .milliseconds(objectPreview?.id == object.id ? 300 : 0))
             guard !Task.isCancelled, let d = model.decoded, d.url == object.url else { return }
             let e = model.currentEdits
-            let image = await Task.detached(priority: .userInitiated) {
+            let image = await EditRenderer.inBackground(priority: .userInitiated) {
                 EditRenderer.shared.selectionPreview(d, edits: e, mask: object.mask, maxDimension: 480)
-            }.value
+            }
             guard !Task.isCancelled, let image else { return }
             objectPreview = (object.id, image)
         }
@@ -164,16 +164,13 @@ struct AdjustPanel: View {
     @ViewBuilder
     private func wholePictureSections(_ e: EditState) -> some View {
         PanelSection(title: "Filters", systemImage: "camera.filters") {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 10) {
-                ForEach(FilterPreset.allCases) { preset in
-                    PresetTile(title: preset.title, image: presetPreviews[preset], selected: e.filter == preset) {
-                        model.updateEdits("Filter") {
-                            $0.filter = preset
-                            $0.filterIntensity = 1
-                        }
-                    }
-                }
-            }
+            filterTiles(FilterPreset.allCases.filter { !$0.isArtistic }, e)
+            Text("Artistic")
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.top, 4)
+            filterTiles(FilterPreset.allCases.filter(\.isArtistic), e)
             if e.filter != .none {
                 slider("Intensity", \.filterIntensity, 0...1, format: { "\(Int($0 * 100))%" }, resetValue: 1)
             }
@@ -182,6 +179,19 @@ struct AdjustPanel: View {
         presetsSection(e)
 
         copiesSection
+    }
+
+    private func filterTiles(_ presets: [FilterPreset], _ e: EditState) -> some View {
+        LazyVGrid(columns: [GridItem(.adaptive(minimum: 84), spacing: 8)], spacing: 10) {
+            ForEach(presets) { preset in
+                PresetTile(title: preset.title, image: presetPreviews[preset], selected: e.filter == preset) {
+                    model.updateEdits("Filter") {
+                        $0.filter = preset
+                        $0.filterIntensity = 1
+                    }
+                }
+            }
+        }
     }
 
     /// The user's own presets: a picture's adjustments saved under a name, put on this one with a click (in place
@@ -229,8 +239,8 @@ struct AdjustPanel: View {
         h.combine(model.decoded.map(ObjectIdentifier.init))
         var own = model.currentEdits
         own.takeAdjustments(from: .identity)
-        h.combine(try? JSONEncoder().encode(own))
-        h.combine(try? JSONEncoder().encode(PresetStore.shared.presets))
+        h.combine(own.fingerprint)
+        h.combine(EditState.fingerprint(of: PresetStore.shared.presets))
         return h.finalize()
     }
 
@@ -239,7 +249,7 @@ struct AdjustPanel: View {
         var h = Hasher()
         h.combine(model.currentAdjustTarget?.id)
         h.combine(model.decoded.map(ObjectIdentifier.init))
-        h.combine(try? JSONEncoder().encode(model.currentEdits))
+        h.combine(model.currentEdits.fingerprint)
         return h.finalize()
     }
 
@@ -321,7 +331,7 @@ struct AdjustPanel: View {
         var e = model.currentEdits
         e.filter = .none
         e.filterIntensity = 1
-        h.combine(try? JSONEncoder().encode(e))
+        h.combine(e.fingerprint)
         return h.finalize()
     }
 

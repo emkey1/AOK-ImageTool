@@ -1072,7 +1072,7 @@ final class ViewerModel {
         var h = Hasher()
         h.combine(d.url)
         h.combine(d.pageIndex)
-        h.combine(try? JSONEncoder().encode(e))
+        h.combine(e.fingerprint)
         return h.finalize()
     }
 

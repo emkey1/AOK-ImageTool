@@ -187,12 +187,68 @@ nonisolated enum ExtendRenderer {
         // duplicated faces or limbs).
         let content = await pictureContent(decoded, edits: edits)
         let picture = PhotoBorder.picture(geometry, origin: origin, content: content)
-        let avoid = await Self.subjectAvoidance(picture.image, crop: crop)
+        let avoid = await Self.avoidance(picture, crop: crop, sample: edits.extendSample, size: CGSize(width: gw, height: gh), origin: origin)
         let seed = edits.extendSeed ?? 1
         let fill = try await Task.detached(priority: .userInitiated) {
             try ContentAwareFill.extend(picture.image, width: width, height: height, origin: picture.origin, avoid: avoid, seed: seed, progress: progress)
         }.value
         return Fill(fill: fill, canvas: crop, content: content, headroom: headroom(decoded))
+    }
+
+    /// The most pixels a finished fill is kept at (its canvas at the photo's own scale, or as near as this allows).
+    static let texturedPixels: CGFloat = 40_000_000
+
+    /// `fill` (the whole canvas at a working size: what's new, and the photo the fill was made from, `original` at
+    /// `origin`, in its pixels) enlarged to the photo's own size, with the photo's fine texture carried into what's
+    /// new: Stitch's `Detail`, which finds for each new place the part of the photo shaped most like it and adds
+    /// what the photo holds there beyond the fill's size. Made at 2,048 px and enlarged, a fill was smooth beside a
+    /// detailed photo (a sunlit lawn at 18 MP: soft grass with an edge where the photo ended). `band`: how far inside
+    /// the photo's extended edges (the fill's pixels) the fill was made to carry on from it. The fill as it was when
+    /// it's near the photo's size already, or there's no memory for it. `sample` (normalized, like `canvas`): the only
+    /// part of the photo texture is taken from.
+    static func textured(_ fill: CGImage, original: CGImage, origin: CGPoint, band: Int, decoded: DecodedImage, edits: EditState,
+                         canvas: CGRect, content: CGRect?, sample: CGRect? = nil) async -> CGImage {
+        #if DEBUG
+        // (`-extendTest` with TEXTURE=0: the fill as it was before, to compare.)
+        if ProcessInfo.processInfo.environment["TEXTURE"] == "0", ExtendLab.isRequested { return fill }
+        #endif
+        let full = EditRenderer.shared.makeImage(decoded, edits: edits, maxDimension: nil, stage: .geometry).extent.size
+        let cw = canvas.width * full.width, ch = canvas.height * full.height
+        let scale = min(1, (texturedPixels / max(cw * ch, 1)).squareRoot())
+        guard cw * scale > CGFloat(fill.width) * 1.25,
+              let geometry = try? await geometryImage(decoded, edits: edits, canvas: canvas, maxCanvas: max(cw, ch) * scale) else { return fill }
+        let gw = CGFloat(geometry.width), gh = CGFloat(geometry.height)
+        let w = Int((canvas.width * gw).rounded()), h = Int((canvas.height * gh).rounded())
+        guard w > fill.width, h > fill.height else { return fill }
+        let picture = PhotoBorder.picture(geometry, origin: CGPoint(x: -canvas.minX * gw, y: -canvas.minY * gh), content: content)
+        let space = fill.colorSpace.flatMap { $0.model == .rgb ? $0 : nil } ?? CGColorSpace(name: CGColorSpace.sRGB)!
+        return await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            var filling = RGBABitmap(width: fill.width, height: fill.height)
+            filling.draw(fill, topLeftRect: CGRect(x: 0, y: 0, width: fill.width, height: fill.height), space: space, quality: .none)
+            var pictures = RGBABitmap(width: fill.width, height: fill.height)
+            let small = CGRect(x: origin.x.rounded(), y: origin.y.rounded(), width: CGFloat(original.width), height: CGFloat(original.height))
+            pictures.draw(original, topLeftRect: small, space: space, quality: .none)
+            pictures.uncover(edgesOf: small, by: 1)
+            let sources = sample.map { sampleMask($0, canvas: canvas, width: fill.width, height: fill.height) }
+            guard let detail = Stitch.Detail(filling: filling, pictures: pictures, band: band, sources: sources) else { return nil }
+            #if DEBUG
+            if ExtendLab.isRequested { print("texture: fill \(fill.width)×\(fill.height) → \(w)×\(h), points moved \(detail.counts.moved), none \(detail.counts.none)") }
+            #endif
+            var top = RGBABitmap(width: w, height: h)
+            let large = CGRect(x: picture.origin.x.rounded(), y: picture.origin.y.rounded(),
+                               width: CGFloat(picture.image.width), height: CGFloat(picture.image.height))
+            top.draw(picture.image, topLeftRect: large, space: space, quality: .none)
+            // (The photo's outermost pixels, where it was resampled, are a little unlike what's inside: none is taken
+            // as texture. Stitch leaves them out the same way.)
+            top.uncover(edgesOf: large, by: 2)
+            guard let out = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: space,
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue), let made = out.data else { return nil }
+            let status = top.pixels.withUnsafeBufferPointer { t in
+                iv_detail_finish(detail.plan, t.baseAddress, Int32(w), Int32(h), Double(w) / Double(fill.width), 0, 0, 2,
+                                 made.assumingMemoryBound(to: UInt8.self), nil, nil)
+            }
+            return Int(status) == IV_FILL_OK ? out.makeImage() : nil
+        }.value ?? fill
     }
 
     /// The image at its current geometry (no adjustments), scaled so that `canvas` (normalized, past 0...1)
@@ -242,8 +298,9 @@ nonisolated enum ExtendRenderer {
             // The rough start: a content-aware fill at the working size that leaves the subject alone.
             let small = await VisionServices.downscaled(geometry, maxDimension: Int(max(gw, gh) / 2))
             let sw = CGFloat(small.width), sh = CGFloat(small.height)
-            let smallPicture = PhotoBorder.picture(small, origin: CGPoint(x: -crop.minX * sw, y: -crop.minY * sh), content: content)
-            let avoid = await Self.subjectAvoidance(smallPicture.image, crop: crop)
+            let smallOrigin = CGPoint(x: -crop.minX * sw, y: -crop.minY * sh)
+            let smallPicture = PhotoBorder.picture(small, origin: smallOrigin, content: content)
+            let avoid = await Self.avoidance(smallPicture, crop: crop, sample: edits.extendSample, size: CGSize(width: sw, height: sh), origin: smallOrigin)
             let rough = try? await Task.detached(priority: .userInitiated) {
                 try ContentAwareFill.extend(smallPicture.image, width: Int((crop.width * sw).rounded()), height: Int((crop.height * sh).rounded()),
                                             origin: smallPicture.origin, avoid: avoid, seed: seed)
@@ -258,7 +315,7 @@ nonisolated enum ExtendRenderer {
 
     private static func makeGenerativeFill(_ decoded: DecodedImage, edits: EditState, crop: CGRect, maxCanvas: CGFloat,
                                            progress: (@Sendable (Double) -> Bool)?, draft: (@Sendable (Fill) -> Void)?) async throws -> Fill {
-        let entry = try await generatedCanvas(decoded, edits: edits, crop: crop) { _ = progress?(0.4 * $0) }
+        let entry = try await generatedCanvas(decoded, edits: edits, crop: crop) { _ = progress?(0.9 * $0) }
         try Task.checkCancellation()
         let geometry = try await geometryImage(decoded, edits: edits, canvas: entry.canvas, maxCanvas: maxCanvas)
         let gw = CGFloat(geometry.width), gh = CGFloat(geometry.height)
@@ -266,44 +323,36 @@ nonisolated enum ExtendRenderer {
         let content = await pictureContent(decoded, edits: edits)
         let picture = PhotoBorder.picture(geometry, origin: CGPoint(x: -entry.canvas.minX * gw, y: -entry.canvas.minY * gh), content: content)
         let original = picture.image, origin = picture.origin
+        let coarse = entry.image
         if let draft {
-            let coarse = entry.image
             let quick = try await Task.detached(priority: .userInitiated) {
                 try GenerativeExtend.finish(coarse, original: original, width: width, height: height, origin: origin)
             }.value
             draft(Fill(fill: quick, canvas: entry.canvas, content: content, headroom: headroom(decoded)))
         }
 
-        // Second pass at up to twice the working size: detail at the photo's own scale, and a band just inside
-        // its extended edges for the photo to cross-fade into.
-        let coarse = entry.image
-        // (At least the working size, for the band, even when the photo is no bigger than that.)
-        let refineScale = max(1, min(2, CGFloat(min(width, height)) / CGFloat(max(min(coarse.width, coarse.height), 1))))
-        // Cached like the first pass, so undo, redo and relaunching don't redo it.
-        let setting = await settingFor(decoded, edits: edits)
-        let key = decoded.url.path + "|" + edits.extendSourceKey + foldKey(decoded) + "|refined"
-        let refined = try await GenerativeFillCache.shared.entry(key: key, crop: entry.canvas, progress: { _ = progress?($0) }) { report in
-            try await GenerativeExtend.refine(coarse, original: original, width: width, height: height, origin: origin,
-                                              prompt: GenerativeExtend.prompt(edits.extendPrompt, setting: setting), seed: edits.extendSeed ?? 1,
-                                              scale: refineScale) { report(0.4 + 0.55 * $0) }.image
-        }
-        var generated = refined.image
-        let s = CGFloat(refined.image.width) / CGFloat(width)
-        let refinedBand = GenerativeExtend.bandWidth(photo: CGSize(width: CGFloat(original.width) * s, height: CGFloat(original.height) * s))
-        let band = Int((CGFloat(refinedBand) / s).rounded())
+        // The generation itself, enlarged, and the photo's fine detail brought in by the texture step below. (Until
+        // December 2026 a second pass of the model redrew the new area at twice the size. It redrew the light as well
+        // as the detail: beside a sunlit lawn, mown-looking stripes and a step in brightness at the photo's edge, up
+        // to 21 levels in 8 seeds; on skies, bands where its windows met. See DEVELOPMENT.md for what else was tried.)
+        // The photo's outermost pixel, resampled, is a little darker than what's inside it: it's taken as new
+        // (`band` 1); otherwise, enlarged, it makes a dark line along the photo.
+        var generated = coarse
         // Apple's super resolution, where it's on this Mac, enlarges the generated detail better than resampling.
         let enlargement = CGFloat(width) / CGFloat(max(generated.width, 1))
         if enlargement > 1.5, SuperResolution.modelState == .ready, SuperResolution.fits(width: generated.width, height: generated.height),
            let upscaled = try? await SuperResolution.upscale(generated, scale: min(CGFloat(SuperResolution.factor), enlargement.rounded(.up))) {
             generated = upscaled
         }
-        let source = generated, edge = band
+        let source = generated, band = 1
         let fill = try await Task.detached(priority: .userInitiated) {
-            try GenerativeExtend.finish(source, original: original, width: width, height: height, origin: origin, band: edge)
+            try GenerativeExtend.finish(source, original: original, width: width, height: height, origin: origin, band: band)
         }.value
+        let finished = await textured(fill, original: original, origin: origin, band: band, decoded: decoded, edits: edits,
+                                      canvas: entry.canvas, content: content, sample: edits.extendSample)
         _ = progress?(1)
-        let feather = band > 0 ? Double(band) / Double(min(geometry.width, geometry.height)) : nil
-        return Fill(fill: fill, canvas: entry.canvas, feather: feather, content: content, headroom: headroom(decoded))
+        let feather = Double(band) / Double(min(geometry.width, geometry.height))
+        return Fill(fill: finished, canvas: entry.canvas, feather: feather, content: content, headroom: headroom(decoded))
     }
 
     /// The crop tool's preview of a generated fill: the generated canvas with the edits' adjustments, like
@@ -323,7 +372,8 @@ nonisolated enum ExtendRenderer {
     /// A quick fill for the crop tool's live preview, made from what the tool shows (`base`, adjustments
     /// included) at low resolution. Returns the whole canvas (`crop`), original area included. An HDR
     /// picture's (`fold`) is made of the picture folded, like its final fill, and comes back unfolded.
-    @concurrent static func previewFill(base shown: CGImage, crop: CGRect, seed: UInt64, fold: HighlightFold? = nil) async throws -> (image: CGImage, content: CGRect?) {
+    @concurrent static func previewFill(base shown: CGImage, crop: CGRect, seed: UInt64, sample: CGRect? = nil,
+                                        fold: HighlightFold? = nil) async throws -> (image: CGImage, content: CGRect?) {
         let context = EditRenderer.shared.context
         let bw = CGFloat(shown.width), bh = CGFloat(shown.height)
         let scale = min(1, previewCanvas / max(crop.width * bw, crop.height * bh, 1))
@@ -343,8 +393,9 @@ nonisolated enum ExtendRenderer {
         if let foldedSmall { small = foldedSmall } else { small = scale < 1 ? await VisionServices.downscaled(shown, maxDimension: Int(max(bw, bh) * scale)) : shown }
         let sw = CGFloat(small.width), sh = CGFloat(small.height)
         let content = PhotoBorder.content(of: small)
-        let picture = PhotoBorder.picture(small, origin: CGPoint(x: -crop.minX * sw, y: -crop.minY * sh), content: content)
-        let avoid = await subjectAvoidance(picture.image, crop: crop)
+        let smallOrigin = CGPoint(x: -crop.minX * sw, y: -crop.minY * sh)
+        let picture = PhotoBorder.picture(small, origin: smallOrigin, content: content)
+        let avoid = await avoidance(picture, crop: crop, sample: sample, size: CGSize(width: sw, height: sh), origin: smallOrigin)
         let width = Int((crop.width * sw).rounded()), height = Int((crop.height * sh).rounded())
         let image = try await Task.detached(priority: .userInitiated) {
             try ContentAwareFill.extend(picture.image, width: width, height: height, origin: picture.origin, avoid: avoid, seed: seed)
@@ -357,6 +408,34 @@ nonisolated enum ExtendRenderer {
         return (image, content)
     }
 
+    /// What the content-aware engine mustn't copy from `picture` (at `picture.origin` on the canvas, cut from an
+    /// image `size` big at `origin`): everything but the sample area, when there is one (it's the user's choice,
+    /// subject or not), else the subject (`subjectAvoidance`).
+    static func avoidance(_ picture: (image: CGImage, origin: CGPoint), crop: CGRect, sample: CGRect?, size: CGSize, origin: CGPoint) async -> CIImage? {
+        guard let sample else { return await subjectAvoidance(picture.image, crop: crop) }
+        let pw = CGFloat(picture.image.width), ph = CGFloat(picture.image.height)
+        // The sample in the picture's pixels (top-left origin), then in Core Image's (bottom-left).
+        let r = CGRect(x: sample.minX * size.width - (picture.origin.x - origin.x), y: sample.minY * size.height - (picture.origin.y - origin.y),
+                       width: sample.width * size.width, height: sample.height * size.height)
+        let kept = CGRect(x: r.minX, y: ph - r.maxY, width: r.width, height: r.height).integral
+        let extent = CGRect(x: 0, y: 0, width: pw, height: ph)
+        return CIImage(color: .black).cropped(to: kept.intersection(extent))
+            .composited(over: CIImage(color: .white).cropped(to: extent))
+    }
+
+    /// The sample area (normalized, like `canvas`) as one byte a pixel, nonzero inside it, on a canvas `width` ×
+    /// `height` pixels.
+    static func sampleMask(_ sample: CGRect, canvas: CGRect, width: Int, height: Int) -> [UInt8] {
+        var mask = [UInt8](repeating: 0, count: width * height)
+        let x0 = max(0, Int(((sample.minX - canvas.minX) / canvas.width * CGFloat(width)).rounded()))
+        let x1 = min(width, Int(((sample.maxX - canvas.minX) / canvas.width * CGFloat(width)).rounded()))
+        let y0 = max(0, Int(((sample.minY - canvas.minY) / canvas.height * CGFloat(height)).rounded()))
+        let y1 = min(height, Int(((sample.maxY - canvas.minY) / canvas.height * CGFloat(height)).rounded()))
+        guard x0 < x1, y0 < y1 else { return mask }
+        for y in y0..<y1 { for x in x0..<x1 { mask[y * width + x] = 1 } }
+        return mask
+    }
+
     /// What the content-aware engine mustn't copy from `image`: its subject, except (for things other than
     /// people) the parts near the edges being extended, which run on out of frame (petals, branches). Bits of
     /// a person are never copied: a stray piece of shirt or hair in the background looks absurd.
@@ -366,17 +445,28 @@ nonisolated enum ExtendRenderer {
     }
 
     /// What Generate continues when nothing's typed: the photo's setting, as Apple Intelligence describes it
-    /// ("a restaurant with wooden tables, dark chairs and a light wood floor"). Made once per photo (and
-    /// geometry) and shared by the crop tool's preview and the final fill. nil without Apple Intelligence.
+    /// ("a restaurant with wooden tables, dark chairs and a light wood floor"), or with a sample area what's in
+    /// that. Made once per photo (and geometry, and sample) and shared by the crop tool's preview and the final
+    /// fill. nil without Apple Intelligence.
     static func settingDescription(_ decoded: DecodedImage, edits: EditState) async -> String? {
         var g = edits
         g.extendSeed = nil
         g.extendMethod = nil
         g.extendPrompt = nil
-        let source = g
+        // (The sample is what's described: the picture cropped to it. The model follows its words far more than the
+        // rough start, which is redrawn nine tenths and whose colors are blended into the photo's edge first: a dark
+        // sample beside a sunlit edge darkened what was generated by 3 levels of 255, at strength 0.6 as at 0.9.)
+        let source = g, sample = g.extendSample
         return await SettingDescriptions.shared.description(for: decoded.url.path + "|" + source.extendSourceKey) {
-            guard let image = await EditRenderer.shared.render(decoded, edits: source, maxDimension: 1024, stage: .geometry)?.image
-            else { return nil }
+            guard let whole = await EditRenderer.shared.render(decoded, edits: source, maxDimension: sample == nil ? 1024 : 2048,
+                                                               stage: .geometry)?.image else { return nil }
+            var image = whole
+            if let sample {
+                let w = CGFloat(whole.width), h = CGFloat(whole.height)
+                guard let cut = whole.cropping(to: CGRect(x: sample.minX * w, y: sample.minY * h, width: sample.width * w, height: sample.height * h).integral)
+                else { return nil }
+                image = cut
+            }
             let labels = ImageDescriber.support == .vision ? [] : await VisionServices.classify(image)
             return await ImageDescriber.describeSetting(image, labels: labels)
         }

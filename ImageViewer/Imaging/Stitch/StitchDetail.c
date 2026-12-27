@@ -248,6 +248,10 @@ void iv_detail_free(iv_detail *d) {
 }
 
 iv_detail *iv_detail_make(const uint8_t *filling, const uint8_t *pictures, int w, int h, int band) {
+    return iv_detail_make_from(filling, pictures, NULL, w, h, band);
+}
+
+iv_detail *iv_detail_make_from(const uint8_t *filling, const uint8_t *pictures, const uint8_t *sources, int w, int h, int band) {
     if (!filling || !pictures || w < 8 || h < 8) return NULL;
     size_t n = (size_t)w * h;
     iv_detail *d = calloc(1, sizeof(iv_detail));
@@ -268,7 +272,7 @@ iv_detail *iv_detail_make(const uint8_t *filling, const uint8_t *pictures, int w
     double *found = malloc((size_t)d->gw * d->gh * sizeof(double));
     uint8_t *bare = malloc(n), *open = malloc(n);
     float *a = malloc(n * 3 * sizeof(float)), *b = malloc(n * 3 * sizeof(float)), *soft = malloc(n * sizeof(float));
-    uint32_t *bareSums = NULL, *openSums = NULL;
+    uint32_t *bareSums = NULL, *openSums = NULL, *closedSums = NULL;
     int ok = d->fill && d->real && d->mid && d->fillMid && d->fillEnergy && d->realEnergy && d->fillLevel && d->realLevel && d->fillShape && d->realShape
         && d->show && d->shift && d->usual && found && bare && open && a && b && soft;
     if (ok) {
@@ -326,11 +330,18 @@ iv_detail *iv_detail_make(const uint8_t *filling, const uint8_t *pictures, int w
             ok = ok && box_blur(a, w, h, 3, d->spacing / 2, 2) && box_blur(b, w, h, 3, d->spacing / 2, 2);
         }
     }
+    // (Where texture can't be taken from: what the pictures don't cover, and outside `sources`.)
+    if (ok && sources) {
+        for (size_t i = 0; i < n; i++) open[i] = bare[i] || !sources[i];
+        closedSums = sums_of(open, w, h);
+        ok = closedSums != NULL;
+    }
     if (ok) {
         int margin = 6;
+        const uint32_t *closed = closedSums ? closedSums : bareSums;
         for (size_t i = 0; i < n; i++) {
             int x = (int)(i % (size_t)w), y = (int)(i / (size_t)w);
-            open[i] = flagged(bareSums, w, h, x - margin, y - margin, x + margin, y + margin) != 0;
+            open[i] = flagged(closed, w, h, x - margin, y - margin, x + margin, y + margin) != 0;
         }
         openSums = sums_of(open, w, h);
         ok = openSums != NULL;
@@ -395,7 +406,7 @@ iv_detail *iv_detail_make(const uint8_t *filling, const uint8_t *pictures, int w
             d->usual[i] = (float)usual;
         }
     }
-    free(found); free(bare); free(open); free(a); free(b); free(soft); free(bareSums); free(openSums); free(energySums); free(squareSums);
+    free(found); free(bare); free(open); free(a); free(b); free(soft); free(bareSums); free(openSums); free(closedSums); free(energySums); free(squareSums);
     if (!ok) { iv_detail_free(d); return NULL; }
     return d;
 }
@@ -529,7 +540,8 @@ static void finish_row(void *context, size_t index) {
     double py = (y + 0.5 - job->up) / job->scale - 0.5;
     for (int x = 0; x < job->width; x++, t += 4, o += 4) {
         double px = (x + 0.5 - job->left) / job->scale - 0.5;
-        int covered = t[3] == 255;
+        // (texture 2: everything is the filling's, the pictures only lend their texture.)
+        int covered = job->texture != 2 && t[3] == 255;
         float show = covered ? sample_show(d, px, py) : 0;
         o[3] = 255;
         if (show >= 0.999f) { o[0] = t[0]; o[1] = t[1]; o[2] = t[2]; continue; }
@@ -559,7 +571,11 @@ static void finish_row(void *context, size_t index) {
                     int same = -1;
                     for (int j = 0; j < count; j++) if (qx[j] == sx && qy[j] == sy) same = j;
                     if (same >= 0) { share[same] += weights[k]; continue; }
-                    qx[count] = sx; qy[count] = sy; share[count] = weights[k]; usual[count] = d->usual[point]; count++;
+                    // (A point that keeps its own place has no usual strength worked out; for Extend, whose photo
+                    // lends its own texture there too, nothing in it is turned down.)
+                    int own = shift[0] == 0 && shift[1] == 0;
+                    qx[count] = sx; qy[count] = sy; share[count] = weights[k];
+                    usual[count] = own && job->texture == 2 ? FLT_MAX : d->usual[point]; count++;
                 }
                 // (Textures from different places are unrelated: mixed by their shares alone they'd cancel a
                 // little and go flat where regions meet, so the mix is brought back to full strength.)

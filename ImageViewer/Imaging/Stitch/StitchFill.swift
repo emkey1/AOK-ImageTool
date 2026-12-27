@@ -158,12 +158,19 @@ nonisolated extension Stitch {
     final class Detail: @unchecked Sendable {
         let plan: OpaquePointer
 
-        /// `filling`: the whole view filled; `pictures`: the same view with only the pictures in it.
-        init?(filling: RGBABitmap, pictures: RGBABitmap, band: Int) {
-            guard filling.width == pictures.width, filling.height == pictures.height else { return nil }
+        /// `filling`: the whole view filled; `pictures`: the same view with only the pictures in it; `sources`: where
+        /// texture may be taken from (nonzero; one byte a pixel), nil for anywhere in the pictures.
+        init?(filling: RGBABitmap, pictures: RGBABitmap, band: Int, sources: [UInt8]? = nil) {
+            guard filling.width == pictures.width, filling.height == pictures.height,
+                  sources.map({ $0.count == filling.width * filling.height }) ?? true else { return nil }
             let made = filling.pixels.withUnsafeBufferPointer { f in
                 pictures.pixels.withUnsafeBufferPointer { p in
-                    iv_detail_make(f.baseAddress, p.baseAddress, Int32(filling.width), Int32(filling.height), Int32(band))
+                    if let sources {
+                        return sources.withUnsafeBufferPointer { s in
+                            iv_detail_make_from(f.baseAddress, p.baseAddress, s.baseAddress, Int32(filling.width), Int32(filling.height), Int32(band))
+                        }
+                    }
+                    return iv_detail_make(f.baseAddress, p.baseAddress, Int32(filling.width), Int32(filling.height), Int32(band))
                 }
             }
             guard let made else { return nil }

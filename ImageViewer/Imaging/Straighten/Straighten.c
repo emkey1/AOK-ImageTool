@@ -1,10 +1,18 @@
-// Tilt from straight lines: a Hough transform over strong edges, limited to lines near level and near plumb.
+// How far a picture is turned from level, from its straight lines.
 //
-// Edge pixels (Sobel, the strongest few percent) vote for every line through them whose angle is within a
-// few degrees of their own edge direction; votes pile up on long straight lines, and the angle of the best
-// one is the tilt. Near-horizontal lines (a horizon, a shelf, a tabletop) are tried first; when there's no
-// clear one, the near-vertical lines (walls, door frames) are used, taking the middle of the strongest few
-// since verticals lean apart in perspective.
+// A line in a picture tells little on its own: a railing, a roof or a counter seen from one side slants in a picture
+// that's perfectly level. Together they tell a lot. For a camera turned by `roll` and looking down by `pitch`,
+// every upright in the scene points at one point of the picture's plane (straight down), and every level line at a
+// point on the horizon. So each camera is tried against all the lines at once, and the one that explains the most of
+// them wins:
+//
+// 1. The picture's straight edges are found as pieces (`find_segments`), faint ones too.
+// 2. A sea horizon (or a plain's) is looked for on its own (`find_horizons`): a clean step in brightness or color,
+//    even on both sides, across much of the picture whatever stands in front of it.
+// 3. Each camera's score (`explain`) is the length of the lines that point where uprights should, or where the best two
+//    level directions at right angles should (a street, a room), and how clear a horizon lies where its own would be.
+//
+// How sure it is comes from the same scores: how far the best is ahead of the best answer that's really different.
 
 #include "Straighten.h"
 
@@ -12,232 +20,328 @@
 #include <stdlib.h>
 #include <string.h>
 
-#define ANGLE_STEP 0.1          // degrees per accumulator bin
-#define LOCAL_SPREAD 5.0        // a pixel votes for angles this close to its own edge direction
-#define EDGE_FRACTION 0.08      // the strongest 8% of gradients count as edges
-#define MIN_MAGNITUDE 48
-#define BORDER_MARGIN 4         // pixels next to the picture's edges never count as edges
+#define RADIANS (M_PI / 180)
 
-/// A line: its angle, votes, and where it crosses the middle of the picture (x for a near-vertical line at
-/// half the height, y for a near-horizontal one at half the width).
-typedef struct { double angle; int votes; double position; } Line;
+// MARK: - Straight pieces
 
-static int cmp_line_votes(const void *a, const void *b) {
-    return ((const Line *)b)->votes - ((const Line *)a)->votes;
+typedef struct { float x0, y0, x1, y1, length; } Segment;
+
+#define MOST_SEGMENTS 4000
+#define KEPT_SEGMENTS 260       // the longest; more add noise and time
+#define LEAST_LENGTH 0.022      // of the picture's long side
+#define LEAST_GRADIENT 2.0f     // gray levels from one pixel to the next: a hazy horizon has little more
+#define ALIKE (22.5 * RADIANS)  // how far an edge's pixels may run from its direction
+
+static int longer_first(const void *a, const void *b) {
+    const float x = ((const Segment *)a)->length, y = ((const Segment *)b)->length;
+    return x < y ? 1 : x > y ? -1 : 0;
 }
 
-static int cmp_double(const void *a, const void *b) {
-    double x = *(const double *)a, y = *(const double *)b;
-    return x < y ? -1 : x > y;
-}
+/// Neighboring pixels whose gradients point the same way, grown from the strongest and kept when they make a thin,
+/// straight line. Returns how many, longest first; -1 when out of memory.
+static int find_segments(const uint8_t *gray, int w, int h, Segment *out) {
+    const int n = w * h;
+    float *soft = malloc(sizeof(float) * n), *row = malloc(sizeof(float) * n), *strength = calloc((size_t)n, sizeof(float)), *angle = malloc(sizeof(float) * n);
+    uint8_t *used = malloc((size_t)n);
+    int *order = malloc(sizeof(int) * n), *region = malloc(sizeof(int) * n), found = -1;
+    if (!soft || !row || !strength || !angle || !used || !order || !region) goto done;
+    memset(used, 1, (size_t)n);     // (nothing outside the pixels looked at below is ever picked up)
 
-/// Hough over one family of lines, at angles from `lo` to `hi` degrees. `vertical` swaps the roles of x and y:
-/// lines x = y·tan(a) + c. Fills `best` with up to `count` strongest lines (distinct angles), returns how many.
-static int hough(const int16_t *gx, const int16_t *gy, const uint8_t *edge, int w, int h, double lo, double hi,
-                 int vertical, Line *best, int count) {
-    const int bins = (int)lround((hi - lo) / ANGLE_STEP) + 1;
-    const int along = vertical ? h : w, across = vertical ? w : h;
-    const double maxShift = along * tan(fmax(fabs(lo), fabs(hi)) * M_PI / 180);
-    const int offsets = across + 2 * (int)ceil(maxShift) + 2;
-    int32_t *acc = calloc((size_t)bins * offsets, sizeof(int32_t));
-    double *tans = malloc(sizeof(double) * bins);
-    if (!acc || !tans) { free(acc); free(tans); return 0; }
-    for (int k = 0; k < bins; k++) tans[k] = tan((lo + k * ANGLE_STEP) * M_PI / 180);
-    const int spread = (int)lround(LOCAL_SPREAD / ANGLE_STEP);
+    static const float blur[3] = { 0.4f, 0.24f, 0.06f };
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        float s = 0;
+        for (int i = -2; i <= 2; i++) { const int q = x + i < 0 ? 0 : x + i >= w ? w - 1 : x + i; s += blur[abs(i)] * gray[y * w + q]; }
+        row[y * w + x] = s;
+    }
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+        float s = 0;
+        for (int i = -2; i <= 2; i++) { const int q = y + i < 0 ? 0 : y + i >= h ? h - 1 : y + i; s += blur[abs(i)] * row[q * w + x]; }
+        soft[y * w + x] = s;
+    }
 
-    for (int y = 0; y < h; y++) {
-        for (int x = 0; x < w; x++) {
-            const int p = y * w + x;
-            if (!edge[p]) continue;
-            // Along-axis and across-axis gradient: for horizontal lines the gradient points across (y).
-            const double ga = vertical ? gy[p] : gx[p], gc = vertical ? gx[p] : gy[p];
-            if (fabs(gc) < 2 * fabs(ga)) continue;          // this edge runs more than ~27° off the family
-            const double local = atan(-ga / gc) * 180 / M_PI; // the edge's own slope angle
-            int k0 = (int)lround((local - lo) / ANGLE_STEP) - spread, k1 = k0 + 2 * spread;
-            if (k0 < 0) k0 = 0;
-            if (k1 >= bins) k1 = bins - 1;
-            const double a = vertical ? y : x, c = vertical ? x : y;
-            for (int k = k0; k <= k1; k++) {
-                const int o = (int)lround(c - a * tans[k] + maxShift) + 1;
-                if (o >= 0 && o < offsets) acc[k * offsets + o]++;
+    // The gradients, and their pixels strongest first. (The picture's own border isn't a line in the scene.)
+    enum { LEVELS = 1024 };
+    int count[LEVELS] = {0}, place[LEVELS], total = 0;
+    for (int y = 3; y < h - 4; y++) for (int x = 3; x < w - 4; x++) {
+        const int p = y * w + x;
+        const float a = soft[p + w + 1] - soft[p], b = soft[p + 1] - soft[p + w], gx = (a + b) / 2, gy = (a - b) / 2, m = sqrtf(gx * gx + gy * gy);
+        if (m < LEAST_GRADIENT) continue;
+        used[p] = 0;
+        strength[p] = m;
+        angle[p] = atan2f(gy, gx);
+        count[(int)fminf(m * 8, LEVELS - 1)]++;
+    }
+    for (int i = LEVELS - 1; i >= 0; i--) { place[i] = total; total += count[i]; }
+    for (int p = 0; p < n; p++) if (strength[p] > 0) order[place[(int)fminf(strength[p] * 8, LEVELS - 1)]++] = p;
+
+    const double least = LEAST_LENGTH * (w > h ? w : h);
+    found = 0;
+    for (int o = 0; o < total && found < MOST_SEGMENTS; o++) {
+        const int seed = order[o];
+        if (used[seed]) continue;
+        double sx = cos(angle[seed]), sy = sin(angle[seed]), facing = angle[seed];
+        int m = 0;
+        region[m++] = seed;
+        used[seed] = 1;
+        for (int i = 0; i < m; i++) {
+            for (int dy = -1; dy <= 1; dy++) for (int dx = -1; dx <= 1; dx++) {
+                const int q = region[i] + dy * w + dx;
+                if (used[q]) continue;
+                double off = fabs(angle[q] - facing);
+                if (off > M_PI) off = 2 * M_PI - off;
+                if (off > ALIKE) continue;
+                used[q] = 1;
+                region[m++] = q;
+                sx += cos(angle[q]);
+                sy += sin(angle[q]);
+                facing = atan2(sy, sx);
             }
         }
-    }
-
-    // The strongest lines, one per angle neighborhood (so one long line doesn't fill every slot).
-    int found = 0;
-    for (int round = 0; round < count; round++) {
-        int bestK = -1, bestO = 0, bestV = 0;
-        for (int k = 0; k < bins; k++) {
-            const int32_t *row = acc + (size_t)k * offsets;
-            for (int o = 0; o < offsets; o++) if (row[o] > bestV) { bestV = row[o]; bestK = k; bestO = o; }
+        if (m < least) continue;
+        // The line through them, each pixel counting as much as its gradient.
+        double sum = 0, cx = 0, cy = 0, xx = 0, yy = 0, xy = 0, from = 1e9, to = -1e9, across = 0;
+        for (int i = 0; i < m; i++) { const double k = strength[region[i]]; sum += k; cx += k * (region[i] % w); cy += k * (region[i] / w); }
+        cx /= sum;
+        cy /= sum;
+        for (int i = 0; i < m; i++) {
+            const double k = strength[region[i]], x = region[i] % w - cx, y = region[i] / w - cy;
+            xx += k * x * x;
+            yy += k * y * y;
+            xy += k * x * y;
         }
-        if (bestK < 0 || bestV == 0) break;
-        best[found].angle = lo + bestK * ANGLE_STEP;
-        best[found].votes = bestV;
-        best[found].position = (bestO - 1 - maxShift) + along / 2.0 * tans[bestK];
-        found++;
-        // Suppress that line and its near neighbors.
-        for (int k = bestK - 8; k <= bestK + 8; k++) {
-            if (k < 0 || k >= bins) continue;
-            for (int o = bestO - 6; o <= bestO + 6; o++) if (o >= 0 && o < offsets) acc[k * offsets + o] = 0;
+        const double a = 0.5 * atan2(2 * xy, xx - yy), ux = cos(a), uy = sin(a);
+        for (int i = 0; i < m; i++) {
+            const double x = region[i] % w - cx, y = region[i] / w - cy, along = x * ux + y * uy, off = y * ux - x * uy;
+            if (along < from) from = along;
+            if (along > to) to = along;
+            across += strength[region[i]] * off * off;
         }
+        const double length = to - from;
+        // (Thin, without gaps, and running along the edge, not across it.)
+        if (length < least || sqrt(across / sum) > 1.6 + length * 0.004 || fabs(cos(facing - a)) > 0.35 || m < length * 0.8) continue;
+        out[found++] = (Segment){ (float)(cx + from * ux + 0.5), (float)(cy + from * uy + 0.5), (float)(cx + to * ux + 0.5), (float)(cy + to * uy + 0.5), (float)length };
     }
-    free(acc);
-    free(tans);
+    qsort(out, (size_t)found, sizeof(Segment), longer_first);
+done:
+    free(soft); free(row); free(strength); free(angle); free(used); free(order); free(region);
     return found;
 }
 
-/// Sobel gradients and the strong edges, thinned to their ridges. Returns 0 when out of memory (nothing to free).
-static int find_edges(const uint8_t *gray, int w, int h, int16_t **gxOut, int16_t **gyOut, uint8_t **edgeOut) {
-    const int n = w * h;
-    int16_t *gx = calloc((size_t)n, sizeof(int16_t)), *gy = calloc((size_t)n, sizeof(int16_t));
-    uint8_t *edge = calloc((size_t)n, 1);
-    if (!gx || !gy || !edge) { free(gx); free(gy); free(edge); return 0; }
+// MARK: - The horizon
 
-    // Sobel, and the gradient magnitude's histogram for the edge threshold.
-    int histogram[2048] = {0};
-    for (int y = 1; y < h - 1; y++) {
-        for (int x = 1; x < w - 1; x++) {
-            const uint8_t *r0 = gray + (y - 1) * w + x, *r1 = gray + y * w + x, *r2 = gray + (y + 1) * w + x;
-            const int sx = (r0[1] + 2 * r1[1] + r2[1]) - (r0[-1] + 2 * r1[-1] + r2[-1]);
-            const int sy = (r2[-1] + 2 * r2[0] + r2[1]) - (r0[-1] + 2 * r0[0] + r0[1]);
-            gx[y * w + x] = (int16_t)sx;
-            gy[y * w + x] = (int16_t)sy;
-            int m = abs(sx) + abs(sy);
-            histogram[m < 2047 ? m : 2047]++;
+/// A line like a sea's horizon: how far to turn the picture clockwise to level it (radians), where it crosses the
+/// picture's middle column, and how clear it is (0…0.8).
+typedef struct { double roll, y, clear; } Horizon;
+
+#define HORIZONS_EACH 6
+#define HORIZON_TILT 15.0       // degrees, the most one is looked for at
+#define TILT_STEP 0.1
+#define SMOOTH 4                // pixels to each side a row is averaged over
+#define FAR 11                  // how far above and below it the sky and the sea are to be even
+
+/// The lines across `plane` (brightness, or yellow against blue) with an even area above and below: every pixel at
+/// such a step votes for the lines through it. A step up from the line (a bright sky) counts in full; a step down, or
+/// one as strong as a roof's against the sky, a quarter. Returns how many; 0 when out of memory.
+static int find_horizons(const uint8_t *plane, int w, int h, Horizon *out) {
+    const int n = w * h, margin = FAR + 1, tilts = (int)lround(2 * HORIZON_TILT / TILT_STEP) + 1;
+    const double shift = w / 2.0 * tan(HORIZON_TILT * RADIANS);
+    const int offsets = h + 2 * (int)ceil(shift) + 4;
+    int found = 0;
+    if (h <= 2 * margin || w < 32) return 0;
+    float *row = malloc(sizeof(float) * n), *soft = malloc(sizeof(float) * n), *step = calloc((size_t)n, sizeof(float));
+    int *steps = malloc(sizeof(int) * n);
+    double *slope = malloc(sizeof(double) * tilts);
+    uint16_t *votes = malloc(sizeof(uint16_t) * tilts * offsets);
+    if (!row || !soft || !step || !steps || !slope || !votes) goto done;
+    for (int k = 0; k < tilts; k++) slope[k] = tan((-HORIZON_TILT + k * TILT_STEP) * RADIANS);
+
+    for (int y = 0; y < h; y++) {
+        const uint8_t *p = plane + y * w;
+        int sum = 0;
+        for (int x = -SMOOTH; x <= SMOOTH; x++) sum += p[x < 0 ? 0 : x];
+        for (int x = 0; x < w; x++) {
+            row[y * w + x] = sum / (2.0f * SMOOTH + 1);
+            sum += p[x + SMOOTH + 1 >= w ? w - 1 : x + SMOOTH + 1] - p[x - SMOOTH < 0 ? 0 : x - SMOOTH];
         }
     }
-    int threshold = 2047, above = 0;
-    while (threshold > MIN_MAGNITUDE && above + histogram[threshold] < n * EDGE_FRACTION) above += histogram[threshold--];
-    // Thin the edges to their ridge (non-maximum along the gradient), so a thick edge counts once. The
-    // picture's own border (and a dark sliver along it) isn't a line in the scene.
-    const int margin = BORDER_MARGIN;
-    for (int y = margin; y < h - margin; y++) {
-        for (int x = margin; x < w - margin; x++) {
-            const int p = y * w + x, m = abs(gx[p]) + abs(gy[p]);
-            if (m < threshold) continue;
-            int q1, q2;
-            if (abs(gx[p]) > abs(gy[p])) { q1 = p - 1; q2 = p + 1; } else { q1 = p - w; q2 = p + w; }
-            if (m >= abs(gx[q1]) + abs(gy[q1]) && m >= abs(gx[q2]) + abs(gy[q2])) edge[p] = 1;
+    for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+        soft[y * w + x] = 0.25f * row[(y ? y - 1 : 0) * w + x] + 0.5f * row[y * w + x] + 0.25f * row[(y < h - 1 ? y + 1 : y) * w + x];
+    for (int y = 2; y < h - 2; y++) for (int x = 0; x < w; x++) step[y * w + x] = soft[(y - 2) * w + x] - soft[(y + 2) * w + x];
+
+    for (int sign = 1; sign >= -1; sign -= 2) {
+        int m = 0;
+        for (int y = margin; y < h - margin; y++) for (int x = 6; x < w - 6; x++) {
+            const int p = y * w + x;
+            const float v = sign * step[p], *q = soft + p;
+            if (v < 1.5f || sign * step[p - w] > v || sign * step[p + w] >= v || sign * step[p - 2 * w] > v || sign * step[p + 2 * w] > v) continue;
+            // (The sea may be livelier than the sky.)
+            const float above = fmaxf(fabsf(q[-3 * w] - q[-7 * w]), fabsf(q[-3 * w] - q[-FAR * w])), below = fmaxf(fabsf(q[3 * w] - q[7 * w]), fabsf(q[3 * w] - q[FAR * w]));
+            if (above <= 0.5f * v + 0.5f && below <= 0.8f * v + 0.5f) steps[m++] = p;
         }
-    }
-    *gxOut = gx;
-    *gyOut = gy;
-    *edgeOut = edge;
-    return 1;
-}
-
-/// The near-vertical lines' tilt, read at the middle of the picture: looking up or down, verticals lean apart
-/// (more the further they are from the middle), so the strong ones' (at least half the best one's length)
-/// angles are fitted against where they are across the picture and the fit is read at the center; with too
-/// few to fit, the one nearest the center is used. Returns their strength (the best one's length as a fraction
-/// of the height), 0 when there are none.
-static double vertical_tilt(const int16_t *gx, const int16_t *gy, const uint8_t *edge, int w, int h, double maxDegrees,
-                            double *degrees) {
-    Line lines[8];
-    const int found = hough(gx, gy, edge, w, h, -maxDegrees, maxDegrees, 1, lines, 8);
-    if (!found) return 0;
-    qsort(lines, (size_t)found, sizeof(Line), cmp_line_votes);
-    int strong = 0;
-    while (strong < found && lines[strong].votes * 2 >= lines[0].votes) strong++;
-    // Weighted least squares of angle against position (u: -0.5 left edge … 0.5 right edge).
-    double sw = 0, su = 0, sa = 0, suu = 0, sua = 0, lowest = 1e9, highest = -1e9;
-    int nearest = 0;
-    for (int i = 0; i < strong; i++) {
-        const double u = lines[i].position / w - 0.5, a = lines[i].angle, wt = lines[i].votes;
-        sw += wt; su += wt * u; sa += wt * a; suu += wt * u * u; sua += wt * u * a;
-        if (a < lowest) lowest = a;
-        if (a > highest) highest = a;
-        if (fabs(u) < fabs(lines[nearest].position / w - 0.5)) nearest = i;
-    }
-    const double meanU = su / sw, varU = suu / sw - meanU * meanU;
-    if (strong >= 3 && varU >= 0.15 * 0.15) {
-        const double slope = (sua / sw - meanU * (sa / sw)) / varU;
-        const double atCenter = sa / sw - slope * meanU;
-        // (Never past the angles seen: no extrapolating.)
-        *degrees = fmin(fmax(atCenter, lowest), highest);
-    } else {
-        *degrees = lines[nearest].angle;
-    }
-    return (double)lines[0].votes / h;
-}
-
-int iv_tilt_families(const uint8_t *gray, int width, int height, double maxDegrees,
-                     double *hDegrees, double *hStrength, double *hDisagreement, double *vDegrees, double *vStrength) {
-    if (!gray || width < 16 || height < 16 || !hDegrees || !hStrength || !hDisagreement || !vDegrees || !vStrength) return 0;
-    int16_t *gx, *gy;
-    uint8_t *edge;
-    if (!find_edges(gray, width, height, &gx, &gy, &edge)) return 0;
-    Line horizontals[8];
-    *hDegrees = 0;
-    *hStrength = 0;
-    *hDisagreement = 0;
-    const int found = hough(gx, gy, edge, width, height, -maxDegrees, maxDegrees, 0, horizontals, 8);
-    if (found) {
-        *hDegrees = -horizontals[0].angle;   // y runs down: a line rising to the right has a negative slope
-        *hStrength = (double)horizontals[0].votes / width;
-        // Other strong lines near level that tilt differently: lines receding in perspective (they converge),
-        // not a tilted camera (which tilts every line alike).
-        for (int i = 1; i < found; i++) {
-            if (horizontals[i].votes * 10 < horizontals[0].votes * 6 || fabs(horizontals[i].angle) > 8) continue;
-            const double apart = fabs(horizontals[i].angle - horizontals[0].angle);
-            if (apart > *hDisagreement) *hDisagreement = apart;
+        if (!m) continue;
+        memset(votes, 0, sizeof(uint16_t) * tilts * offsets);
+        for (int i = 0; i < m; i++) {
+            const double x = steps[i] % w - w / 2.0;
+            const int y = steps[i] / w;
+            for (int k = 0; k < tilts; k++) votes[k * offsets + (int)lround(y - x * slope[k] + shift) + 1]++;
         }
-    }
-    *vDegrees = 0;
-    *vStrength = vertical_tilt(gx, gy, edge, width, height, maxDegrees, vDegrees);
-    free(gx); free(gy); free(edge);
-    return 1;
-}
-
-double iv_horizontal_strength_near(const uint8_t *gray, int width, int height, double degrees, double tolerance) {
-    if (!gray || width < 16 || height < 16) return 0;
-    int16_t *gx, *gy;
-    uint8_t *edge;
-    if (!find_edges(gray, width, height, &gx, &gy, &edge)) return 0;
-    Line line;
-    // (Lines' own angles run the other way: y runs down.)
-    const int found = hough(gx, gy, edge, width, height, -degrees - tolerance, -degrees + tolerance, 0, &line, 1);
-    free(gx); free(gy); free(edge);
-    return found ? (double)line.votes / width : 0;
-}
-
-int iv_estimate_tilt(const uint8_t *gray, int width, int height, double maxDegrees,
-                     double *degrees, double *strength, int *kind) {
-    if (!gray || width < 16 || height < 16 || !degrees || !strength || !kind) return 0;
-    const int w = width, h = height;
-    int16_t *gx, *gy;
-    uint8_t *edge;
-    if (!find_edges(gray, w, h, &gx, &gy, &edge)) return 0;
-    int status = 0;
-
-    Line horizon;
-    int found = hough(gx, gy, edge, w, h, -maxDegrees, maxDegrees, 0, &horizon, 1);
-    const double horizontalStrength = found ? (double)horizon.votes / w : 0;
-    if (found && horizontalStrength >= 0.3) {
-        *degrees = -horizon.angle;   // y runs down: a line rising to the right has a negative slope
-        *strength = horizontalStrength;
-        *kind = 1;
-        status = 1;
-        goto done;
-    }
-    double vertical = 0;
-    const double verticalStrength = vertical_tilt(gx, gy, edge, w, h, maxDegrees, &vertical);
-    if (verticalStrength >= 0.33 && verticalStrength > horizontalStrength) {
-        *degrees = vertical;
-        *strength = verticalStrength;
-        *kind = 2;
-        status = 1;
-        goto done;
-    }
-    if (horizontalStrength >= 0.25) {   // a weaker horizon is still better than nothing
-        *degrees = -horizon.angle;
-        *strength = horizontalStrength;
-        *kind = 1;
-        status = 1;
+        for (int round = 0; round < HORIZONS_EACH / 2; round++) {
+            int most = 0, tilt = 0, offset = 0;
+            for (int k = 0; k < tilts; k++) for (int o = 1; o < offsets - 1; o++) {
+                const uint16_t *v = votes + k * offsets + o;
+                const int c = 2 * v[0] + v[-1] + v[1];
+                if (c > most) { most = c; tilt = k; offset = o; }
+            }
+            if (!most) break;
+            // The line through the steps on it, how much of the picture's width they cover, and how far apart they reach.
+            enum { PARTS = 16 };
+            const double at = offset - 1 - shift;
+            int on[PARTS] = {0}, covered = 0, first = PARTS, last = -1;
+            double k = 0, sx = 0, sy = 0, sxx = 0, sxy = 0, height = 0;
+            for (int i = 0; i < m; i++) {
+                const double x = steps[i] % w - w / 2.0, y = steps[i] / w;
+                if (fabs(y - x * slope[tilt] - at) > 1.6) continue;
+                on[(steps[i] % w) * PARTS / w]++;
+                k++; sx += x; sy += y; sxx += x * x; sxy += x * y;
+                height += sign * step[steps[i]];
+            }
+            for (int i = 0; i < PARTS; i++) if (on[i] > 0.3 * w / PARTS) {
+                covered++;
+                if (i < first) first = i;
+                last = i;
+            }
+            const double cover = fmin(k / w, (double)covered / PARTS) - 0.2, reach = last < first ? 0 : (last - first + 1.0) / PARTS, spread = k * sxx - sx * sx;
+            if (cover > 0 && reach > 0 && spread > 0) {
+                const double s = (k * sxy - sx * sy) / spread;
+                out[found++] = (Horizon){ -atan(s), sy / k - s * sx / k, cover * reach * (sign > 0 && height / k < 85 ? 1 : 0.25) };
+            }
+            for (int a = tilt - 15; a <= tilt + 15; a++) for (int o = offset - 8; o <= offset + 8; o++)
+                if (a >= 0 && a < tilts && o >= 0 && o < offsets) votes[a * offsets + o] = 0;
+        }
     }
 done:
-    free(gx); free(gy); free(edge);
-    return status;
+    free(row); free(soft); free(step); free(steps); free(slope); free(votes);
+    return found;
+}
+
+// MARK: - The camera
+
+/// The lines on the plane one focal length out from the lens: their middles, directions, how much each counts, and
+/// one over the square of how far (as a sine) it may point past where it should.
+typedef struct {
+    int count, horizons;
+    float mx[KEPT_SEGMENTS], my[KEPT_SEGMENTS], ux[KEPT_SEGMENTS], uy[KEPT_SEGMENTS], weight[KEPT_SEGMENTS], inverse[KEPT_SEGMENTS];
+    struct { double roll, pitch, clear; } horizon[2 * HORIZONS_EACH];
+    /// How far (radians) the camera's roll may be from a horizon's for it to count.
+    double horizonReach;
+} Scene;
+
+/// How well each line points at `v` (1: exactly; 0: past what it's allowed), times what it counts.
+static void toward(const Scene *s, const float v[3], float share, float *restrict out) {
+    const int n = s->count;
+    const float vx = v[0], vy = v[1], vz = v[2];
+    for (int i = 0; i < n; i++) {
+        const float dx = vx - s->mx[i] * vz, dy = vy - s->my[i] * vz, c = s->ux[i] * dy - s->uy[i] * dx;
+        float fit = 1 - c * c / (dx * dx + dy * dy + 1e-12f) * s->inverse[i];
+        fit = fit > 0 ? fit : 0;
+        out[i] = share * s->weight[i] * fit * fit;
+    }
+}
+
+/// How much of the picture's lines a camera turned by `roll` and looking down by `pitch` (radians) explains.
+static double explain(const Scene *s, double roll, double pitch) {
+#pragma clang fp reassociate(on)
+    enum { DIRECTIONS = 45 };       // every 2° of the quarter turn two level directions at right angles can take
+    float up[KEPT_SEGMENTS], one[KEPT_SEGMENTS], two[KEPT_SEGMENTS];
+    const int n = s->count;
+    const float cr = (float)cos(roll), sr = (float)sin(roll), cp = (float)cos(pitch), sp = (float)sin(pitch);
+    // Down, level along the picture, and level into it, in the picture's own directions (right, down, away).
+    const float down[3] = { sr * cp, cr * cp, sp }, side[3] = { cr, -sr, 0 }, ahead[3] = { -sr * sp, -cr * sp, cp };
+    toward(s, down, 1, up);
+    float uprights = 0, level = 0;
+    for (int i = 0; i < n; i++) uprights += up[i];
+    for (int j = 0; j < DIRECTIONS; j++) {
+        const float c = (float)cos(j * M_PI_2 / DIRECTIONS), q = (float)sin(j * M_PI_2 / DIRECTIONS);
+        const float a[3] = { c * side[0] + q * ahead[0], c * side[1] + q * ahead[1], c * side[2] + q * ahead[2] };
+        const float b[3] = { c * ahead[0] - q * side[0], c * ahead[1] - q * side[1], c * ahead[2] - q * side[2] };
+        toward(s, a, 0.6f, one);
+        toward(s, b, 0.6f, two);
+        // (A line counts once, as whichever it fits best.)
+        float sum = 0;
+        for (int i = 0; i < n; i++) { const float more = (one[i] > two[i] ? one[i] : two[i]) - up[i]; sum += more > 0 ? more : 0; }
+        if (sum > level) level = sum;
+    }
+    double horizon = 0;
+    for (int i = 0; i < s->horizons; i++) {
+        const double r = (roll - s->horizon[i].roll) / s->horizonReach, p = (pitch - s->horizon[i].pitch) / (3 * RADIANS);
+        horizon = fmax(horizon, s->horizon[i].clear * (1 - r * r - p * p));
+    }
+    // Pictures are mostly held about level, and looked along: what little that tells decides between equals.
+    return uprights + level + 4 * horizon - 0.05 * fabs(roll) / RADIANS - 0.02 * fabs(pitch) / RADIANS;
+}
+
+int iv_level(const uint8_t *gray, const uint8_t *warm, int width, int height, double focal, IVLevel *level) {
+    if (!gray || !level || width < 48 || height < 48) return 0;
+    const int w = width, h = height;
+    const double side = w > h ? w : h;
+    if (!(focal > 0)) focal = 0.75 * side;
+    Segment *lines = malloc(sizeof(Segment) * MOST_SEGMENTS);
+    Scene *s = calloc(1, sizeof(Scene));
+    int answer = 0;
+    if (!lines || !s) goto done;
+    const int found = find_segments(gray, w, h, lines);
+    if (found < 0) goto done;
+    s->count = found < KEPT_SEGMENTS ? found : KEPT_SEGMENTS;
+    for (int i = 0; i < s->count; i++) {
+        const Segment *l = lines + i;
+        s->mx[i] = (float)(((l->x0 + l->x1) / 2 - w / 2.0) / focal);
+        s->my[i] = (float)(((l->y0 + l->y1) / 2 - h / 2.0) / focal);
+        const double dx = l->x1 - l->x0, dy = l->y1 - l->y0, d = hypot(dx, dy);
+        s->ux[i] = (float)(dx / d);
+        s->uy[i] = (float)(dy / d);
+        s->weight[i] = (float)(l->length / side);
+        const double reach = hypot(1.6 * RADIANS, 1.2 / l->length);
+        s->inverse[i] = (float)(1 / (reach * reach));
+    }
+    for (int plane = 0; plane < (warm ? 2 : 1); plane++) {
+        Horizon seen[HORIZONS_EACH];
+        const int m = find_horizons(plane ? warm : gray, w, h, seen);
+        for (int i = 0; i < m; i++) {
+            s->horizon[s->horizons].roll = seen[i].roll;
+            s->horizon[s->horizons].pitch = -atan((seen[i].y - h / 2.0) * cos(seen[i].roll) / focal);
+            s->horizon[s->horizons++].clear = seen[i].clear;
+        }
+    }
+    if (!s->count && !s->horizons) goto done;
+
+    // Every half degree of turn, each with the pitch that suits it best.
+    enum { ROLLS = 81, PITCHES = 31 };
+    double best[ROLLS], top = -1e9, roll = 0, pitch = 0, other = -1e9;
+    s->horizonReach = 0.9 * RADIANS;
+    for (int i = 0; i < ROLLS; i++) {
+        best[i] = -1e9;
+        for (int j = 0; j < PITCHES; j++) {
+            const double e = explain(s, (-20 + i * 0.5) * RADIANS, (-45 + j * 3) * RADIANS);
+            if (e > best[i]) best[i] = e;
+            if (e > top) { top = e; roll = -20 + i * 0.5; pitch = -45 + j * 3; }
+        }
+    }
+    for (int i = 0; i < ROLLS; i++) if (fabs(-20 + i * 0.5 - roll) > 1.6) other = fmax(other, best[i]);
+
+    // Then to a tenth around the best, by the lines that fit it closely; a clear horizon has the last word.
+    s->horizonReach = 0.4 * RADIANS;
+    for (int i = 0; i < s->count; i++) {
+        const double reach = hypot(0.8 * RADIANS, 1.0 / lines[i].length);
+        s->inverse[i] = (float)(1 / (reach * reach));
+    }
+    double close = -1e9;
+    for (int i = -10; i <= 10; i++) for (int j = -6; j <= 6; j++) {
+        const double e = explain(s, (roll + i * 0.1) * RADIANS, (pitch + j * 0.5) * RADIANS);
+        if (e > close) { close = e; level->degrees = roll + i * 0.1; level->pitch = pitch + j * 0.5; }
+    }
+    level->margin = top - other;
+    answer = 1;
+done:
+    free(lines); free(s);
+    return answer;
 }

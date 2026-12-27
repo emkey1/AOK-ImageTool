@@ -613,7 +613,7 @@ final class IntelligenceModel {
         let edits = viewer.currentEdits
         withBusy("Finding the horizon…") { [weak self] in
             guard let self, let proxy = await beforeCropProxy(d, edits: edits),
-                  let angle = await VisionServices.straightenAngle(proxy) else {
+                  let angle = await VisionServices.straightenAngle(proxy, focal: VisionServices.focal(of: d, edits: edits, in: proxy)) else {
                 self?.viewer?.showToast("No clear horizon or upright lines to level by", systemImage: "level")
                 return
             }

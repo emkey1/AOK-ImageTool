@@ -1,5 +1,6 @@
 #if DEBUG
 import AppKit
+import os
 import AVFoundation
 import Vision
 import CoreImage
@@ -4773,6 +4774,376 @@ enum SelfTest {
 
     /// Extend on an HDR photo: the photo folded into an ordinary picture comes back as it was, to the step eight
     /// bits allow, with its colors as they were. (`AOK_SELFTEST_ONLY=extendhdr` runs just these.)
+    /// Generate's finished fill is given the photo's fine texture at the photo's own size (`ExtendRenderer.textured`):
+    /// a made photo of fine grain, extended to the right with a fill made at a quarter of its size (the grain
+    /// averages away there, as a lawn's did in the report of 2026-12-20).
+    private static func extendTextureChecks(out: URL) async {
+        let pw = 1600, ph = 1200, sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        var px = [UInt8](repeating: 255, count: pw * ph * 4)
+        var seed: UInt64 = 0x2545F4914F6CDD1D
+        for i in 0..<(pw * ph) {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let v = Int((seed >> 33) % 25) - 12
+            // (Its outermost two columns lighter, as a photo's are where it was resampled.)
+            let edge = i % pw >= pw - 2 ? 14 : 0
+            px[i * 4] = UInt8(70 + v + edge); px[i * 4 + 1] = UInt8(130 + v + edge); px[i * 4 + 2] = UInt8(60 + v / 2 + edge)
+        }
+        let url = out.appendingPathComponent("texture-grain.png")
+        guard let made = RGBABitmap(width: pw, height: ph, pixels: px).makeImage(space: sRGB),
+              (try? ImageWriter.write(made, to: url, format: .png, quality: 1, sourceProperties: [:], metadata: .keepAll)) != nil,
+              let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false) else { return check(false, "a made photo of fine grain") }
+        var e = EditState()
+        e.crop = CGRect(x: 0, y: 0, width: 1.3, height: 1)
+        // The fill at a quarter of the size: the photo, smooth there, and what's new a little darker than its mean
+        // color, with a band just inside the photo's edge (which Generate redraws) going over from one to the other.
+        let fw = 520, fh = 300
+        var small = RGBABitmap(width: 400, height: 300)
+        small.draw(photo.cgImage, topLeftRect: CGRect(x: 0, y: 0, width: 400, height: 300), space: sRGB, quality: .high)
+        var filling = RGBABitmap(width: fw, height: fh)
+        for i in 0..<(fw * fh) {
+            let t = min(max(Double(i % fw - 392) / 8, 0), 1), darker = UInt8((10 * t).rounded())
+            filling.pixels[i * 4] = 70 - darker; filling.pixels[i * 4 + 1] = 130 - darker; filling.pixels[i * 4 + 2] = 60 - darker / 2; filling.pixels[i * 4 + 3] = 255
+        }
+        guard let original = small.makeImage(space: sRGB) else { return check(false, "a quarter-size photo") }
+        guard let inner = original.cropping(to: CGRect(x: 0, y: 0, width: 392, height: 300)) else { return check(false, "a quarter-size photo") }
+        filling.draw(inner, topLeftRect: CGRect(x: 0, y: 0, width: 392, height: 300), space: sRGB, quality: .none)
+        guard let fill = filling.makeImage(space: sRGB) else { return check(false, "a quarter-size fill") }
+        let finished = await ExtendRenderer.textured(fill, original: original, origin: .zero, band: 8, decoded: photo, edits: e,
+                                                     canvas: e.crop!, content: nil)
+        let cw = Int((1.3 * Double(pw)).rounded())
+        guard finished.width == cw, finished.height == ph else {
+            return check(false, "Extend's finished fill is made at the photo's own size (\(finished.width)×\(finished.height), not \(cw)×\(ph))")
+        }
+        func green(_ image: CGImage) -> [UInt8] {
+            var b = RGBABitmap(width: cw, height: ph)
+            b.draw(image, topLeftRect: CGRect(x: 0, y: 0, width: cw, height: ph), space: sRGB, quality: .high)
+            return (0..<(cw * ph)).map { b.pixels[$0 * 4 + 1] }
+        }
+        let after = green(finished), before = green(fill)
+        func grain(_ g: [UInt8], _ x0: Int, _ x1: Int) -> Double {
+            var sum = 0.0, n = 0.0
+            for y in stride(from: 100, to: ph - 100, by: 2) { for x in x0..<x1 { sum += abs(Double(g[y * cw + x + 1]) - Double(g[y * cw + x])); n += 1 } }
+            return sum / n
+        }
+        let own = grain(after, 1250, 1550), new = grain(after, 1700, 2000), was = grain(before, 1700, 2000)
+        check(new > 0.6 * own && was < 0.3 * own,
+              String(format: "Extend's new area takes the photo's fine grain at full size (%.1f against the photo's %.1f; enlarged alone, %.1f)", new, own, was))
+        // No line where the photo ends (its lighter outermost columns not taken as texture): each column's mean
+        // against its neighbors' three away, at the edge and, for how much the grain alone makes that wander, away
+        // from it on both sides.
+        let c: [Double] = (0..<cw).map { x in var s = 0.0; for y in 100..<(ph - 100) { s += Double(after[y * cw + x]) }; return s / Double(ph - 200) }
+        func off(_ x: Int) -> Double { abs(c[x] - (c[x - 3] + c[x + 3]) / 2) }
+        let line = (1590...1610).map(off).max() ?? 0
+        let wander = (Array(1200..<1560) + Array(1640..<2000)).map(off).max() ?? 0
+        check(line <= wander + 0.25, String(format: "no line where the photo ends in Extend's finished fill (a column off its neighbors by %.2f of 255 there, %.2f elsewhere)", line, wander))
+
+        // The finished fill is drawn at its own size: a 5,000 px fill of one-pixel gray stripes, stored as the app
+        // stores fills, under a photo extended to 5,000 px and rendered whole. (Read as a 4,096 px thumbnail, as
+        // until 2026-12-21, the stripes average away: a lawn's fine contrast went that way.)
+        let bw = 4000, bh = 400, fw2 = 5000
+        var stripes = RGBABitmap(width: fw2, height: bh), plainPhoto = RGBABitmap(width: bw, height: bh)
+        for i in 0..<(fw2 * bh) { let v: UInt8 = (i % fw2) % 2 == 0 ? 80 : 176; stripes.pixels[i * 4] = v; stripes.pixels[i * 4 + 1] = v; stripes.pixels[i * 4 + 2] = v; stripes.pixels[i * 4 + 3] = 255 }
+        for i in 0..<(bw * bh) { plainPhoto.pixels[i * 4] = 128; plainPhoto.pixels[i * 4 + 1] = 128; plainPhoto.pixels[i * 4 + 2] = 128; plainPhoto.pixels[i * 4 + 3] = 255 }
+        let bigURL = out.appendingPathComponent("texture-big.png")
+        guard let stripeImage = stripes.makeImage(space: sRGB), let plainImage = plainPhoto.makeImage(space: sRGB),
+              (try? ImageWriter.write(plainImage, to: bigURL, format: .png, quality: 1, sourceProperties: [:], metadata: .keepAll)) != nil,
+              let big = try? ImageDecoder.decode(url: bigURL, page: 0, allowHDR: false),
+              let stored = try? ExtendFillStore.save(stripeImage) else { return check(false, "a striped 5,000 px fill, stored") }
+        var wide = EditState()
+        wide.crop = CGRect(x: 0, y: 0, width: 1.25, height: 1)
+        wide.extendFill = ExtendFill(path: stored, canvas: wide.crop!)
+        guard let shown = await EditRenderer.shared.render(big, edits: wide, maxDimension: nil)?.image, shown.width == fw2 else {
+            return check(false, "a photo extended by a 5,000 px fill, rendered whole")
+        }
+        var seenStripes = RGBABitmap(width: fw2, height: bh)
+        seenStripes.draw(shown, topLeftRect: CGRect(x: 0, y: 0, width: fw2, height: bh), space: sRGB, quality: .none)
+        var step = 0.0, n = 0.0
+        for y in stride(from: 50, to: bh - 50, by: 10) { for x in 4200..<4900 { step += abs(Double(seenStripes.pixels[(y * fw2 + x + 1) * 4]) - Double(seenStripes.pixels[(y * fw2 + x) * 4])); n += 1 } }
+        check(step / n > 0.6 * 96, String(format: "Extend's fill is drawn at its own size (one-pixel stripes %.0f of 255 apart where they were 96)", step / n))
+    }
+
+    /// An HDR picture with nothing brighter than white, saved. (Also in `AOK_SELFTEST_ONLY=sketch`: a sketch of an HDR
+    /// photo is one.)
+    private static func whiteOnlySaveChecks(out: URL) {
+        // HDR (PQ) with nothing brighter than white, as an HDR photo in black and white or as a pencil sketch: white,
+        // and Display P3's red (outside sRGB). An ordinary picture in every format, white still white and red still
+        // red. (As a gain map, its white was 0.73 where the gain map isn't applied.)
+        let p3 = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3)!
+        let white = CIImage(color: CIColor(red: 1, green: 1, blue: 1, alpha: 1, colorSpace: p3)!).cropped(to: CGRect(x: 0, y: 0, width: 32, height: 48))
+        let red = CIImage(color: CIColor(red: 1, green: 0, blue: 0, alpha: 1, colorSpace: p3)!).cropped(to: CGRect(x: 32, y: 0, width: 32, height: 48))
+        if let plain = ImageDecoder.ciContext.createCGImage(red.composited(over: white), from: CGRect(x: 0, y: 0, width: 64, height: 48), format: .RGBAh,
+                                                            colorSpace: CGColorSpace(name: CGColorSpace.itur_2100_PQ)!) {
+            var results: [String] = []
+            var fine = ImageDecoder.isHDR(plain)
+            for format in [ExportFormat.jpeg, .heic, .png] {
+                let url = out.appendingPathComponent("white-only.\(format.fileExtension)")
+                try? ImageWriter.write(plain, to: url, format: format, quality: 0.95, sourceProperties: [:], metadata: .removeAll)
+                let src = CGImageSourceCreateWithURL(url as CFURL, nil)
+                let gain = src.flatMap { CGImageSourceCopyAuxiliaryDataInfoAtIndex($0, 0, kCGImageAuxiliaryDataTypeISOGainMap) } != nil
+                guard let read = src.flatMap({ CGImageSourceCreateImageAtIndex($0, 0, nil) }) else { fine = false; continue }
+                // (As ImageIO hands it to an app that doesn't ask for HDR, read in Display P3.)
+                var px = [Float](repeating: 0, count: 8)
+                for (i, x) in [16, 48].enumerated() {
+                    var one = [Float](repeating: 0, count: 4)
+                    ImageDecoder.ciContext.render(CIImage(cgImage: read), toBitmap: &one, rowBytes: 16, bounds: CGRect(x: x, y: 24, width: 1, height: 1),
+                                                  format: .RGBAf, colorSpace: CGColorSpace(name: CGColorSpace.displayP3)!)
+                    px.replaceSubrange(i * 4..<i * 4 + 4, with: one)
+                }
+                let ok = !gain && !ImageDecoder.isHDR(read) && min(px[0], px[1], px[2]) > 0.97 && px[4] > 0.95 && px[5] < 0.06 && px[6] < 0.06
+                fine = fine && ok
+                results.append(String(format: "%@: gain map %@, white %.2f, red %.2f %.2f %.2f (%d bits, %@, headroom %.1f)", format.fileExtension, gain ? "yes" : "no", min(px[0], px[1], px[2]), px[4], px[5], px[6],
+                                          read.bitsPerComponent, (read.colorSpace?.name as String?) ?? "?", read.contentHeadroom))
+            }
+            check(fine, "HDR with nothing brighter than white is written as an ordinary picture, white still white (JPEG, HEIC, PNG)")
+            if !fine { print("    (" + results.joined(separator: "; ") + ")") }
+        }
+    }
+
+    /// Pencil Sketch and Colored Pencil (`PencilSketch`), on a made photo: a light gray left half with a thin dark
+    /// line down it, a darker right half, and on it a red square and a dark one. (`AOK_SELFTEST_ONLY=sketch` runs just these.)
+    private static func pencilSketchChecks(out: URL) async {
+        let pw = 1600, ph = 1200, sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        var made = RGBABitmap(width: pw, height: ph)
+        for y in 0..<ph {
+            for x in 0..<pw {
+                var c: (UInt8, UInt8, UInt8) = x < 800 ? (225, 225, 225) : (150, 150, 150)
+                if (396..<404).contains(x) { c = (40, 40, 40) }
+                if (1000..<1400).contains(x), (300..<700).contains(y) { c = (200, 50, 50) }
+                if (1000..<1400).contains(x), (800..<1100).contains(y) { c = (50, 50, 50) }
+                let i = (y * pw + x) * 4
+                made.pixels[i] = c.0; made.pixels[i + 1] = c.1; made.pixels[i + 2] = c.2; made.pixels[i + 3] = 255
+            }
+        }
+        // (A see-through corner in a second copy.)
+        var holed = made
+        for y in 0..<300 { for x in 0..<300 { for k in 0..<4 { holed.pixels[(y * pw + x) * 4 + k] = 0 } } }
+        func opened(_ b: RGBABitmap, _ name: String) -> DecodedImage? {
+            let url = out.appendingPathComponent(name)
+            guard let image = b.makeImage(space: sRGB),
+                  (try? ImageWriter.write(image, to: url, format: .png, quality: 1, sourceProperties: [:], metadata: .keepAll)) != nil else { return nil }
+            return try? ImageDecoder.decode(url: url, page: 0, allowHDR: false)
+        }
+        guard let photo = opened(made, "sketch-made.png"), let cut = opened(holed, "sketch-holed.png") else { return check(false, "a made photo to draw") }
+        func drawn(_ preset: FilterPreset, _ size: CGFloat?, of picture: DecodedImage, edits: EditState = EditState()) -> RGBABitmap? {
+            var e = edits
+            e.filter = preset
+            guard let shown = EditRenderer.shared.renderSync(picture, edits: e, maxDimension: size)?.image else { return nil }
+            var b = RGBABitmap(width: shown.width, height: shown.height)
+            b.draw(shown, topLeftRect: CGRect(x: 0, y: 0, width: shown.width, height: shown.height), space: sRGB, quality: .none)
+            return b
+        }
+        var cropped = EditState()
+        cropped.crop = CGRect(x: 0.5, y: 0.25, width: 0.25, height: 0.5)
+        var half = EditState()
+        half.filterIntensity = 0.5
+        let before = PencilSketch.drawings.made
+        guard let small = drawn(.pencil, 800, of: photo), let full = drawn(.pencil, nil, of: photo), let part = drawn(.pencil, nil, of: photo, edits: cropped),
+              drawn(.pencil, nil, of: photo, edits: half) != nil else { return check(false, "the made photo drawn in pencil") }
+        let once = PencilSketch.drawings.made - before
+        guard let colored = drawn(.coloredPencil, nil, of: photo), let seeThrough = drawn(.pencil, nil, of: cut) else { return check(false, "the made photo drawn in colored pencil") }
+        // (Means over a block, in the full picture's pixels, 0…1.)
+        func mean(_ b: RGBABitmap, _ x: Range<Int>, _ y: Range<Int>, _ ch: Int) -> Double {
+            var s = 0.0
+            for yy in y { for xx in x { s += Double(b.pixels[(yy * b.width + xx) * 4 + ch]) } }
+            return s / Double(x.count * y.count) / 255
+        }
+        func spread(_ b: RGBABitmap, _ x: Range<Int>, _ y: Range<Int>) -> Double {
+            let m = mean(b, x, y, 1)
+            var s = 0.0
+            for yy in y { for xx in x { let v = Double(b.pixels[(yy * b.width + xx) * 4 + 1]) / 255 - m; s += v * v } }
+            return (s / Double(x.count * y.count)).squareRoot()
+        }
+        // Tones as a drawing has them: paper, gray, dark, and strokes with paper between them.
+        let light = mean(full, 100..<300, 200..<1000, 1), gray = mean(full, 840..<960, 200..<1000, 1), dark = mean(full, 1060..<1340, 860..<1040, 1)
+        let tint = abs(mean(full, 100..<300, 200..<1000, 0) - mean(full, 100..<300, 200..<1000, 2)), strokes = spread(full, 840..<960, 200..<1000)
+        check(light > gray + 0.08 && gray > dark + 0.15 && light > 0.85 && tint < 0.06,
+              String(format: "Pencil Sketch draws light, gray and dark places in their order on white paper (%.2f, %.2f, %.2f; red and blue apart by %.2f)", light, gray, dark, tint))
+        check(strokes > 0.05, String(format: "Pencil Sketch shades with strokes, not an even gray (an even gray place varies by %.3f)", strokes))
+        let line = mean(full, 397..<403, 200..<1000, 1)
+        check(line < light - 0.3, String(format: "Pencil Sketch draws a thin line (%.2f against the paper's %.2f)", line, light))
+        // One drawing for every size, for a crop and for another Intensity.
+        check(once == 1, "Pencil Sketch draws a picture once, for the window, full size, a crop and half Intensity (drawn \(once) times)")
+        // The same strokes at half size: the full picture's shading halved, against the small one's (how alike they
+        // vary, 1 being the same). Two different drawings of this photo come to about 0.
+        var a = [Double](), c = [Double]()
+        for y in 100..<500 {
+            for x in 420..<480 {
+                a.append(mean(full, (2 * x)..<(2 * x + 2), (2 * y)..<(2 * y + 2), 1))
+                c.append(Double(small.pixels[(y * small.width + x) * 4 + 1]) / 255)
+            }
+        }
+        let ma = a.reduce(0, +) / Double(a.count), mc = c.reduce(0, +) / Double(c.count)
+        var ab = 0.0, aa = 0.0, bb = 0.0
+        for i in a.indices { ab += (a[i] - ma) * (c[i] - mc); aa += (a[i] - ma) * (a[i] - ma); bb += (c[i] - mc) * (c[i] - mc) }
+        let alike = ab / max((aa * bb).squareRoot(), 1e-9)
+        check(small.width == 800 && alike > 0.8, String(format: "Pencil Sketch draws the same strokes at half size and at full size (alike %.2f)", alike))
+        var off = 0
+        for y in 0..<part.height { for x in 0..<part.width { off = max(off, abs(Int(part.pixels[(y * part.width + x) * 4 + 1]) - Int(full.pixels[((y + 300) * pw + x + 800) * 4 + 1]))) } }
+        check(part.width == 400 && part.height == 600 && off <= 2, "a cropped Pencil Sketch is that part of the whole one (\(part.width)×\(part.height), at most \(off) of 255 apart)")
+        // Closer than it was drawn (a 48 MP photo at full size) it has finer grain, and the same tones: the window's
+        // picture doesn't change when the full-size one takes its place.
+        let close = PencilSketch.Model(picture: CIImage(cgImage: photo.cgImage), unit: 0.8, keeps: false)
+        for kind in [false, true] {
+            guard let d = PencilSketch.drawings.drawing(of: close, colored: kind) else { check(false, "a drawing to look at closely"); continue }
+            func tones(_ scale: Int) -> [Double] {
+                [(840, 200), (840, 700), (1060, 860), (1100, 400)].map { x, y in
+                    let n = 160 * scale
+                    var b = [UInt8](repeating: 0, count: n * n * 4)
+                    guard iv_drawing_render(d.strokes, Int32(pw * scale), Int32(ph * scale), Int32(x * scale), Int32(y * scale), Int32(n), Int32(n), &b, Int32(n * 4)) != 0 else { return -1 }
+                    return stride(from: 1, to: b.count, by: 4).reduce(0.0) { $0 + Double(b[$1]) } / Double(n * n) / 255
+                }
+            }
+            let near = tones(4), usual = tones(1), apart = zip(near, usual).map { abs($0 - $1) }.max() ?? 1
+            check(apart < 0.035, String(format: "%@ keeps its tones four times the size it was drawn (at most %.3f apart)", kind ? "Colored Pencil" : "Pencil Sketch", apart))
+        }
+        // Made again from nothing, the same drawing to the last pixel (strokes are laid on every core at once).
+        let model = PencilSketch.Model(picture: CIImage(cgImage: photo.cgImage), unit: 0.8, keeps: true)
+        func bytes(_ d: PencilSketch.Drawing?) -> [UInt8] {
+            var b = [UInt8](repeating: 0, count: pw * ph * 4)
+            guard let d, iv_drawing_render(d.strokes, Int32(pw), Int32(ph), 0, 0, Int32(pw), Int32(ph), &b, Int32(pw * 4)) != 0 else { return [] }
+            return b
+        }
+        for kind in [false, true] {
+            let first = PencilSketch.Drawings().drawing(of: model, colored: kind), second = PencilSketch.Drawings().drawing(of: model, colored: kind)
+            let one = bytes(first)
+            check(!one.isEmpty && one == bytes(second), "\(kind ? "Colored Pencil" : "Pencil Sketch") made twice is the same drawing (\(first?.count ?? 0) and \(second?.count ?? 0) strokes)")
+        }
+        // Colored Pencil keeps the red square red; Pencil Sketch draws it gray.
+        let red = (mean(colored, 1040..<1360, 340..<660, 0), mean(colored, 1040..<1360, 340..<660, 1))
+        let plain = (mean(full, 1040..<1360, 340..<660, 0), mean(full, 1040..<1360, 340..<660, 1))
+        check(red.0 > red.1 + 0.2 && abs(plain.0 - plain.1) < 0.05,
+              String(format: "Colored Pencil keeps the photo's colors (a red square's red %.2f, green %.2f; in Pencil Sketch %.2f, %.2f)", red.0, red.1, plain.0, plain.1))
+        let clear = mean(seeThrough, 20..<280, 20..<280, 3), solid = mean(seeThrough, 500..<700, 500..<700, 3)
+        check(clear < 0.01 && solid > 0.99, String(format: "Pencil Sketch leaves a see-through part see-through (alpha %.2f there, %.2f elsewhere)", clear, solid))
+
+        // What tells the Adjust panel that its previews are out of date says the same for the same edits, however often
+        // it's asked (it didn't: they were made again for as long as the panel was open), and not for others.
+        var many = EditState()
+        many.exposure = 0.3; many.temperature = -0.3; many.tint = 0.45; many.sharpness = 0.7; many.noiseReduction = 0.9; many.vignette = 0.2; many.autoEnhance = true
+        var more = many
+        more.exposure = 0.31
+        // (The order comes from where in memory each is written, so something else is put there in between.)
+        var prints = Set<Data?>(), unordered = Set<Data?>(), between: [[Int]] = []
+        for i in 0..<400 {
+            prints.insert(many.fingerprint)
+            unordered.insert(try? JSONEncoder().encode(many))
+            between.append([Int](repeating: i, count: 16 + i % 160))
+        }
+        let plainly = unordered.count + between.count - 400
+        check(prints.count == 1 && prints.first != nil && more.fingerprint != many.fingerprint,
+              "the same edits always have the same fingerprint (\(prints.count) in 400; written without an order, \(plainly)), and others another")
+        // Many wanted at once, as when a slider is dragged with Adjust open: the window's picture, the filters' tiles
+        // and a save, more of them than there are threads. (It once stopped for good: a drawing being made inside a
+        // render waited for Vision to find faces, Vision for a thread, and every thread for that render to end.)
+        var few = RGBABitmap(width: 640, height: 480)
+        for y in 0..<480 { for x in 0..<640 { for k in 0..<4 { few.pixels[(y * 640 + x) * 4 + k] = made.pixels[(y * 5 / 2 * pw + x * 5 / 2) * 4 + k] } } }
+        guard let little = opened(few, "sketch-little.png") else { return check(false, "a small made photo to draw") }
+        let wanted = 60, done = OSAllocatedUnfairLock(initialState: 0), missed = PencilSketch.unanswered.withLock { $0 }
+        for i in 0..<wanted {
+            var e = EditState()
+            e.exposure = Double(i % 12) * 0.05
+            let edits = e
+            Task.detached(priority: i % 2 == 0 ? .userInitiated : .utility) {
+                if i % 4 == 3 {
+                    _ = EditRenderer.shared.presetPreviews(little, edits: edits, size: 150)
+                } else {
+                    var e = edits
+                    e.filter = i % 4 == 1 ? .coloredPencil : .pencil
+                    _ = EditRenderer.shared.renderSync(little, edits: e, maxDimension: i % 4 == 0 ? 150 : 620)
+                }
+                done.withLock { $0 += 1 }
+            }
+        }
+        let start = Date()
+        // (Watched from a thread of its own: were they stuck, nothing on Swift's threads would run again.)
+        let finished = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
+            Thread.detachNewThread {
+                while done.withLock({ $0 }) < wanted {
+                    if Date().timeIntervalSince(start) > 60 {
+                        print("  ✗ \(wanted) drawings wanted at once: stuck with \(done.withLock { $0 }) made after a minute")
+                        exit(1)
+                    }
+                    Thread.sleep(forTimeInterval: 0.05)
+                }
+                c.resume(returning: true)
+            }
+        }
+        check(finished, String(format: "%d pictures and tiles drawn at once all get done (%.1f s; Vision too late for %d)", wanted, Date().timeIntervalSince(start), PencilSketch.unanswered.withLock { $0 } - missed))
+    }
+
+    /// Extend's sample area (`EditState.extendSample`): a made photo grainy on its left half and smooth on its right,
+    /// the same color, extended to the right. Copied from the whole photo the new area is smooth (what's beside it);
+    /// from a sample on the left half, grainy. Match Photo's fill and the texture step Generate's fill is finished
+    /// with are both checked; and the sample turns and flips with the picture.
+    private static func extendSampleChecks(out: URL) async {
+        var e = EditState()
+        e.extendSample = CGRect(x: 0.1, y: 0.2, width: 0.3, height: 0.4)
+        e.rotate(clockwise: true)
+        let turned = e.extendSample
+        e.rotate(clockwise: false)
+        e.flip(horizontal: true)
+        check(turned.map { abs($0.minX - 0.4) < 1e-9 && abs($0.minY - 0.1) < 1e-9 && abs($0.width - 0.4) < 1e-9 } == true
+              && e.extendSample.map { abs($0.minX - 0.6) < 1e-9 && abs($0.minY - 0.2) < 1e-9 } == true,
+              "Extend's sample area turns and flips with the picture")
+        e = EditState()
+        e.crop = CGRect(x: 0, y: 0, width: 1.3, height: 1)
+        e.extendSample = CGRect(x: 0.1, y: 0.1, width: 0.3, height: 0.3)
+        check(e.extendSourceKey != EditState().extendSourceKey && e.shown.extendSample != nil,
+              "a sample area is part of what a generated fill is made of (its cache key) and is kept")
+        var inside = e
+        inside.crop = CGRect(x: 0.1, y: 0.1, width: 0.5, height: 0.5)
+        check(inside.shown.extendSample == nil, "a crop inside the photo keeps no sample area")
+
+        let pw = 1600, ph = 1200, sRGB = CGColorSpace(name: CGColorSpace.sRGB)!
+        var px = [UInt8](repeating: 255, count: pw * ph * 4)
+        var seed: UInt64 = 0x9E3779B97F4A7C15
+        for i in 0..<(pw * ph) {
+            seed = seed &* 6364136223846793005 &+ 1442695040888963407
+            let v = i % pw < pw / 2 ? Int((seed >> 33) % 61) - 30 : 0
+            px[i * 4] = UInt8(90 + v); px[i * 4 + 1] = UInt8(120 + v); px[i * 4 + 2] = UInt8(150 + v)
+        }
+        let url = out.appendingPathComponent("sample-halves.png")
+        guard let made = RGBABitmap(width: pw, height: ph, pixels: px).makeImage(space: sRGB),
+              (try? ImageWriter.write(made, to: url, format: .png, quality: 1, sourceProperties: [:], metadata: .keepAll)) != nil,
+              let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false) else { return check(false, "a made photo, half grainy") }
+        /// How grainy the new area of `image` (the whole canvas) is, well away from the photo's edge.
+        func grain(_ image: CGImage) -> Double {
+            let w = image.width, h = image.height
+            var b = RGBABitmap(width: w, height: h)
+            b.draw(image, topLeftRect: CGRect(x: 0, y: 0, width: w, height: h), space: sRGB, quality: .none)
+            var sum = 0.0, n = 0.0
+            for y in stride(from: h / 8, to: h * 7 / 8, by: 2) {
+                for x in (w * 85 / 100)..<(w * 97 / 100) { sum += abs(Double(b.pixels[(y * w + x + 1) * 4 + 1]) - Double(b.pixels[(y * w + x) * 4 + 1])); n += 1 }
+            }
+            return sum / max(n, 1)
+        }
+        var whole = e
+        whole.extendSample = nil
+        guard let plain = try? await ExtendRenderer.makeFill(photo, edits: whole), let sampled = try? await ExtendRenderer.makeFill(photo, edits: e)
+        else { return check(false, "Match Photo's fills, with and without a sample area") }
+        let (gPlain, gSampled) = (grain(plain.fill), grain(sampled.fill))
+        check(gPlain < 3 && gSampled > 10,
+              String(format: "Match Photo copies only from the sample area (the new area's grain %.1f from a grainy sample, %.1f from the whole photo)", gSampled, gPlain))
+
+        // The texture step: a fill a quarter of the size, the photo smooth there and the new area its color.
+        let fw = 520, fh = 300
+        var small = RGBABitmap(width: 400, height: 300)
+        small.draw(photo.cgImage, topLeftRect: CGRect(x: 0, y: 0, width: 400, height: 300), space: sRGB, quality: .high)
+        var filling = RGBABitmap(width: fw, height: fh)
+        for i in 0..<(fw * fh) { filling.pixels[i * 4] = 90; filling.pixels[i * 4 + 1] = 120; filling.pixels[i * 4 + 2] = 150; filling.pixels[i * 4 + 3] = 255 }
+        guard let original = small.makeImage(space: sRGB), let inner = original.cropping(to: CGRect(x: 0, y: 0, width: 392, height: 300))
+        else { return check(false, "a quarter-size photo") }
+        filling.draw(inner, topLeftRect: CGRect(x: 0, y: 0, width: 392, height: 300), space: sRGB, quality: .none)
+        guard let fill = filling.makeImage(space: sRGB) else { return check(false, "a quarter-size fill") }
+        let anywhere = await ExtendRenderer.textured(fill, original: original, origin: .zero, band: 8, decoded: photo, edits: e,
+                                                     canvas: e.crop!, content: nil)
+        let fromSample = await ExtendRenderer.textured(fill, original: original, origin: .zero, band: 8, decoded: photo, edits: e,
+                                                       canvas: e.crop!, content: nil, sample: e.extendSample)
+        let (tAnywhere, tSample) = (grain(anywhere), grain(fromSample))
+        check(anywhere.width > fill.width && tAnywhere < 3 && tSample > 10,
+              String(format: "Generate's texture comes only from the sample area (the new area's grain %.1f from a grainy sample, %.1f from the whole photo)", tSample, tAnywhere))
+    }
+
     private static func extendHDRChecks(out: URL) async {
         guard let wide = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return check(false, "color spaces") }
         check(HighlightFold.isAvailable, "the kernels that fold an HDR picture are in the app")
@@ -7206,7 +7577,8 @@ enum SelfTest {
         }
         check(ok, "straighten measures a horizon's tilt: " + results.joined(separator: ", "))
         if let bird = decodedByName["Hummingbird.heic"] {
-            check(VisionServices.tiltFromLines(bird.cgImage) == nil, "no straight lines in a photo of a bird and flowers, so no false horizon")
+            let turn = await VisionServices.straightenAngle(bird.cgImage)
+            check(turn.map { abs($0) < 0.5 } ?? true, "a photo of a bird and flowers isn't turned (\(turn.map { String(format: "%.1f°", $0) } ?? "nothing to go by"))")
         }
         // A room: plumb door frames, and a long counter receding at 7° (perspective, not a tilted camera).
         func room(roll: Double, keystone: Double, counter: Double?) -> CGImage {
@@ -7252,6 +7624,91 @@ enum SelfTest {
             ctx.move(to: CGPoint(x: 0, y: 250)); ctx.addLine(to: CGPoint(x: 900, y: 250 - 900 * tan(4 * Double.pi / 180))); ctx.strokePath()
             return ctx.makeImage()!
         }()
+        // A street as a camera sees it, turned and looking up or down: two rows of buildings, every edge of them where
+        // it falls in perspective. Hardly a line in it is level or plumb in the picture, level as it is or not.
+        func street(roll: Double, pitch: Double, yaw: Double, focal: Double = 750) -> CGImage {
+            let w = 1000, h = 750
+            let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(CGColor(gray: 0.85, alpha: 1)); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.setStrokeColor(CGColor(gray: 0.2, alpha: 1)); ctx.setLineWidth(3)
+            let (r, p, a) = (roll * .pi / 180, pitch * .pi / 180, yaw * .pi / 180)
+            // (Right, up and away from the camera, in meters; the picture's own y runs up here.)
+            func line(_ from: SIMD3<Double>, _ to: SIMD3<Double>) {
+                func seen(_ v: SIMD3<Double>) -> SIMD3<Double> {
+                    let x = v.x * cos(a) - v.z * sin(a), z = v.x * sin(a) + v.z * cos(a)
+                    let y = v.y * cos(p) + z * sin(p), away = z * cos(p) - v.y * sin(p)
+                    return SIMD3(x * cos(r) - y * sin(r), x * sin(r) + y * cos(r), away)
+                }
+                var one = seen(from), two = seen(to)
+                if one.z < 1, two.z < 1 { return }
+                if one.z < 1 { one += (two - one) * ((1 - one.z) / (two.z - one.z)) }
+                if two.z < 1 { two += (one - two) * ((1 - two.z) / (one.z - two.z)) }
+                ctx.move(to: CGPoint(x: 500 + focal * one.x / one.z, y: 375 + focal * one.y / one.z))
+                ctx.addLine(to: CGPoint(x: 500 + focal * two.x / two.z, y: 375 + focal * two.y / two.z))
+                ctx.strokePath()
+            }
+            for side in [-6.0, 7] {
+                for z in stride(from: 6.0, through: 46, by: 8) { line(SIMD3(side, -1.6, z), SIMD3(side, 10, z)) }
+                for y in [-1.6, 2, 5, 8, 10] { line(SIMD3(side, y, 4), SIMD3(side, y, 46)) }
+            }
+            return ctx.makeImage()!
+        }
+        var streets: [String] = [], straight = true
+        for (roll, pitch, yaw) in [(0.0, 0.0, 25.0), (0, 14, -20), (5, 10, 25), (-9, -12, 15), (3, 20, -30)] {
+            let m = await VisionServices.straightenAngle(street(roll: roll, pitch: pitch, yaw: yaw))
+            streets.append(m.map { String(format: "%.1f°→%.1f°", roll, $0) } ?? String(format: "%.1f°→none", roll))
+            if m == nil || abs(m! - roll) > 0.5 { straight = false }
+        }
+        check(straight, "a street in perspective is leveled by all its lines together, looking up, down or along it: " + streets.joined(separator: ", "))
+        // A very wide lens (an iPhone's 0.5×) looking up: taken for a phone's main camera, its lines say something else.
+        let wide = street(roll: 6, pitch: -24, yaw: 50, focal: 380)
+        let known = await VisionServices.straightenAngle(wide, focal: 380), guessed = await VisionServices.straightenAngle(wide)
+        check(known.map { abs($0 - 6) < 0.5 } == true && guessed.map { abs($0 - 6) < 2 } != true,
+              "a very wide lens is reckoned with (6.0°→\(String(describing: known)); taken for an ordinary one: \(String(describing: guessed)))")
+        // The lens as a photo says it, in the pixels of the small copy; not said of a picture tilted here.
+        if let photo = decodedByName["rotated-exif6.jpg"], let small = await EditRenderer.shared.render(photo, edits: EditState(), maxDimension: 300, stage: .beforeCrop)?.image {
+            var said = photo.properties, tilted = EditState()
+            tilted.verticalTilt = 5
+            var exif = said[kCGImagePropertyExifDictionary as String] as? [String: Any] ?? [:]
+            exif[kCGImagePropertyExifFocalLenIn35mmFilm as String] = 24
+            exif[kCGImagePropertyExifPixelXDimension as String] = 900
+            exif[kCGImagePropertyExifPixelYDimension as String] = 600
+            said[kCGImagePropertyExifDictionary as String] = exif
+            let d = DecodedImage(url: photo.url, cgImage: photo.cgImage, isHDR: false, isAnimated: false, pageCount: 1, pageIndex: 0, typeIdentifier: photo.typeIdentifier,
+                                 properties: said, sourceOrientation: photo.sourceOrientation, isVector: false)
+            let focal = VisionServices.focal(of: d, edits: EditState(), in: small)
+            check(focal.map { abs($0 - 24 / 43.27 * hypot(300, 200)) < 1 } == true && VisionServices.focal(of: d, edits: tilted, in: small) == nil,
+                  "the lens is read from the photo, for the small copy it's looked at in (\(String(describing: focal)))")
+        }
+        // A sea at sunset, hazy, with people in front of most of it, and beside them a pool's edge that slants: the
+        // horizon levels it. In one it's a little darker than the sky, in the other as bright, and only its color differs.
+        func sunset(_ tilt: Double, sky: CGColor, sea: CGColor) -> CGImage {
+            let w = 1000, h = 750
+            let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.setFillColor(sky); ctx.fill(CGRect(x: 0, y: 0, width: w, height: h))
+            ctx.saveGState()
+            ctx.translateBy(x: 500, y: 520); ctx.rotate(by: tilt * .pi / 180)
+            ctx.setFillColor(sea); ctx.fill(CGRect(x: -900, y: -1200, width: 1800, height: 1200))
+            ctx.restoreGState()
+            ctx.setFillColor(CGColor(gray: 0.35, alpha: 1))
+            ctx.fillEllipse(in: CGRect(x: 120, y: -300, width: 330, height: 900)); ctx.fillEllipse(in: CGRect(x: 700, y: -200, width: 60, height: 900))
+            ctx.setStrokeColor(CGColor(gray: 0.3, alpha: 1)); ctx.setLineWidth(5)
+            ctx.move(to: CGPoint(x: 460, y: 300)); ctx.addLine(to: CGPoint(x: 1000, y: 300 + 540 * tan((tilt + 9) * .pi / 180))); ctx.strokePath()
+            return ctx.makeImage()!
+        }
+        let hazy = await VisionServices.straightenAngle(sunset(-3, sky: CGColor(red: 0.86, green: 0.84, blue: 0.82, alpha: 1), sea: CGColor(red: 0.8, green: 0.78, blue: 0.76, alpha: 1)))
+        let colored = await VisionServices.straightenAngle(sunset(4, sky: CGColor(red: 1, green: 0.96, blue: 0.62, alpha: 1), sea: CGColor(red: 1, green: 0.925, blue: 0.80, alpha: 1)))
+        check(hazy.map { abs($0 + 3) < 0.4 } == true && colored.map { abs($0 - 4) < 0.4 } == true,
+              "a sea horizon levels a picture with people in front of it, by brightness (-3.0°→\(String(describing: hazy))) or by color alone (4.0°→\(String(describing: colored)))")
+        // Nothing but grain: no answer.
+        var grain = RGBABitmap(width: 800, height: 600)
+        for i in 0..<(800 * 600) { let v = UInt8(max(0, min(255, 128 + rng.next() * 30))); for k in 0..<3 { grain.pixels[i * 4 + k] = v }; grain.pixels[i * 4 + 3] = 255 }
+        if let image = grain.makeImage(space: CGColorSpace(name: CGColorSpace.sRGB)!) {
+            let none = await VisionServices.straightenAngle(image)
+            check(none == nil, "a picture of nothing but grain is left as it is (\(String(describing: none)))")
+        }
         let converging = await VisionServices.straightenAngle(harbor)
         check(converging.map { abs($0) < 0.6 } ?? true, "lines converging in perspective (a quay, a breakwater) don't pass for a tilted horizon (\(String(describing: converging)))")
     }
@@ -7750,6 +8207,14 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "extendtexture" {
+            print("\n[Extend's texture]")
+            await extendTextureChecks(out: out)
+            await extendSampleChecks(out: out)
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "extendhdr" {
             print("\n[Extend on an HDR photo]")
             await extendHDRChecks(out: out)
@@ -7829,8 +8294,12 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
-        if ["clone", "wb", "colors", "newimage", "tags", "combine", "stitch", "local", "presets", "fullscreen", "smartcrop", "detail"].contains(ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"]) {
-            if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "detail" {
+        if ["clone", "wb", "colors", "newimage", "tags", "combine", "stitch", "local", "presets", "fullscreen", "smartcrop", "detail", "sketch"].contains(ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"]) {
+            if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "sketch" {
+                print("\n[Pencil Sketch]")
+                await pencilSketchChecks(out: out)
+                whiteOnlySaveChecks(out: out)
+            } else if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "detail" {
                 print("\n[Sharpness and Noise Reduction]")
                 await detailChecks(out: out)
             } else if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "smartcrop" {
@@ -8011,6 +8480,7 @@ enum SelfTest {
                 let pngImage = CGImageSourceCreateWithURL(png as CFURL, nil).flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
                 check(gainMap && pngImage.map { !ImageDecoder.isHDR($0) } == true, "HDR is written as a gain map (HEIC), tone mapped to SDR (PNG)")
             }
+            whiteOnlySaveChecks(out: out)
             // 8 bits in an HDR photo's PQ space, as Remove Objects' patches and Extend's fills are made for one:
             // pavement gray, and sunlit water at three times white, fading out at the right (a patch's edge).
             let linear = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!
@@ -8031,11 +8501,11 @@ enum SelfTest {
                 let saved = (try? ImageWriter.write(opaque, to: heic, format: .heic, quality: 0.9, sourceProperties: [:], metadata: .removeAll)) != nil
                 let gainMap = CGImageSourceCreateWithURL(heic as CFURL, nil).flatMap { CGImageSourceCopyAuxiliaryDataInfoAtIndex($0, 0, kCGImageAuxiliaryDataTypeISOGainMap) } != nil
                 check(saved && gainMap, "an 8-bit picture in an HDR space is written as a gain map (HEIC)")
-                // Stored and read back as the renderer reads them: a patch at full size, a fill as a thumbnail.
+                // Stored and read back as the renderer reads them: both at full size.
                 let patch = (try? RemovalStore.save(faded)).flatMap { CGImageSourceCreateWithURL(URL(fileURLWithPath: $0) as CFURL, nil) }
                     .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
                 let fill = (try? ExtendFillStore.save(opaque)).flatMap { CGImageSourceCreateWithURL(URL(fileURLWithPath: $0) as CFURL, nil) }
-                    .flatMap { CGImageSourceCreateThumbnailAtIndex($0, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: 4096] as CFDictionary) }
+                    .flatMap { CGImageSourceCreateImageAtIndex($0, 0, nil) }
                 let kept = [level(patch, x: 10), level(patch, x: 44), level(fill, x: 10), level(fill, x: 44)]
                 let clear = patch.map { ImageDecoder.containsTransparency($0) } == true
                 check(abs(kept[0] - 0.18) < 0.03 && abs(kept[1] - 3) < 0.3 && abs(kept[2] - 0.18) < 0.03 && abs(kept[3] - 3) < 0.3 && clear,
@@ -9008,8 +9478,13 @@ enum SelfTest {
         await hdrBufferChecks(out: out)
         await hdrLightChecks(out: out)
         await extendHDRChecks(out: out)
+        print("\n[Extend's texture and sample area]")
+        await extendTextureChecks(out: out)
+        await extendSampleChecks(out: out)
         print("\n[Sharpness and Noise Reduction]")
         await detailChecks(out: out)
+        print("\n[Pencil Sketch]")
+        await pencilSketchChecks(out: out)
         print("\n[New Image]")
         await newImageChecks(out: out)
         print("\n[Ratings, captions, Copy Edits]")
