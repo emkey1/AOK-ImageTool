@@ -356,6 +356,10 @@ nonisolated enum DebugHooks {
     static let generateOnLaunch: Bool = extendOnLaunch && ProcessInfo.processInfo.arguments.contains("-debugGenerate")
     /// With `-debugExtend`, `-debugSample` also turns the sample area on.
     static let sampleOnLaunch: Bool = extendOnLaunch && ProcessInfo.processInfo.arguments.contains("-debugSample")
+    /// `-debugSeed 3` and `-debugSetting "a snowy forest"`: the variation Generate starts from, and the words
+    /// it continues the photo with, which otherwise differ from launch to launch. For retaking a screenshot.
+    static let extendSeed: UInt64? = value(after: "-debugSeed").flatMap { UInt64($0) }
+    static let extendSetting: String? = value(after: "-debugSetting")
     /// `-debugScene viewer|grid|adjust|intelligence|background`: puts the first window in that state, for
     /// the Guide's screenshots. `-debugAppearance light|dark` and `-debugWindowSize 1280x800` go with it.
     static let scene: String? = value(after: "-debugScene")

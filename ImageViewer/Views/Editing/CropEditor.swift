@@ -173,6 +173,7 @@ struct CropEditor: View {
             if DebugHooks.scene == "crop-grid" { turning = true }
             if DebugHooks.extendOnLaunch {
                 setExtending(true)
+                if let seed = DebugHooks.extendSeed { working.extendSeed = seed }
                 aspect = .r16x9
                 if DebugHooks.generateOnLaunch { setMethod(.generate) }
                 if DebugHooks.sampleOnLaunch { setSampling(true) }

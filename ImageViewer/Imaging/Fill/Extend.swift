@@ -449,6 +449,7 @@ nonisolated enum ExtendRenderer {
     /// that. Made once per photo (and geometry, and sample) and shared by the crop tool's preview and the final
     /// fill. nil without Apple Intelligence.
     static func settingDescription(_ decoded: DecodedImage, edits: EditState) async -> String? {
+        if let fixed = DebugHooks.extendSetting { return fixed }
         var g = edits
         g.extendSeed = nil
         g.extendMethod = nil
