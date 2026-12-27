@@ -74,7 +74,11 @@ nonisolated enum PencilSketch {
         let ext = input.extent, from = model.picture.extent
         guard !ext.isInfinite, !from.isInfinite, ext.width >= 1, ext.height >= 1, from.width >= 8, from.height >= 8 else { return input }
         let page = Page(model, colored: colored)
-        if !sizeOnly { page.draw() }
+        if !sizeOnly {
+            page.draw()
+            // (Out of memory: the picture as it is, not an empty one that a save would put in its place.)
+            guard page.drawn != nil else { return input }
+        }
         guard let drawn = try? DrawingProcessor.apply(withExtent: ext.integral, inputs: nil, arguments: ["page": page, "extent": CIVector(cgRect: ext.integral)]) else { return input }
         return drawn.applyingFilter("CISRGBToneCurveToLinear")
             .applyingFilter("CISourceInCompositing", parameters: [kCIInputBackgroundImageKey: input]).cropped(to: ext)

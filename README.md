@@ -21,7 +21,7 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   stars too), written into the file's XMP (a sidecar for RAW) so Lightroom and Bridge see them; filter, sort by
   rating or Apple's judgment of the best shots, find duplicates and similar photos.
 - **Edit without fear.** Light, color, detail and filters (Pencil Sketch and Colored Pencil among them), crop and straighten (by the degree or tenth of a degree, or
-  Auto, which levels the horizon), and Photos' Vertical and Horizontal sliders, which make a building's leaning
+  Auto, which levels it by all its straight lines and the horizon), and Photos' Vertical and Horizontal sliders, which make a building's leaning
   sides upright. Corners squares up a framed picture, a page or a sign photographed from one side: drag four
   handles onto its corners, and its true shape is worked out from them and the lens. Copy one picture's edits and paste them onto a whole shoot (⇧⌘C, ⇧⌘V), or save a
   look as a preset and put it on any picture with a click. Nothing touches the picture until you Save, every change

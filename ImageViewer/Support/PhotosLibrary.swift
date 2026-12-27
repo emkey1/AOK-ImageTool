@@ -289,8 +289,9 @@ final class PhotosLibrary {
         let orientation = context.orientation
         let upright = Self.inverse(orientation)
         // A key photo chosen here is the still: the picture as it's shown here (Photos lines up the motion itself).
+        // So is a drawn one (Pencil Sketch): as a frame it would be drawn smaller, with other strokes.
         var keyStill: CIImage?
-        if edits.keyPhoto != nil {
+        if edits.keyPhoto != nil || edits.shown.filter.isArtistic {
             keyStill = try await Task.detached(priority: .userInitiated) {
                 try await MaskStore.shared.prepare(edits, for: still)
                 guard let rendered = EditRenderer.shared.renderSync(still, edits: edits, maxDimension: nil) else {

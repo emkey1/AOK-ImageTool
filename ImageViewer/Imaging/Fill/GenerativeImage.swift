@@ -77,8 +77,8 @@ nonisolated enum GenerativeImage {
         return image
     }
 
-    /// The preview kept, finished: redrawn at twice its size with a light touch, for detail at that scale (as
-    /// Extend's second pass does), then enlarged to `longSide`. Only the redraw's fine detail is kept, over the
+    /// The preview kept, finished: redrawn at twice its size with a light touch, for detail at that
+    /// scale, then enlarged to `longSide`. Only the redraw's fine detail is kept, over the
     /// preview's own color and light: each window of a light redraw drifts a little, which would show as seams.
     @concurrent static func finished(_ preview: CGImage, description: String, seed: UInt64, longSide: Int = 2048,
                                      progress: (@Sendable (Double) -> Bool)? = nil) async throws -> CGImage {

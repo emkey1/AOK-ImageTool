@@ -286,7 +286,8 @@ nonisolated final class LivePreviews: @unchecked Sendable {
         let framing = LivePhoto.framing(for: e, still: d, motion: m, maxDimension: maxDimension)
         let temp = Self.folder.appendingPathComponent(".\(UUID().uuidString).mov")
         let keyTime = e.keyPhoto.map { CMTime(seconds: $0, preferredTimescale: 600) } ?? m.stillTime
-        try await LivePhoto.writeEdited(m, to: temp, identifier: m.identifier ?? UUID().uuidString, keyTime: keyTime, framing: framing)
+        try await LivePhoto.writeEdited(m, to: temp, identifier: m.identifier ?? UUID().uuidString, keyTime: keyTime, framing: framing,
+                                        stopsWithTask: true)
         try? FileManager.default.removeItem(at: dest)
         try FileManager.default.moveItem(at: temp, to: dest)
         let stale: [String] = lock.withLock {

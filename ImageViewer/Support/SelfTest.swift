@@ -7681,6 +7681,22 @@ enum SelfTest {
             check(focal.map { abs($0 - 24 / 43.27 * hypot(300, 200)) < 1 } == true && VisionServices.focal(of: d, edits: tilted, in: small) == nil,
                   "the lens is read from the photo, for the small copy it's looked at in (\(String(describing: focal)))")
         }
+        // With Pencil Sketch on, turned and cropped already: it's the photo that's looked at, not the drawing.
+        let sketched = DecodedImage(url: URL(fileURLWithPath: "/dev/null"), cgImage: street(roll: 5, pitch: 10, yaw: 25), isHDR: false, isAnimated: false, pageCount: 1, pageIndex: 0,
+                                    typeIdentifier: nil, properties: [:], sourceOrientation: .up, isVector: false)
+        var drawn = EditState()
+        drawn.filter = .pencil
+        drawn.straighten = -8
+        drawn.crop = CGRect(x: 0.1, y: 0.1, width: 0.4, height: 0.5)
+        let photo = await EditRenderer.shared.render(sketched, edits: drawn.unleveled, maxDimension: 1024, stage: .beforeCrop)?.image
+        drawn.straighten = 0
+        drawn.crop = nil
+        let drawing = await EditRenderer.shared.render(sketched, edits: drawn, maxDimension: 1024, stage: .beforeCrop)?.image
+        if let photo, let drawing {
+            let right = await VisionServices.straightenAngle(photo), off = await VisionServices.straightenAngle(drawing)
+            check(right.map { abs($0 - 5) < 0.3 } == true && photo.width == 1000 && drawn.filter == .pencil && drawn.unleveled.filter == .none,
+                  "a sketched picture is leveled by the photo under the sketch (5.0°→\(String(describing: right)); by the drawing: \(String(describing: off)))")
+        } else { check(false, "the picture to level didn't render") }
         // A sea at sunset, hazy, with people in front of most of it, and beside them a pool's edge that slants: the
         // horizon levels it. In one it's a little darker than the sky, in the other as bright, and only its color differs.
         func sunset(_ tilt: Double, sky: CGColor, sea: CGColor) -> CGImage {
@@ -7873,6 +7889,23 @@ enum SelfTest {
             } else {
                 check(false, "what plays: no movie")
             }
+
+            // Making it stops when it's no longer wanted (another picture, a tool), and leaves nothing behind.
+            var sketched = EditState()
+            sketched.filter = .pencil
+            let (wanted, pencil) = (d, sketched)
+            func unfinished() -> Int {
+                ((try? fm.contentsOfDirectory(atPath: LivePreviews.folder.path)) ?? []).filter { $0.hasPrefix(".") && $0.hasSuffix(".mov") }.count
+            }
+            let making = Task.detached { try await LivePreviews.shared.movie(still: wanted, edits: pencil, maxDimension: 640) }
+            try await Task.sleep(for: .seconds(1))
+            let begun = unfinished(), leftAt = Date()
+            making.cancel()
+            let outcome = await making.result
+            let wait = Date().timeIntervalSince(leftAt)
+            var gaveUp = false
+            if case .failure(let error) = outcome { gaveUp = error is CancellationError }
+            check(begun == 1 && gaveUp && wait < 2 && unfinished() == 0, String(format: "a sketched motion that's no longer wanted stops being made (%d begun, stopped in %.1f s, %d left)", begun, wait, unfinished()))
 
             // A key photo chosen from the motion: frame 6, at the still's size.
             var keyed = EditState()

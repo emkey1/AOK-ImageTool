@@ -602,10 +602,7 @@ final class IntelligenceModel {
     // MARK: - Smart fixes
 
     private func beforeCropProxy(_ d: DecodedImage, edits: EditState) async -> CGImage? {
-        var e = edits
-        e.straighten = 0
-        e.crop = nil
-        return await EditRenderer.shared.render(d, edits: e, maxDimension: 1024, stage: .beforeCrop)?.image
+        await EditRenderer.shared.render(d, edits: edits.unleveled, maxDimension: 1024, stage: .beforeCrop)?.image
     }
 
     func autoStraighten() {
@@ -618,6 +615,7 @@ final class IntelligenceModel {
                 return
             }
             guard abs(angle) >= 0.15 else {
+                if edits.straighten != 0 { viewer.updateEdits("Straighten", of: d.url) { $0.straighten = 0 } }
                 viewer.showToast("Already level", systemImage: "level")
                 return
             }

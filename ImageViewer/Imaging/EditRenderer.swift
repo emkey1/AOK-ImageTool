@@ -998,6 +998,8 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         let picture = CIImage(cgImage: cg)
         lock.withLock {
             if backdrops.count > 8 { backdrops.removeAll() }
+            // (Whole ones, Extend's fills, are up to 40 megapixels.)
+            if whole, backdrops.keys.filter({ $0.hasSuffix("|whole") }).count >= 3 { backdrops = backdrops.filter { !$0.key.hasSuffix("|whole") } }
             backdrops[key] = picture
         }
         return picture

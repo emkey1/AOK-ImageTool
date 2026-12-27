@@ -85,7 +85,7 @@ extension ViewerModel {
     /// Extend, and after anything that invalidates the fill (rotating, straightening, tilting, a bigger frame, undo).
     /// The result is added to the edits without an undo step of its own: the fill is derived data, and the
     /// saved seed makes it come out the same when it's made again. A generated fill shows a draft (the
-    /// preview's quality) while its sharper second pass runs.
+    /// preview's) while it's given the photo's texture.
     func refillExtensionIfNeeded() {
         guard let url = currentURL, let d = decoded, d.url == url else { return }
         let e = currentEdits

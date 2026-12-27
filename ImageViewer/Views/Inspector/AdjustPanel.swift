@@ -394,7 +394,7 @@ struct AdjustPanel: View {
                 nudge("−0.1°", by: -0.1, e)
                 Spacer()
                 Button("Auto") { model.intelligence.autoStraighten() }
-                    .help("Level the horizon, or upright lines such as walls and door frames")
+                    .help("Level the picture by its straight lines and the horizon")
                 Spacer()
                 nudge("+0.1°", by: 0.1, e)
                 nudge("+1°", by: 1, e)

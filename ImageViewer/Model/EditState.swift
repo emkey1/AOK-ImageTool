@@ -617,3 +617,15 @@ nonisolated extension EditState {
         return try? encoder.encode(value)
     }
 }
+
+nonisolated extension EditState {
+    /// The edits as Auto Straighten looks at the picture: whole, not turned yet, and without a filter, since a
+    /// drawing's strokes (Pencil Sketch) aren't the photo's lines.
+    var unleveled: EditState {
+        var e = self
+        e.straighten = 0
+        e.crop = nil
+        e.filter = .none
+        return e
+    }
+}

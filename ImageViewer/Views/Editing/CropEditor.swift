@@ -235,7 +235,7 @@ struct CropEditor: View {
         }
         if isGenerating {
             if let p = generation.value { return "Generating the new area on this Mac… \(Int(p * 100))%" }
-            if preview?.generated == true { return "Generated on this Mac. Done keeps it and sharpens the detail." }
+            if preview?.generated == true { return "Generated on this Mac. Done keeps it, and gives it the photo's fine texture where the photo is bigger." }
             return "The new area will be generated on this Mac."
         }
         return "The new area is filled in from the photo itself. Preview — Done makes the final fill."
@@ -288,7 +288,7 @@ struct CropEditor: View {
                                 help: "Turn the picture to level it")
                     Button("Auto") { autoStraighten() }
                         .disabled(busy)
-                        .help("Level the horizon with Vision")
+                        .help("Level the picture by its straight lines and the horizon")
                 }
                 HStack(spacing: 22) {
                     angleSlider("Vertical", symbol: "trapezoid.and.line.vertical", \.vertical, Tilt.range,
@@ -690,9 +690,7 @@ struct CropEditor: View {
 
     private func autoStraighten() {
         guard let d = model.decoded else { return }
-        var e = working
-        e.straighten = 0
-        e.crop = nil
+        let e = working.unleveled
         busy = true
         Task {
             if let proxy = await EditRenderer.shared.render(d, edits: e, maxDimension: 1024, stage: .beforeCrop)?.image,

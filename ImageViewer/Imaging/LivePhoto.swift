@@ -339,9 +339,10 @@ nonisolated enum LivePhoto {
     /// still's edits). The sound (unless `sound` is false) and the Live Photo's own metadata are kept, with
     /// `identifier` (the still's) and the still's moment at `keyTime`; what fits only the frames as they were
     /// (the camera's maps for its styles, the frames' alignment and turn) is left out, as it's in the frames now.
+    /// `stopsWithTask`: gives up when the task it's for is cancelled (a movie only to look at, not one being saved).
     @concurrent
     static func writeEdited(_ m: Motion, to dest: URL, identifier: String, keyTime: CMTime, framing: Framing,
-                            sound: Bool = true) async throws {
+                            sound: Bool = true, stopsWithTask: Bool = false) async throws {
         let asset = m.asset
         guard let video = try await asset.loadTracks(withMediaType: .video).first else { throw Failure.noVideo }
         let audio = sound ? try await asset.loadTracks(withMediaType: .audio).first : nil
@@ -457,7 +458,7 @@ nonisolated enum LivePhoto {
         // (Every input stops once one fails, or the writer does: a failed writer may never ask the others for more.)
         let writerBox = UncheckedBox(writer)
         let stop: @Sendable () -> Bool = { failure.error != nil || writerBox.value.status == .failed }
-        await withTaskGroup(of: Void.self) { group in
+        await withTaskCancellationHandler { await withTaskGroup(of: Void.self) { group in
             group.addTask {
                 await pump(videoIn, stop: stop) {
                     guard failure.error == nil, let sample = videoOut.copyNextSampleBuffer() else { return false }
@@ -505,7 +506,7 @@ nonisolated enum LivePhoto {
                     return false
                 }
             }
-        }
+        } } onCancel: { if stopsWithTask { failure.set(CancellationError()) } }
         if let error = failure.error {
             reader.cancelReading()
             writer.cancelWriting()
