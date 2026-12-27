@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.17.0
 
 - **Auto Straighten levels far more photos, and levels them right.** It went by the longest line or two, so a pool's edge or a roof seen at an angle could tilt a photo, and people in front of a horizon hid it. It now works out how the camera was held from all the picture's straight lines together, knowing that level lines slant and uprights lean as they recede, reads the lens from the photo where it can, and finds a sea horizon behind people and palms, by its color too when a sunset makes sea and sky equally bright. On 169 iPhone photos it has an answer for 124, where it had one for 41, and half of those are within half a degree. A picture with nothing clear to go by is still left as it is.
 - **Pencil Sketch and Colored Pencil filters.** Under the new Artistic group in Adjust's Filters, the photo is drawn on white paper one stroke at a time. Strokes follow hair, fur and folds, lie closer together where the photo is darker, and leave paper showing between them; faces get a finer pencil. Pencil Sketch draws in graphite; Colored Pencil builds up the photo's colors from a set of 34 pencils. The window, a closer look and the saved copy show the same strokes, with more of the pencil's grain up close, and Intensity lets some of the photo show through. A drawing takes a second or two. They work with presets, Copy and Paste Edits, and Live Photos (every frame is drawn, so playing or saving one takes longer).
