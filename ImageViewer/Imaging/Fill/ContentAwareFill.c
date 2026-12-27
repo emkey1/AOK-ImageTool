@@ -711,18 +711,18 @@ int iv_drift_blend(uint8_t *rgba, const uint8_t *reference, const uint8_t *known
 
     if (unknown > 0 && unknown < n) {
         // The drift: how the fill's version of what's known differs from it, past `margin` from anything new, where
-        // the fill is of the same thing. (Known everywhere only nearer than that, a thin strip: all of it.)
-        for (int from = margin, any = 0; !any; from = 0) {
-            for (int p = 0; p < n; p++) if (far[p] > from && far[p] <= from + DRIFT_REACH) {
-                const int cell = (p / w / DRIFT_CELL) * cw + (p % w) / DRIFT_CELL;
-                for (int ch = 0; ch < 3; ch++) drift[ch][cell] += (float)reference[p * 4 + ch] - (float)rgba[p * 4 + ch];
-                wgt[cell] += 1;
-                any = 1;
-            }
-            if (from == 0) break;
+        // the fill is of the same thing. Nearer than that it may be of something else, so it's never measured there:
+        // the less there is to measure (a thin strip, a small subject), the less of the drift is taken, down to none.
+        float measured = 0;
+        for (int p = 0; p < n; p++) if (far[p] > margin && far[p] <= margin + DRIFT_REACH) {
+            const int cell = (p / w / DRIFT_CELL) * cw + (p % w) / DRIFT_CELL;
+            for (int ch = 0; ch < 3; ch++) drift[ch][cell] += (float)reference[p * 4 + ch] - (float)rgba[p * 4 + ch];
+            wgt[cell] += 1;
+            measured += 1;
         }
+        const float trust = measured / (measured + DRIFT_CELL * DRIFT_CELL);
         for (int i = 0; i < cn; i++) if (wgt[i] > 0) {
-            for (int ch = 0; ch < 3; ch++) drift[ch][i] /= wgt[i];
+            for (int ch = 0; ch < 3; ch++) drift[ch][i] *= trust / wgt[i];
             wgt[i] = wgt[i] >= DRIFT_CELL * DRIFT_CELL ? 1 : wgt[i] / (DRIFT_CELL * DRIFT_CELL);
         }
         pull_push(drift, wgt, cw, chh);

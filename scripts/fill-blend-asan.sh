@@ -14,7 +14,7 @@ cat > "$out/harness.c" <<'EOF2'
 int main(void) {
     const int sizes[][2] = {{2, 2}, {3, 40}, {40, 3}, {17, 16}, {512, 512}, {511, 33}, {15, 200}};
     int ran = 0;
-    for (int s = 0; s < 7; s++) for (int kind = 0; kind < 6; kind++) for (int margin = 0; margin <= 8; margin += 8) {
+    for (int s = 0; s < 7; s++) for (int kind = 0; kind < 6; kind++) for (int margin = 0; margin <= 12; margin += 12) {
         const int w = sizes[s][0], h = sizes[s][1], n = w * h;
         uint8_t *fill = malloc(n * 4), *ref = malloc(n * 4), *known = malloc(n);
         for (int i = 0; i < n * 4; i++) { fill[i] = rand(); ref[i] = rand(); }

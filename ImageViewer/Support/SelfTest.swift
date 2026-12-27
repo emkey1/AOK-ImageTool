@@ -4778,7 +4778,8 @@ enum SelfTest {
     /// was until December 2026, the post counted as a color cast and made all of the new area dark (or, the other way
     /// round, pale: the snow beside Red Fox, extended).
     private static func driftBlendChecks() {
-        let w = 512, h = 400, edge = 190
+        // (The model may paint up to 11 pixels of the photo again: see `redrawnMargin`.)
+        let w = 512, h = 400, edge = 190, again = 11
         func truth(_ y: Int) -> Int { 120 + y / 8 }
         func off(_ y: Int) -> Int { y * 12 / h - 6 }
         var reference = [UInt8](repeating: 255, count: w * h * 4), fill = reference
@@ -4787,14 +4788,14 @@ enum SelfTest {
             for x in 0..<w {
                 let i = y * w + x
                 known[i] = x >= edge ? 1 : 0
-                let kept = x >= edge && x < edge + 8 ? 40 : truth(y), painted = x >= edge - 8 && x < edge ? 40 : truth(y) + off(y)
+                let kept = x >= edge && x < edge + again ? 40 : truth(y), painted = x >= edge - again && x < edge ? 40 : truth(y) + off(y)
                 for c in 0..<3 {
                     reference[i * 4 + c] = x >= edge ? UInt8(kept) : 0
                     fill[i * 4 + c] = UInt8(painted)
                 }
             }
         }
-        func blended(_ mask: [UInt8]) -> [UInt8]? {
+        func blended(_ mask: [UInt8], _ fill: [UInt8], _ reference: [UInt8]) -> [UInt8]? {
             var out = fill
             let status = out.withUnsafeMutableBufferPointer { o in
                 reference.withUnsafeBufferPointer { r in
@@ -4804,7 +4805,7 @@ enum SelfTest {
             }
             return Int(status) == IV_FILL_OK ? out : nil
         }
-        guard let out = blended(known) else { return check(false, "a generated window meets what's known") }
+        guard let out = blended(known, fill, reference) else { return check(false, "a generated window meets what's known") }
         var worst = 0, kept = true
         for y in 0..<h {
             for x in 0..<w {
@@ -4817,7 +4818,24 @@ enum SelfTest {
         check(worst <= 4, "a thing painted a few pixels over at the photo's edge doesn't color the whole new area (off by at most \(worst) of 255)")
         check(kept, "what's known is kept as it was where a generated window meets it")
         // Only a sliver known (less than the part that's painted again): nothing to measure the colors by but that.
-        check(blended(known.indices.map { $0 % w >= w - 5 ? 1 : 0 }) != nil, "a generated window meets a sliver of a photo")
+        check(blended(known.indices.map { $0 % w >= w - 5 ? 1 : 0 }, fill, reference) != nil, "a generated window meets a sliver of a photo")
+        // A small dark subject on a new, lighter background, which the model painted over the subject's rim too: all
+        // of a small one, all but the middle of a larger. Neither may darken the background.
+        for side in [17, 21, 29, 61] {
+            let x0 = (w - side) / 2, y0 = (h - side) / 2
+            var subject = [UInt8](repeating: 0, count: w * h), given = [UInt8](repeating: 255, count: w * h * 4)
+            var made = [UInt8](repeating: 200, count: w * h * 4)
+            for y in y0..<(y0 + side) {
+                for x in x0..<(x0 + side) {
+                    let i = y * w + x, deep = min(x - x0, x0 + side - 1 - x, y - y0, y0 + side - 1 - y) >= again
+                    subject[i] = 1
+                    for c in 0..<3 { given[i * 4 + c] = 60; if deep { made[i * 4 + c] = 60 } }
+                }
+            }
+            guard let out = blended(subject, made, given) else { check(false, "a small subject meets a new background"); continue }
+            let off = abs(Int(out[(20 * w + 20) * 4]) - 200)
+            check(off <= 2, "a subject \(side) pixels across doesn't color its new background (off by \(off) of 255)")
+        }
     }
 
     /// Extend on an HDR photo: the photo folded into an ordinary picture comes back as it was, to the step eight

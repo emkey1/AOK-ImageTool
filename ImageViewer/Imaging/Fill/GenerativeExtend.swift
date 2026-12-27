@@ -129,8 +129,9 @@ nonisolated enum GenerativeExtend {
     static let refineSteps = 14
     static let refineOverlap = 128
     /// How far inside what's known (pixels at the working size) the model paints it again, and may paint something
-    /// else: its mask reaches 4 pixels in, and it works in squares of 8. Its colors are measured further in than that.
-    static let redrawnMargin: Int32 = 8
+    /// else: its mask reaches 4 pixels in and then takes whole squares of 8, so 4 to 11 pixels, by where the photo's
+    /// edge falls on them, and one more for what decoding smears. Its colors are measured further in than that.
+    static let redrawnMargin: Int32 = 12
     /// How far (pixels) from what's known a difference that's left at the seam takes to fade out.
     static let seamFade: Float = 6
     static let negativePrompt = "frame, border, edge, margin, vignette, text, letters, caption, watermark, signature, logo, "
