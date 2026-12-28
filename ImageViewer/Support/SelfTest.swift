@@ -9821,7 +9821,10 @@ enum SelfTest {
                       String(format: "generated a %d×%d fill in %.1f s: seam step %.1f vs interior %.1f", fill.width, fill.height, seconds, seam, interior))
                 let t1 = Date()
                 _ = try await ExtendRenderer.makeFill(lighthouse, edits: e)
-                check(Date().timeIntervalSince(t1) < 3, String(format: "the same edits reuse the generation (%.2f s)", Date().timeIntervalSince(t1)))
+                // (Against the time the first took, not a number of seconds: on a busy Mac both take longer. Reused, it's under a
+                // tenth of it, up to a sixth with a large build running beside it.)
+                let again = Date().timeIntervalSince(t1)
+                check(again < seconds / 3, String(format: "the same edits reuse the generation (%.2f s, %.0f%% of the %.1f s it took to make)", again, 100 * again / seconds, seconds))
                 check(made.feather != nil, "the photo cross-fades into a generated fill")
 
                 // Through the model: a draft shows first, then the final fill replaces it.
