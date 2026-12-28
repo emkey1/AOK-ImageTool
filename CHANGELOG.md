@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.17.4
 
 - **Remove Shadows finds a shadow that lies on one thing in a picture full of dark ones.** The shadow of an arm and a hand on a gray shirt wasn't found wherever you clicked in it: dark hair, a black top, a cap and trees in the same photo were taken for part of it. When the tool can't tell a shadow by the whole picture, it now looks only at the thing you clicked, and lifts the shadow on that, keeping to the color and brightness the thing has in the sun: a JPEG's blocks of false color, which nobody sees in the dark, aren't brought out with it, and a beard, or anything else in front that isn't the thing's own color, is left as it was. When a shadow falls across two things at once, such as a shirt and a bare arm, only the one you clicked may be lifted, so that neither takes on the color of the other.
 
