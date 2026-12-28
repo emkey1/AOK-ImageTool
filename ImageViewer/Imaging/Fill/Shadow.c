@@ -829,6 +829,40 @@ static long under_steepest(const float *lum, const uint8_t *surface, int gw, int
     return held;
 }
 
+/// Cloth turns away from the light at its edge, and is far darker there than `clicked_surface` follows it: what's
+/// joined to the shadow, of the shade's own hue and up to thirteen times darker, is taken in, six cells of it at
+/// most (left out, it was a black rim along a sleeve that had come out sunlit). A fold darkens by degrees; where it
+/// drops by more than a factor of three within two cells it's another thing's edge, a black strap's of the shade's hue.
+static void into_folds(float *const c[3], const float *lum, const uint8_t *black, int gw, int gh, const float hue[2], float level,
+                       uint8_t *part, uint8_t *surface, int *queue) {
+    long n = (long)gw * gh, head = 0, tail = 0;
+    for (long i = 0; i < n; i++) if (part[i]) queue[tail++] = (int)i;
+    for (int ring = 0; ring < 6; ring++) {
+        long end = tail;
+        while (head < end) {
+            int i = queue[head++], x = i % gw, y = i / gw;
+            const int nb[4] = {x + 1 < gw ? i + 1 : -1, x > 0 ? i - 1 : -1, y + 1 < gh ? i + gw : -1, y > 0 ? i - gw : -1};
+            for (int j = 0; j < 4; j++) {
+                int q = nb[j];
+                if (q < 0 || part[q] || surface[q] || black[q] || lum[q] > level - 0.7f || lum[q] < level - 2.6f) continue;
+                float rg = c[0][q] - c[1][q] - hue[0], bg = c[2][q] - c[1][q] - hue[1];
+                if (rg * rg + bg * bg > 0.16f * 0.16f) continue;
+                int qx = q % gw, qy = q / gw, steep = 0;
+                for (int ny = qy - 2; ny <= qy + 2 && !steep; ny++) {
+                    for (int nx = qx - 2; nx <= qx + 2 && !steep; nx++) {
+                        if (nx < 0 || ny < 0 || nx >= gw || ny >= gh) continue;
+                        long o = (long)ny * gw + nx;
+                        steep = part[o] && lum[o] - lum[q] > 1.1f;
+                    }
+                }
+                if (steep) continue;
+                part[q] = surface[q] = 1;
+                queue[tail++] = q;
+            }
+        }
+    }
+}
+
 /// The shadow at the seed on the surface that was clicked, and on that alone: an arm's shadow on a shirt, a branch's
 /// on a wall, in a picture whose dark hair, dark clothes and trees say more of what's dark in it than the shadow
 /// does. See `clicked_surface` and `under_steepest`.
@@ -889,6 +923,7 @@ static uint8_t *shade_on_surface(float *const c[3], const float *lum, const uint
         // where it's narrow or lies aslant, and eight are too few to get across.)
         if (held > 0 && held * 4 <= n && (shadow_step(c, part, surface, gw, gh, 8, 1, d) || shadow_step(c, part, surface, gw, gh, 12, 1, d))) {
             TRACE("  on its surface: step %.2f %.2f %.2f\n", d[0], d[1], d[2]);
+            into_folds(c, lum, black, gw, gh, hue, level, part, surface, queue);
             found = bnew(n);
             memcpy(found, part, (size_t)n);
             *apart = bnew(n);
@@ -1506,11 +1541,124 @@ typedef struct {
     float bright;        // how bright the sunlit side gets (the top of its levels beside the edge)
     int surface;         // it's one surface's shadow: nothing in it is lifted past what that is in the sun
     int mixed;           // the sunlit side beside it is several things, none of them half of it
+    // On one surface: its hue in the sun (each channel's log less their mean), how bright what's lifted is about here
+    // (the log's mean), how near another thing is and how near the shadow's edge (0...1), and how much of the shade's own speckle of color is kept.
+    float *hue[3], *level, *beside, *edge, speckle, sure, above;
 } Plan;
 
 static void plan_free(Plan *p) {
     for (int ch = 0; ch < 3; ch++) { free(p->off[ch]); free(p->slope[ch]); }
-    free(p->alpha); free(p->guard);
+    for (int ch = 0; ch < 3; ch++) free(p->hue[ch]);
+    free(p->alpha); free(p->guard); free(p->level); free(p->beside); free(p->edge);
+}
+
+/// What the one surface a shadow was found on is in the sun, for `apply_row` to hold the lift to: `hue`, from the
+/// sunlit side near by and from all of it further in; `level`, what the lift comes to round about, away from other
+/// things; `beside`, how near those are; `edge`, how near the shadow's edge is. `um`, `u`: the picture's levels (log), smoothed and not; `D`: the distance
+/// to the shadow's edge.
+static void sunlit_surface(Plan *p, float *const um[3], float *const u[3], const uint8_t *other, const int16_t *D, int R, float bright, float *tmp) {
+    int w = p->w, h = p->h;
+    long n = (long)w * h, sunlit = 0, shaded = 0;
+    uint8_t *sun = bnew(n), *lifted = bnew(n);
+    float *v = fnew(n), *den = fnew(n), *some = fnew(n), least = logf(bright > EPS ? bright : EPS) - 1;
+    uint16_t *away = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)n);
+    distance_to(other, w, h, 3 * R, away);
+    for (long i = 0; i < n; i++) {
+        sun[i] = D[i] >= R && away[i] > R / 2 && (um[0][i] + um[1][i] + um[2][i]) / 3 > least;
+        lifted[i] = D[i] <= -R && away[i] > R;
+        sunlit += sun[i]; shaded += lifted[i];
+    }
+    float all[3] = {0};
+    long step = sunlit / 40000 + 1, k = 0, seen = 0;
+    for (int ch = 0; ch < 3; ch++) {
+        p->hue[ch] = fnew(n);
+        k = 0; seen = 0;
+        for (long i = 0; i < n; i++) if (sun[i] && seen++ % step == 0) some[k++] = um[ch][i] - (um[0][i] + um[1][i] + um[2][i]) / 3;
+        all[ch] = quantile(some, k, 0.5);
+        for (long i = 0; i < n; i++) v[i] = um[ch][i] - (um[0][i] + um[1][i] + um[2][i]) / 3;
+        masked_mean(v, sun, w, h, 6 * R, p->hue[ch], den, tmp);
+        for (long i = 0; i < n; i++) p->hue[ch][i] = all[ch] + (p->hue[ch][i] - all[ch]) * den[i] / (den[i] + 0.1f);
+    }
+    // A pattern's own colors, stripes or checks, aren't speckle: how far the sunlit side's are from its hue counts on
+    // both sides, less what any plain cloth has.
+    k = 0; seen = 0; step = sunlit / 40000 + 1;
+    for (long i = 0; i < n; i++) {
+        if (!sun[i] || seen++ % step != 0) continue;
+        float mean = (u[0][i] + u[1][i] + u[2][i]) / 3, off = 0;
+        for (int ch = 0; ch < 3; ch++) { float e = u[ch][i] - mean - p->hue[ch][i]; off += e * e; }
+        some[k++] = sqrtf(off);
+    }
+    float own = fmaxf(quantile(some, k, 0.5) - 0.02f, 0), more = 0;
+    // The speckle: how unlike in hue two pixels a little apart are, on each side; across and down, and the way it
+    // differs less between the sides counts. (Stripes as wide as the two are apart are all unlike one way, and alike
+    // the other.)
+    // (A strip of shade no wider than that has no two that far apart across it, and says nothing that way.)
+    p->speckle = 0.1f;
+    int ways = 0;
+    for (int way = 0; way < 2; way++) {
+        int apart = R / 2;
+        long next = way % 2 ? (long)apart * w : apart;
+        float speck[2] = {0};
+        long pairs[2] = {0};
+        for (int side = 0; side < 2; side++) {
+            const uint8_t *of = side ? lifted : sun;
+            step = (side ? shaded : sunlit) / 40000 + 1; k = 0; seen = 0;
+            for (long i = 0; i + next < n; i++) {
+                if (!of[i] || !of[i + next] || (way % 2 == 0 && i % w + apart >= w) || seen++ % step != 0) continue;
+                float e[3], mean = 0, off = 0;
+                for (int ch = 0; ch < 3; ch++) { e[ch] = (side ? p->slope[ch][i] : 1) * (u[ch][i + next] - u[ch][i]); mean += e[ch] / 3; }
+                for (int ch = 0; ch < 3; ch++) off += (e[ch] - mean) * (e[ch] - mean);
+                some[k++] = sqrtf(off);
+            }
+            speck[side] = quantile(some, k, 0.5);
+            pairs[side] = k;
+        }
+        if (pairs[0] < 50 || pairs[1] < 50) continue;
+        float same = sqrtf((speck[0] * speck[0] + own * own + 1e-6f) / (speck[1] * speck[1] + own * own + 1e-6f));
+        if (same > p->speckle) p->speckle = same < 1 ? same : 1;
+        float extra = sqrtf(fmaxf(speck[1] * speck[1] - speck[0] * speck[0], 0));
+        if (ways++ == 0 || extra < more) more = extra;
+        TRACE("  on its surface: its speckle %.3f in the sun, %.3f lifted\n", speck[0], speck[1]);
+    }
+    // (And what's further off than the shade's speckle reaches is a color of the surface's own.)
+    // (Never under 0.08: the small copy has averaged a big picture's finest noise away.)
+    if (ways == 0) { p->speckle = 0.3f; more = 1; }
+    p->sure = clampf(5 * more, 0.08f, 0.16f);
+    TRACE("  on its surface: in the sun its hue is %.2f %.2f %.2f, its own colors %.3f off that; of the speckle %.2f is kept, all from %.3f\n",
+          all[0], all[1], all[2], own, p->speckle, p->sure);
+    // How bright what's lifted is.
+    p->level = fnew(n); p->beside = fnew(n); p->edge = fnew(n);
+    for (long i = 0; i < n; i++) {
+        v[i] = 0;
+        for (int ch = 0; ch < 3; ch++) v[i] += (lifted[i] ? p->off[ch][i] + p->slope[ch][i] * um[ch][i] : um[ch][i]) / 3;
+        lifted[i] |= sun[i];
+    }
+    masked_mean(v, lifted, w, h, 2 * R, p->level, den, tmp);
+    for (long i = 0; i < n; i++) {
+        // (Far from any of it, how bright it gets in the sun.)
+        float top = logf(bright > EPS ? bright : EPS);
+        p->level[i] = den[i] > 1e-6f ? top + (p->level[i] - top) * den[i] / (den[i] + 0.01f) : top;
+    }
+    // How far above that its brighter parts are, stripes or the ridges of folds.
+    step = (sunlit + shaded) / 40000 + 1; k = 0; seen = 0;
+    for (long i = 0; i < n; i++) if (lifted[i] && seen++ % step == 0) some[k++] = v[i] - p->level[i];
+    p->above = clampf(quantile(some, k, 0.8), 0, 0.5f);
+    TRACE("  its brighter parts are %.2f above the level near by\n", p->above);
+    for (long i = 0; i < n; i++) {
+        p->beside[i] = 1 - smoothstep(0.5f * (float)R, 1.5f * (float)R, (float)away[i]);
+        p->edge[i] = 1 - smoothstep((float)R, 1.5f * (float)R, (float)abs(D[i]));
+    }
+    // At another thing's edge a pixel is the surface as far as its hue, lifted, is the surface's: a beard's hairs
+    // over the shirt aren't lifted with it; nor is what would come out far too bright. (A few pixels together, not one at a time: its speckle would show.)
+    for (long i = 0; i < n; i++) {
+        float mean = 0, off = 0, c[3];
+        for (int ch = 0; ch < 3; ch++) { c[ch] = p->off[ch][i] + p->slope[ch][i] * um[ch][i]; mean += c[ch] / 3; }
+        for (int ch = 0; ch < 3; ch++) off += (c[ch] - mean - p->hue[ch][i]) * (c[ch] - mean - p->hue[ch][i]);
+        v[i] = D[i] < R ? fmaxf(smoothstep(0.15f, 0.4f, sqrtf(off)), smoothstep(p->above, p->above + 0.3f, mean - p->level[i])) : 0;
+    }
+    blur(v, tmp, w, h, 1);
+    for (long i = 0; i < n; i++) p->alpha[i] *= 1 - p->beside[i] * v[i];
+    free(sun); free(lifted); free(v); free(den); free(some); free(away);
 }
 
 /// Chessboard distance to the other side of `inside`'s edge, up to `reach`: negative inside. (-1 and 1 are the
@@ -2072,14 +2220,21 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
         for (long i = 0; i < n; i++) sel[i] = D[i] >= R;
         masked_mean(t4, sel, w, h, 6 * cell, rough_out, t2, tmp);
         for (long i = 0; i < n; i++) {
+            // (On one surface, a strip of shade too narrow to have a side beyond its soft part has the whole step.
+            // That's taken for granted, so it says nothing for this being a shadow: it isn't counted.)
+            int granted = found->surface && abs(D[i]) < R && den_in[i] <= 0.01f;
+            if (granted) {
+                for (int ch = 0; ch < 3; ch++) lr[ch][i] = d[ch];
+                den_in[i] = 1;
+            }
             if (abs(D[i]) >= R || aside[i] || den_in[i] <= 0.01f || den_out[i] <= 0.01f) continue;
             float mag = lr[0][i] * dn[0] + lr[1][i] * dn[1] + lr[2][i] * dn[2];
             float len = sqrtf(lr[0][i] * lr[0][i] + lr[1][i] * lr[1][i] + lr[2][i] * lr[2][i]) + 1e-6f;
             float rough = rough_out[i] / (rough_in[i] + 1e-4f);
             int color = mag / len > 0.94f && mag > 0.4f * dlen && mag < 1.5f * dlen;
-            colored += color;
+            colored += color && !granted;
             // (A borrowed lift has no soft edge of the light's to bring level: what's beside it is another thing.)
-            soft[i] = !borrowed && color && rough > 0.12f && rough < 3.0f;
+            soft[i] = !borrowed && color && (found->surface || (rough > 0.12f && rough < 3.0f));
             any += soft[i];
         }
         free(rough_in); free(rough_out);
@@ -2105,7 +2260,9 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 ms[ch] = fnew(n); ml[ch] = fnew(n); P[ch] = fnew(n);
                 masked_mean(u[ch], inside, w, h, 2 * R, ms[ch], ds, tmp);
                 masked_mean(u[ch], outside, w, h, 2 * R, ml[ch], dlit, tmp);
+                if (found->surface) for (long i = 0; i < n; i++) if (ds[i] <= 0.03f) ms[ch][i] = ml[ch][i] - d[ch];
             }
+            if (found->surface) for (long i = 0; i < n; i++) if (ds[i] <= 0.03f) ds[i] = 1;
             // An edge of the shadow's color isn't always the light's. A sunlit thing standing or lying in the shadow
             // (an animal's head, a post, a rail) has an outline against the shade behind it that's as deep a step,
             // with nothing along it the same either side. Brought level like a soft edge, the ground beside it
@@ -2150,7 +2307,8 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 blur(t2, tmp, w, h, R);
                 for (long i = 0; i < n; i++) {
                     if (!(soft[i] && ds[i] > 0.03f && dlit[i] > 0.03f)) continue;
-                    outline[i] = t4[i] > 0.5f * t2[i];
+                    // (On one surface a sunlit thing is another thing, and known for one: the edge is the light's.)
+                    outline[i] = !found->surface && t4[i] > 0.5f * t2[i];
                     of++; outlines += outline[i];
                 }
                 TRACE("  soft edge: %ld pixels, %ld of them a sunlit thing's outline\n", of, outlines);
@@ -2169,6 +2327,27 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                     blur(t2, tmp, w, h, 6 * cell);
                     for (long i = 0; i < n; i++) if (sel[i]) P[ch][i] = t2[i] / (t3[i] > 1e-6f ? t3[i] : 1e-6f);
                 }
+                if (!found->surface) continue;
+                // (On one surface it's how far from sun to shade that's the same along the edge, not the level: a
+                // sleeve is far darker round its side than in front, and brought to one level, the front of it came
+                // out brighter than the sun and the cloth beside it darker than it was.)
+                for (long i = 0; i < n; i++) {
+                    t3[i] = t2[i] = 0;
+                    if (!sel[i]) continue;
+                    for (int ch = 0; ch < 3; ch++) {
+                        float gap = ml[ch][i] - ms[ch][i];
+                        if (gap < 0.2f) continue;
+                        t2[i] += clampf(ml[ch][i] - u[ch][i], -0.5f * gap, 1.5f * gap); t3[i] += gap;
+                    }
+                }
+                // (Over a short stretch: the edge wanders, and over a long one a dark line was left where it did.)
+                blur(t2, tmp, w, h, 0.75 * cell);
+                blur(t3, tmp, w, h, 0.75 * cell);
+                for (long i = 0; i < n; i++) {
+                    if (!sel[i]) continue;
+                    float share = t3[i] > 1e-6f ? clampf(t2[i] / t3[i], 0, 1) : (bin < 0 ? 1.0f : 0.0f);
+                    for (int ch = 0; ch < 3; ch++) P[ch][i] = ml[ch][i] - share * (ml[ch][i] - ms[ch][i]);
+                }
             }
             float ramp = 0.35f * (float)R < 1 ? 1 : 0.35f * (float)R;
             // (On a shadow found on one surface, the soft edge gives way to the plain one little by little where it
@@ -2181,7 +2360,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 ease = fnew(n);
                 for (long i = 0; i < n; i++) ease[i] = (soft[i] && ds[i] > 0.03f && dlit[i] > 0.03f && !outline[i]) || abs(D[i]) >= R ? 1.0f : 0.0f;
                 blur(ease, tmp, w, h, R / 2 < 1 ? 1 : R / 2);
-                for (long i = 0; i < n; i++) ease[i] = smoothstep(0.5f, 1, ease[i]) * smoothstep((float)R, 2.5f * (float)R, (float)to_other[i]);
+                for (long i = 0; i < n; i++) ease[i] = smoothstep(0.5f, 1, ease[i]) * smoothstep(0.4f * (float)R, 1.2f * (float)R, (float)to_other[i]);
                 free(to_other);
             }
             for (long i = 0; i < n; i++) {
@@ -2218,6 +2397,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
         free(m_sharp); free(soft); free(sel); free(inside); free(outside);
     }
 
+    if (found->surface && status == 0) sunlit_surface(plan, um, u, other, D, R, bright, tmp);
     if (status != 0) {
         plan_free(plan);
         memset(plan, 0, sizeof(*plan));
@@ -3056,9 +3236,12 @@ static void apply_row(void *context, size_t row) {
         if (alpha <= 0.004f) { a->cover[i] = 0; continue; }
         float *px = a->rgba + i * 4;
         float out[3], lum = 0;
+        // (A file can hold any value, infinity too: see the small copy's.)
+        float in[3];
+        for (int ch = 0; ch < 3; ch++) in[ch] = !(px[ch] > 0) ? 0 : p->surface && px[ch] > 1000 ? 1000 : px[ch];
         for (int ch = 0; ch < 3; ch++) {
             float off = sample(p->off[ch], w, x0, x1, y0, y1, tx, ty), slope = sample(p->slope[ch], w, x0, x1, y0, y1, tx, ty);
-            float v = expf(off + slope * logf((px[ch] > 0 ? px[ch] : 0) + EPS)) - EPS;
+            float v = expf(off + slope * logf(in[ch] + EPS)) - EPS;
             out[ch] = v > 0 ? v : 0;
             lum += LUM[ch] * out[ch];
         }
@@ -3067,16 +3250,41 @@ static void apply_row(void *context, size_t row) {
         float guard = sample(p->guard, w, x0, x1, y0, y1, tx, ty);
         float top = p->bright > 0.75f ? p->bright / 0.75f : 1;
         if (p->surface) {
-            // (On one surface it's known how bright that gets in the sun. A spot of light in an arm's shadow would
-            // come out far brighter: it's lifted to that, and never made darker than it was. Beside another thing
-            // what's too bright is that thing's: a beard's edge.)
-            float most = 1.1f * p->bright, was = 0;
-            alpha *= 1 - guard * smoothstep(most, 1.5f * most, lum);
-            if (lum > most) {
-                for (int ch = 0; ch < 3; ch++) was += LUM[ch] * (px[ch] > 0 ? px[ch] : 0);
-                float to = most + 0.25f * most * (1 - expf(-(lum - most) / most));
-                if (to < was) to = was;
-                if (to < lum) for (int ch = 0; ch < 3; ch++) out[ch] *= to / lum;
+            // (On one surface it's known what that is in the sun. Its color is: the shade's speckle, a photo's blocks
+            // of color that nobody sees in the dark, is taken down to what the sunlit side has, and what's of
+            // another color for certain, a hair or a print, keeps its own, but not at another thing's edge, where
+            // it's that thing's. And how bright it gets: a spot of light in an arm's shadow would come out far
+            // brighter, and a beard's edge. It's lifted to that, and never made darker than it was.)
+            float beside = sample(p->beside, w, x0, x1, y0, y1, tx, ty), level = sample(p->level, w, x0, x1, y0, y1, tx, ty);
+            float hue[3], off[3], mean = 0, was = 0, far = 0;
+            for (int ch = 0; ch < 3; ch++) {
+                hue[ch] = sample(p->hue[ch], w, x0, x1, y0, y1, tx, ty);
+                off[ch] = logf(out[ch] + EPS);
+                mean += off[ch] / 3;
+                was += logf(in[ch] + EPS) / 3;
+            }
+            float before = 0;
+            for (int ch = 0; ch < 3; ch++) {
+                off[ch] -= mean + hue[ch]; far += off[ch] * off[ch];
+                float e = logf(in[ch] + EPS) - was - hue[ch];
+                before += e * e;
+            }
+            // (In the soft edge what's lit already, the tip of a hair, isn't in the shade's blue, and with that taken
+            // off it came out yellow: there no color ends further from the surface's than it was.)
+            far = sqrtf(far); before = sqrtf(before);
+            if (far > before) {
+                float less = 1 + sample(p->edge, w, x0, x1, y0, y1, tx, ty) * (before / far - 1);
+                for (int ch = 0; ch < 3; ch++) off[ch] *= less;
+                far *= less;
+            }
+            float keep = p->speckle + (1 - p->speckle) * (1 - beside) * smoothstep(p->sure, 2 * p->sure, far);
+            float most = logf(1.1f * p->bright + EPS);
+            if (level + p->above < most) most += beside * (level + p->above - most);
+            float to = mean > most ? most + 0.2f * (1 - expf(-(mean - most) / 0.2f)) : mean;
+            if (to < was) to = was < mean ? was : mean;
+            for (int ch = 0; ch < 3; ch++) {
+                float v = expf(to + hue[ch] + keep * off[ch]) - EPS;
+                out[ch] = v > 0 ? v : 0;
             }
         } else {
             alpha *= 1 - guard * smoothstep(0.85f * top, 1.8f * top, lum);

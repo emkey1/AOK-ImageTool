@@ -1057,8 +1057,8 @@ stays isn't the light's edge: it's no evidence for the shadow or against it, has
 the color changes (the two sides can be as dark as each other), and the lift keeps to its own side of it. All of it
 only in a deep shadow, of seven to thirty times (a shallow one's soft edge looks like a surface running on, and
 nothing lit by the sky is darker than thirty), only when one of the last two steps changed what was found, and never
-for more than two fifths of the picture; then it has to show itself as any other. What either of the first two ways
-finds is found as it always was: on 880 clicks over 44 pictures (the demos, twelve with made shadows, sixteen of the
+for more than two fifths of the picture; then it has to show itself as any other. It's only tried where the first
+two ways find nothing: on 880 clicks over 44 pictures (the demos, twelve with made shadows, sixteen of the
 user's) the third way changed four, all on the photo it was made for. What it can't tell: a patch of the wall that's
 the ground's color and touches the ground goes with the ground (it comes out lit), and the edge it parts a surface
 at is good to a cell, so a narrow strip of shaded ground can stay dark along a wall's foot.
@@ -1071,14 +1071,48 @@ and the third is only for shadows deeper than seven times, and this one is four.
 plainer (97 pairs in 100 agree). So: the clicked surface is what's joined to the click and of its hue, or of the hue
 it has in the sun (`clicked_surface`: the shade is bluer, so from the click's hue to a little redder); the shadow on
 it is what's darker than the level whose outline has the steepest step, within that surface (`under_steepest`: of 56
-levels, the highest within a twentieth of the steepest, so the soft edge is inside); both again by the hue of what was
+levels, the highest at which the step peaks at four fifths of the steepest or more, then up from there while it's
+within a twentieth of that peak, so the soft edge is inside), and up to six cells of its folds, up to thirteen times
+darker still (`into_folds`: a sleeve's side, left out, was a black rim along it; a fold darkens by degrees, so a drop
+of more than three times within two cells ends it: a black strap or tie of the shade's hue); both again by the hue of what was
 found, which is surer than one spot's; and where the click itself comes to nothing (on a strand of hair, a seam, a
 button), from four cells to each side of it. All that isn't the surface is `apart`: the pairs, the soft edge, the
 light's own share of the edge and what "sunlit" means are taken from the surface only. For that it has to show more
 than the other ways: a step of twice to seven times, three pairs in four agreeing, five eighths of its edge the
-light's, and no more than a quarter of the picture. The lift takes nothing past what the surface is in the sun nearby
-(a spot of sun inside the shadow isn't bleached), and the plain edge takes over from the soft one where the shadow
-meets something else.
+light's, and no more than a quarter of the picture.
+
+*What's lifted on one surface is held to what that surface is in the sun* (`sunlit_surface`, and the end of
+`apply_row`). The first version found that arm's shadow and lifted it badly, which only showed at full size: the JPEG's
+blocks of color, not to be seen in the shade, came out yellow, pink and blue; a pale, ragged line ran along the beard;
+the shadow's edge stayed as a yellowish seam. What's done, in logs:
+
+- **Its hue.** The surface's hue in the sun is known, near by and overall. What's lifted is taken towards it, all but
+  as much of the difference as the sunlit side has itself (`speckle`: how unlike in hue pixels a little apart are, on
+  each side, across and down; 0.38 of it is kept on that photo, never under a tenth). A pattern's own colors, faint
+  stripes or checks, count on both sides (how far the sunlit side's pixels are from its hue, less 0.02, what that
+  plain shirt has): without that they were taken for speckle, and lost up to nine tenths of their color. Now a pattern
+  of 0.15 in log red over green, or more, keeps nearly what it did without any of this; one of 0.10, hardly to be seen, about
+  four fifths of that. What's further off than the shade's speckle reaches (five times it, from 0.08 to 0.16, to twice that) keeps
+  its own color, a print or a hair. In the soft edge no color ends further off than it was: a
+  hair's tip in the sun already isn't in the shade's blue, and with that taken off it was yellow.
+- **How bright.** Up to a tenth above the surface's 98th percentile along the shadow's whole edge (one figure, not one
+  for each place), and up to a fifth past that in log, by degrees; beside another thing, up to the lifted
+  surface's level there and what its brighter parts are above that (`above`: stripes, the ridges of folds). A spot of sun in the shadow isn't bleached by it, and nothing is made darker than it was. It's
+  the mean of the three logs that's compared, as that figure is: by luminance, which it first was, yellow, orange,
+  lime and red shirts were held to between half and three quarters of what they are.
+- **Beside another thing** a pixel is the surface as far as its lifted hue and level (with `above`) say so (over a few pixels
+  together), and otherwise isn't lifted: a beard's hairs over the shirt.
+- **The soft edge.** What's averaged along it is how far each pixel is from the sun's level to the shade's *there*, not
+  its level, and over a short stretch (three quarters of a cell). A sleeve is far darker round its side than in front;
+  brought to one level, its front was brighter than the sun and the sunlit cloth beside it darkened. A strip of shade
+  too narrow to have an inner side is given the whole step. (That's an assumption, so it isn't counted as the light's
+  own edge. Counted, it let ten things be lifted that weren't shadows, hair, a jacket, a glass roof.)
+
+Two things to judge such a lift by: the picture at full size and twice that, beside the sunlit part of the same
+surface; and numbers for the same patches in sun and shade (level, hue, how speckled the color is). On that photo the
+lifted shirt's level is 0.50 to 0.51 beside 0.47 to 0.53 in the sun, its hue within 0.02, its speckle 0.009 to 0.011
+beside 0.003 to 0.005 (it was 0.02 to 0.026). What's left: a spot of sun inside the shadow shows as a small pale patch, a
+faint grayer band where the shadow's lower edge crosses a fold, and the sleeve's far side is darker than its front.
 
 It's also tried, over a first way that did find something, when the sunlit side of that was several things with none
 of them half of it: a shadow across a shirt and the bare arm on it taught the lift a mix of the two, and the shirt
@@ -1090,15 +1124,19 @@ about it (95 in 100, nine tenths). On the photo that's one click among the 113; 
 below, four change (a post beside a cat: the cat is left alone).
 
 What it can't tell: something of the surface's own color that touches it, gray hair on a gray shirt, is the surface,
-and comes out lit with the shadow.
+and comes out lit with the shadow. A print is part of it inside the shadow only: one the shadow's edge crosses is
+another thing and stays dark, a small pale one there comes out somewhat dim, and so does a white print on a gray shirt
+(0.62 where 0.85 is right), held to the shirt's own brightness. A black strap of the shade's hue that's out of focus,
+its edge spread over a dozen pixels of the small copy or more, can't be told from a fold, and a few hundredths of it are
+lit (a tenth, at forty).
 
-Measured on 103 pictures (16 demos, 87 of the user's), 36 clicks each: of the 2,934 clicks that lifted nothing, 24 now
-lift something, on 17 pictures. Ten are shadows (a tram's on the street, branches' on a wall, the shirt's); the others
+Measured on 103 pictures (16 demos, 87 of the user's), 36 clicks each: of the 2,934 clicks that lifted nothing, 22 now
+lift something, on 17 pictures. About half are shadows (a tram's on the street, branches' on a wall, the shirt's); the others
 are mostly dark things with a sunlit twin beside them (rock on a snowy mountain, a hillside behind a city), and are
 undone with ⌘Z. Of the 739 that lifted something before, seven changed, all by the two rules above. On the photo it
 was made for, 108 of 113 clicks across the shadow find it; the five that don't are at its rim or under hair.
 
-*Shade beside a thin sunlit thing* (this way only). Step 1 counts the cells beside anything sunlit as sunlit, two
+*Shade beside a thin sunlit thing* (the third way only). Step 1 counts the cells beside anything sunlit as sunlit, two
 cells out. Round a wide thing the edge's own search (below) gets that margin back; beside a thing under three cells
 across, an animal's horns reaching up out of the shadow, a rail, it didn't, and between two of them the margins meet:
 a strip of ground as dark as the rest stayed dark. So a cell as dark as the click's shade (under 1.3 times its
@@ -1108,7 +1146,7 @@ an opening by one cell removes from the sunlit cells, and it has to be thin: a b
 pale fur either side of it, is as dark as the shade and as near the shadow, and with any sunlit thing counting it was
 lifted 33 levels on the self-test's scene. Where a surface was left out, a cell goes to whichever of it and the
 shadow is nearer, the surface also at one cell more: where two horns cross a wall's foot there's nothing else to say
-where the wall ends between them, and a strip of shade can stay dark there. For the other two ways the rule (then only
+where the wall ends between them, and a strip of shade can stay dark there. For the first two ways the rule (then only
 between two sunlit things, of any width) changed 35 of the 880 clicks, 11 of them from a lift to none or back, and
 was left out.
 

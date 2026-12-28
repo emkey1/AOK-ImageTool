@@ -6363,7 +6363,15 @@ enum SelfTest {
         //     with the arm's, and what their edges show is no shadow. (Of a photo like it: "not detected, no matter
         //     where I click in it".) Clicked anywhere in it, the shirt's shadow is lifted, and nothing else is
         //     touched; the sunlit shirt, a bare arm, a face and the cap show none.
-        do {
+        //     The shade has faint blocks of false color, as a JPEG's has: nobody sees them there, and lifted with the
+        //     shirt they were yellow, pink and blue all over it. Then the same with a yellow shirt, which was left
+        //     well short of its brightness. Then a cream one with faint stripes of two colors and a black strap over
+        //     it: the strap is of the shade's hue, and is no fold of the shirt; and the stripes are no speckle.
+        //     (Lifting alone leaves 0.55 of their color, as it flattens all texture; taken for speckle, 0.27.)
+        for kind in 0..<3 {
+            let yellow = kind == 1, striped = kind == 2
+            let shirt = yellow ? (0.75, 0.68, 0.10) : striped ? (0.52, 0.47, 0.39) : (0.40, 0.43, 0.46)
+            func strap(_ x: Int, _ y: Int) -> Bool { striped && y > 235 && (430..<500).contains(x) }
             var px = [Double](repeating: 0, count: w * h * 3), cast = [Double](repeating: 0, count: w * h)
             func oval(_ x: Int, _ y: Int, _ cx: Double, _ cy: Double, _ a: Double, _ b: Double) -> Double {
                 pow((Double(x) - cx) / a, 2) + pow((Double(y) - cy) / b, 2)
@@ -6379,7 +6387,8 @@ enum SelfTest {
                     if y < 90 && behind >= 0.3 { c = (0.22, 0.38, 0.75) }
                     if y > 230 && fx > 250 + 0.10 * (fy - 230) && fx < 700 - 0.12 * (fy - 230) {
                         // The shirt, with the shadow of a forearm and a hand.
-                        c = of(0.40, 0.43, 0.46, (0.93 + 0.14 * hash(x / 3, y / 2)) * (1 + 0.10 * sin(fx / 61 + fy / 83)) * grain)
+                        c = of(shirt.0, shirt.1, shirt.2, (0.93 + 0.14 * hash(x / 3, y / 2)) * (1 + 0.10 * sin(fx / 61 + fy / 83)) * grain)
+                        if striped { let s = x / 16 % 2 == 0 ? 0.5 : -0.5; c = (c.0 * exp(0.12 * s), c.1 * exp(-0.08 * s), c.2 * exp(-0.08 * s)) }
                         let arm = abs((fy - (640 - 0.62 * (fx - 250))) / (1 + 0.62 * 0.62).squareRoot()) - 52
                         let hand = (oval(x, y, 560, 395, 78, 92).squareRoot() - 1) * 82
                         let t = max(0, min(1, -(arm < hand && x < 590 ? arm : hand) / 5 + 0.5))
@@ -6400,11 +6409,42 @@ enum SelfTest {
                         c = of(1.5, 1, 0.5, (hash(x / 4, y / 40) < 0.5 ? 0.03 : 0.40) * grain)
                         cast[i] = 0
                     }
+                    if strap(x, y) { c = of(1, 1, 1, 0.016 * grain); cast[i] = 0 }
                     px[i * 3] = c.0; px[i * 3 + 1] = c.1; px[i * 3 + 2] = c.2
                 }
             }
-            if let shirtPlain = picture("shadow-shirt.png", px), let shirtDark = picture("shadow-shirt-shaded.png", shaded(px, cast, gain: (4, 3.7, 3))),
+            var dim = shaded(px, cast, gain: (4, 3.7, 3))
+            for i in 0..<w * h where cast[i] > 0 {
+                let x = i % w / 8, y = i / w / 8, a = 0.15 * (hash(x + 7, y) - 0.5), b = 0.15 * (hash(x, y + 9) - 0.5)
+                for (ch, off) in [a, -a - b, b].enumerated() { dim[i * 3 + ch] *= exp(cast[i] * off) }
+            }
+            let name = yellow ? "shadow-shirt-yellow" : striped ? "shadow-shirt-striped" : "shadow-shirt"
+            if let shirtPlain = picture("\(name).png", px), let shirtDark = picture("\(name)-shaded.png", dim),
                let shirtWant = rendered(shirtPlain, []), let shirtBefore = rendered(shirtDark, []) {
+                if striped {
+                    guard let lifted = try? await ObjectRemover.liftShadow(shirtDark, after: [], at: CGPoint(x: 0.70, y: 0.66)), let got = rendered(shirtDark, [lifted.removal]) else {
+                        check(false, "find an arm's shadow on a striped shirt")
+                        continue
+                    }
+                    // The stripes' red over green, one color less the other; and how much of the strap is brighter.
+                    func contrast(_ p: [UInt8]) -> Double {
+                        var sum = [0.0, 0.0], count = [0.0, 0.0]
+                        for i in 0..<w * h where cast[i] >= 0.98 {
+                            let s = i % w / 16 % 2
+                            sum[s] += Double(p[i * 4]) - Double(p[i * 4 + 1]); count[s] += 1
+                        }
+                        return sum[0] / max(count[0], 1) - sum[1] / max(count[1], 1)
+                    }
+                    let kept = contrast(got) / contrast(shirtWant)
+                    var brighter = 0.0, all = 0.0
+                    for i in 0..<w * h where strap(i % w, i / w) {
+                        all += 1
+                        if Int(got[i * 4 + 1]) > Int(shirtBefore[i * 4 + 1]) + 8 { brighter += 1 }
+                    }
+                    check(kept > 0.45 && kept < 1.2, String(format: "a striped shirt keeps its faint stripes where an arm's shadow is lifted (%.2f of their color)", kept))
+                    check(brighter < 0.02 * all, String(format: "and a black strap over it isn't lifted with it (%.1f%% of it)", 100 * brighter / max(all, 1)))
+                    continue
+                }
                 let shirtWas = errors(shirtBefore, shirtWant, cast)
                 var said: [String] = [], fine = true
                 // (On the hand, its middle, top and side; where it meets the arm; and down the arm.)
@@ -6417,11 +6457,22 @@ enum SelfTest {
                     let now = errors(got, shirtWant, cast)
                     fine = fine && now.inside < 6 && now.edge < shirtWas.edge / 2 && now.outside < 0.5
                     said.append(text(now))
+                    if n == 0, !yellow {
+                        // How far a pixel's color is from the shirt's, whatever its brightness (sRGB levels).
+                        var off = 0.0, count = 0.0
+                        for i in 0..<w * h where cast[i] >= 0.98 {
+                            let d = (0..<3).map { Double(got[i * 4 + $0]) - Double(shirtWant[i * 4 + $0]) }, mean = d.reduce(0, +) / 3
+                            off += d.reduce(0.0) { $0 + abs($1 - mean) } / 3
+                            count += 1
+                        }
+                        check(off / max(count, 1) < 1.5, String(format: "and the blocks of false color in the shade don't show in the lifted shirt (%.2f levels off its color)", off / max(count, 1)))
+                    }
                     if n == 0, let cg = EditRenderer.shared.renderSync(shirtDark, edits: { var e = EditState(); e.removals = [lifted.removal]; return e }(), maxDimension: nil)?.image {
-                        writeJPEG(cg, to: out.appendingPathComponent("shadow-shirt-lifted.jpg"))
+                        writeJPEG(cg, to: out.appendingPathComponent("\(name)-lifted.jpg"))
                     }
                 }
-                check(fine, "an arm's shadow on a shirt is lifted wherever it's clicked, in a picture full of darker things, and they're left (\(said.joined(separator: "; ")); it was \(text(shirtWas)))")
+                check(fine, "an arm's shadow on a \(yellow ? "yellow " : "")shirt is lifted wherever it's clicked, in a picture full of darker things, and they're left (\(said.joined(separator: "; ")); it was \(text(shirtWas)))")
+                if yellow { continue }
                 var found: [String] = []
                 for (name, at) in [("the sunlit shirt", CGPoint(x: 0.5, y: 0.5)), ("the bare arm", CGPoint(x: 0.9, y: 0.8)), ("a face", CGPoint(x: 0.6, y: 0.35)), ("the cap", CGPoint(x: 0.6, y: 0.17))]
                 where (try? await ObjectRemover.liftShadow(shirtDark, after: [], at: at)) != nil { found.append(name) }
