@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Remove Shadows finds a shadow that lies on one thing in a picture full of dark ones.** The shadow of an arm and a hand on a gray shirt wasn't found wherever you clicked in it: dark hair, a black top, a cap and trees in the same photo were taken for part of it. When the tool can't tell a shadow by the whole picture, it now looks only at the thing you clicked, and lifts the shadow on that. Everything else is left as it was. A shadow that falls across two things at once, such as a shirt and a bare arm, less often turns one the color of the other.
+
 ## 1.17.3
 
 - **The tools work on a Live Photo's key photo.** With another key photo chosen, Remove Objects, Change Objects, Clone & Heal, Remove Shadows and Remove Reflections made their changes from the still the camera took, so a bit of the wrong moment could appear: a ball removed from the carpet became a patch of the dog who had been there a second earlier. They now work on the moment you chose. So do Straighten Document and Copy Subject; Generate a Background, which couldn't make one for a key photo's subject; and Select Object, which opened with nothing selected after Remove Background. Copy Image, Print, Crop and the tools no longer go back to the still after you look through many other moments and cancel. Changes already made stay as they are: make them again to get them right.

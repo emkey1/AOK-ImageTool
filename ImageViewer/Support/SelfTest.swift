@@ -6358,6 +6358,79 @@ enum SelfTest {
             }
         }
 
+        // 5e. An arm's shadow on a gray shirt, two people in the sun: long brown hair falls over the shirt, and
+        //     there's a black top, a cap, dark glasses and trees. By darkness and by color those are "the shadow" along
+        //     with the arm's, and what their edges show is no shadow. (Of a photo like it: "not detected, no matter
+        //     where I click in it".) Clicked anywhere in it, the shirt's shadow is lifted, and nothing else is
+        //     touched; the sunlit shirt, a bare arm, a face and the cap show none.
+        do {
+            var px = [Double](repeating: 0, count: w * h * 3), cast = [Double](repeating: 0, count: w * h)
+            func oval(_ x: Int, _ y: Int, _ cx: Double, _ cy: Double, _ a: Double, _ b: Double) -> Double {
+                pow((Double(x) - cx) / a, 2) + pow((Double(y) - cy) / b, 2)
+            }
+            for y in 0..<h {
+                for x in 0..<w {
+                    let grain = 0.9 + 0.2 * hash(x, y), i = y * w + x, fx = Double(x), fy = Double(y)
+                    func of(_ r: Double, _ g: Double, _ b: Double, _ k: Double) -> (Double, Double, Double) { (r * k, g * k, b * k) }
+                    let skin = (0.9 + 0.2 * hash(x / 6, y / 9)) * grain
+                    // Trees and bright walls, with the sky above.
+                    let behind = hash(x / 17, y / 13)
+                    var c = behind < 0.55 ? of(0.6, 1, 0.4, 0.02 + 0.10 * hash(x / 5, y / 4)) : of(0.75, 0.8, 0.85, 0.35 + 0.5 * hash(x / 17 + 3, y / 13))
+                    if y < 90 && behind >= 0.3 { c = (0.22, 0.38, 0.75) }
+                    if y > 230 && fx > 250 + 0.10 * (fy - 230) && fx < 700 - 0.12 * (fy - 230) {
+                        // The shirt, with the shadow of a forearm and a hand.
+                        c = of(0.40, 0.43, 0.46, (0.93 + 0.14 * hash(x / 3, y / 2)) * (1 + 0.10 * sin(fx / 61 + fy / 83)) * grain)
+                        let arm = abs((fy - (640 - 0.62 * (fx - 250))) / (1 + 0.62 * 0.62).squareRoot()) - 52
+                        let hand = (oval(x, y, 560, 395, 78, 92).squareRoot() - 1) * 82
+                        let t = max(0, min(1, -(arm < hand && x < 590 ? arm : hand) / 5 + 0.5))
+                        cast[i] = t * t * (3 - 2 * t)
+                    } else if y > 230 && x >= 600 {
+                        c = of(0.62, 0.38, 0.26, skin)
+                    } else if y > 300 && x < 300 {
+                        c = of(1, 1, 1.1, (0.7 + 0.6 * hash(x / 9, y / 11)) * grain * 0.012)
+                    }
+                    let inFace = oval(x, y, 190, 250, 62, 80) < 1
+                    if oval(x, y, 480, 170, 75, 95) < 1 { c = of(0.60, 0.36, 0.25, skin) }
+                    if inFace { c = of(0.62, 0.38, 0.27, skin) }
+                    if oval(x, y, 480, 100, 88, 50) < 1 { c = of(1, 1.05, 0.8, (0.8 + 0.4 * hash(x / 3, y / 3)) * grain * 0.035) }
+                    if !inFace && oval(x, y, 185, 260, 105, 130) < 1 { c = of(1.5, 1, 0.5, (hash(x / 4, y / 40) < 0.5 ? 0.03 : 0.30) * grain) }
+                    if [(170.0, 235.0), (215, 235), (455, 160), (507, 160)].contains(where: { oval(x, y, $0.0, $0.1, 23, 14) < 1 }) { c = of(1, 1, 1, 0.01 * grain) }
+                    // Locks of hair over the shirt.
+                    if (226..<330).contains(x) && (251..<520).contains(y) && (Int(fx + 12 * sin(fy / 37)) / 5) % 3 == 0 {
+                        c = of(1.5, 1, 0.5, (hash(x / 4, y / 40) < 0.5 ? 0.03 : 0.40) * grain)
+                        cast[i] = 0
+                    }
+                    px[i * 3] = c.0; px[i * 3 + 1] = c.1; px[i * 3 + 2] = c.2
+                }
+            }
+            if let shirtPlain = picture("shadow-shirt.png", px), let shirtDark = picture("shadow-shirt-shaded.png", shaded(px, cast, gain: (4, 3.7, 3))),
+               let shirtWant = rendered(shirtPlain, []), let shirtBefore = rendered(shirtDark, []) {
+                let shirtWas = errors(shirtBefore, shirtWant, cast)
+                var said: [String] = [], fine = true
+                // (On the hand, its middle, top and side; where it meets the arm; and down the arm.)
+                for (n, at) in [CGPoint(x: 0.70, y: 0.66), CGPoint(x: 0.70, y: 0.55), CGPoint(x: 0.64, y: 0.72), CGPoint(x: 0.52, y: 0.80), CGPoint(x: 0.42, y: 0.88)].enumerated() {
+                    guard let lifted = try? await ObjectRemover.liftShadow(shirtDark, after: [], at: at), let got = rendered(shirtDark, [lifted.removal]) else {
+                        fine = false
+                        said.append("none found at \(at.x), \(at.y)")
+                        continue
+                    }
+                    let now = errors(got, shirtWant, cast)
+                    fine = fine && now.inside < 6 && now.edge < shirtWas.edge / 2 && now.outside < 0.5
+                    said.append(text(now))
+                    if n == 0, let cg = EditRenderer.shared.renderSync(shirtDark, edits: { var e = EditState(); e.removals = [lifted.removal]; return e }(), maxDimension: nil)?.image {
+                        writeJPEG(cg, to: out.appendingPathComponent("shadow-shirt-lifted.jpg"))
+                    }
+                }
+                check(fine, "an arm's shadow on a shirt is lifted wherever it's clicked, in a picture full of darker things, and they're left (\(said.joined(separator: "; ")); it was \(text(shirtWas)))")
+                var found: [String] = []
+                for (name, at) in [("the sunlit shirt", CGPoint(x: 0.5, y: 0.5)), ("the bare arm", CGPoint(x: 0.9, y: 0.8)), ("a face", CGPoint(x: 0.6, y: 0.35)), ("the cap", CGPoint(x: 0.6, y: 0.17))]
+                where (try? await ObjectRemover.liftShadow(shirtDark, after: [], at: at)) != nil { found.append(name) }
+                check(found.isEmpty, "and none is found on the sunlit shirt, the bare arm, a face or the dark cap\(found.isEmpty ? "" : ": found on " + found.joined(separator: ", "))")
+            } else {
+                check(false, "make the pictures for an arm's shadow on a shirt")
+            }
+        }
+
         // 6. Done saves "<name> (Shadows Removed)", stacked on the original, which stays as it was.
         let fm = FileManager.default
         let folder = out.appendingPathComponent("remove-shadows")

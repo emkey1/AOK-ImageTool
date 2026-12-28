@@ -1020,7 +1020,7 @@ the small copy, so the full picture's own detail is what's redrawn. Light is lin
 iPhone's HDR photo decodes brighter than white, and its shade is lifted to that (a first version, fed bytes in the
 picture's own PQ space, banded).
 
-*Finding a shadow from a click* (on a grid of cells, 256 across) is tried two ways, and then a third. By darkness: what's darker than the
+*Finding a shadow from a click* (on a grid of cells, 256 across) is tried two ways, then a third and a fourth. By darkness: what's darker than the
 picture's split in two and joined to the click is a first guess; the commonest step in log RGB between cells either
 side of the guess's edge is the shadow's depth (counting only steps a shadow could make, every channel darker and
 blue least, since shade is lit by the sky; a rock against the sky is no shadow's edge); the shadow is what's within
@@ -1062,6 +1062,41 @@ finds is found as it always was: on 880 clicks over 44 pictures (the demos, twel
 user's) the third way changed four, all on the photo it was made for. What it can't tell: a patch of the wall that's
 the ground's color and touches the ground goes with the ground (it comes out lit), and the edge it parts a surface
 at is good to a cell, so a narrow strip of shaded ground can stay dark along a wall's foot.
+
+*What none of the three makes anything of is tried a fourth way: on the clicked surface alone* (`by_color` 3,
+`shade_on_surface`). It's for an arm's shadow on a gray shirt in a selfie by a pool, which wasn't found wherever it
+was clicked: dark hair, a black top, a cap, dark glasses and the trees behind are all darker than the picture's middle
+and joined to it, so the first two ways took them for the shadow too, and their edges, rightly, showed it to be none;
+and the third is only for shadows deeper than seven times, and this one is four. On the shirt itself nothing could be
+plainer (97 pairs in 100 agree). So: the clicked surface is what's joined to the click and of its hue, or of the hue
+it has in the sun (`clicked_surface`: the shade is bluer, so from the click's hue to a little redder); the shadow on
+it is what's darker than the level whose outline has the steepest step, within that surface (`under_steepest`: of 56
+levels, the highest within a twentieth of the steepest, so the soft edge is inside); both again by the hue of what was
+found, which is surer than one spot's; and where the click itself comes to nothing (on a strand of hair, a seam, a
+button), from four cells to each side of it. All that isn't the surface is `apart`: the pairs, the soft edge, the
+light's own share of the edge and what "sunlit" means are taken from the surface only. For that it has to show more
+than the other ways: a step of twice to seven times, three pairs in four agreeing, five eighths of its edge the
+light's, and no more than a quarter of the picture. The lift takes nothing past what the surface is in the sun nearby
+(a spot of sun inside the shadow isn't bleached), and the plain edge takes over from the soft one where the shadow
+meets something else.
+
+It's also tried, over a first way that did find something, when the sunlit side of that was several things with none
+of them half of it: a shadow across a shirt and the bare arm on it taught the lift a mix of the two, and the shirt
+came out orange. The surface's own lift is taken instead when it makes the shirt another hue (a fifth in log RGB,
+`hue_apart`), and otherwise the first stands. (Made pictures of a shirt and an arm come out right the first way, so no
+check covers this rule: it was judged on that photo.) And when the first find only just passed (under three pairs in
+four agreeing, and under three quarters of its edge the light's), the surface's is taken if there's hardly a doubt
+about it (95 in 100, nine tenths). On the photo that's one click among the 113; of 354 such weak finds on the pictures
+below, four change (a post beside a cat: the cat is left alone).
+
+What it can't tell: something of the surface's own color that touches it, gray hair on a gray shirt, is the surface,
+and comes out lit with the shadow.
+
+Measured on 103 pictures (16 demos, 87 of the user's), 36 clicks each: of the 2,934 clicks that lifted nothing, 24 now
+lift something, on 17 pictures. Ten are shadows (a tram's on the street, branches' on a wall, the shirt's); the others
+are mostly dark things with a sunlit twin beside them (rock on a snowy mountain, a hillside behind a city), and are
+undone with ⌘Z. Of the 739 that lifted something before, seven changed, all by the two rules above. On the photo it
+was made for, 108 of 113 clicks across the shadow find it; the five that don't are at its rim or under hair.
 
 *Shade beside a thin sunlit thing* (this way only). Step 1 counts the cells beside anything sunlit as sunlit, two
 cells out. Round a wide thing the edge's own search (below) gets that margin back; beside a thing under three cells

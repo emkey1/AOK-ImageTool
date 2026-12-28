@@ -7,9 +7,9 @@
 #include <string.h>
 
 // (For trying the engine outside the app, with scripts/shadow-lab.c, built with -DIV_SHADOW_LAB: IV_SHADOW_TRACE=1
-// says what it found on the way; IV_SHADOW_WAY=0, 1 or 2 tries only one of the three ways; IV_SHADOW_DUMP=<path>
+// says what it found on the way; IV_SHADOW_WAY=0, 1, 2 or 3 tries only one of the four ways; IV_SHADOW_DUMP=<path>
 // writes what each way found, a cell to a pixel, as <path>-<way>.pgm, and what the third way left out as
-// <path>-runs-on.pgm; IV_SHADOW_NODRIFT=1 leaves the shade's light as the edge has it all the way across.)
+// <path>-runs-on.pgm, and the fourth way's surface as <path>-surface.pgm; IV_SHADOW_NODRIFT=1 leaves the shade's light as the edge has it all the way across.)
 #ifdef IV_SHADOW_LAB
 #include <stdio.h>
 #define TRACE(...) do { if (getenv("IV_SHADOW_TRACE")) fprintf(stderr, __VA_ARGS__); } while (0)
@@ -283,6 +283,7 @@ typedef struct {
     uint8_t *apart;      // gw * gh, or NULL: cells left out as a surface that runs on, where their edge with the shadow isn't the light's
     float d[3];          // the shadow's step in log RGB, sun less shade
     int painted;         // marked by hand (what was painted over), not found from a point
+    int surface;         // found on one surface alone: `apart` is everything that isn't that surface
     int rough;           // its edge is only roughly where the cells put it (painted, or told apart by color)
 } Found;
 
@@ -291,7 +292,8 @@ typedef struct {
 /// it, and pairs across two things (a trunk and the leaves behind it) each say something else. With
 /// `shadow_like` (a shadow looked for from a point), only steps a shadow could make are counted: every channel
 /// darker, blue least (shade is lit by the sky); a rock against the sky is no shadow's edge however long it runs.
-static int shadow_step(float *const c[3], const uint8_t *first, int gw, int gh, int shadow_like, float d[3]) {
+/// The two are `K` cells apart. With `among`, only cells in it are counted, on either side.
+static int shadow_step(float *const c[3], const uint8_t *first, const uint8_t *among, int gw, int gh, int K, int shadow_like, float d[3]) {
     long n = (long)gw * gh;
     uint8_t *inner = bnew(n), *outer = bnew(n);
     memcpy(inner, first, (size_t)n);
@@ -300,11 +302,11 @@ static int shadow_step(float *const c[3], const uint8_t *first, int gw, int gh, 
     morph(outer, gw, gh, 1, 1);
     for (long i = 0; i < n; i++) outer[i] = !outer[i];
     morph(outer, gw, gh, 2, 0);
-    enum { K = 8, MAX = 40000, B = 36, BINS = B * B * B };
+    enum { MAX = 40000, B = 36, BINS = B * B * B };
     const float lo = -1.5f, width = 0.2f;
     float *deltas = (float *)malloc(sizeof(float) * 3 * MAX);
     long count = 0;
-    static const int dirs[4][2] = {{K, 0}, {-K, 0}, {0, K}, {0, -K}};
+    const int dirs[4][2] = {{K, 0}, {-K, 0}, {0, K}, {0, -K}};
     for (int dir = 0; dir < 4 && count < MAX; dir++) {
         for (int y = 0; y < gh && count < MAX; y++) {
             int y2 = y + dirs[dir][1];
@@ -313,7 +315,7 @@ static int shadow_step(float *const c[3], const uint8_t *first, int gw, int gh, 
                 int x2 = x + dirs[dir][0];
                 if (x2 < 0 || x2 >= gw) continue;
                 long a = (long)y * gw + x, b = (long)y2 * gw + x2;
-                if (!inner[a] || !outer[b]) continue;
+                if (!inner[a] || !outer[b] || (among && (!among[a] || !among[b]))) continue;
                 float e[3] = {c[0][b] - c[0][a], c[1][b] - c[1][a], c[2][b] - c[2][a]};
                 if (shadow_like && (e[0] < 0.2f || e[1] < 0.2f || e[2] < 0.2f || e[0] < e[2] - 0.25f || e[0] + e[1] + e[2] < 1.5f)) continue;
                 for (int ch = 0; ch < 3; ch++) deltas[count * 3 + ch] = e[ch];
@@ -411,7 +413,7 @@ static void split_by_color(float *const c[3], const uint8_t *black, int gw, int 
             }
         }
         float d[3];
-        int twins = round >= 2 && shadow_step(c, side, gw, gh, 1, d);
+        int twins = round >= 2 && shadow_step(c, side, NULL, gw, gh, 8, 1, d);
         TRACE("    round %d: in shade %.3f in sun %.3f of what isn't black%s\n", round, total[1] / (total[0] + total[1]), total[0] / (total[0] + total[1]), twins ? ", with twins" : "");
         if (twins) {
             for (long i = 0; i < n; i++) {
@@ -729,6 +731,187 @@ static uint8_t *leave_what_runs_on(float *const c[3], const uint8_t *black, cons
     return apart;
 }
 
+// MARK: A shadow on one thing
+
+/// The surface the click is on: what's joined to it with its hue, or with the hue that has in the sun (redder and
+/// less blue: the sky is what lights the shade), over the levels a shadow could span. Returns how many cells.
+static long clicked_surface(float *const c[3], const float *lum, const uint8_t *black, int gw, int gh, int sx, int sy, float level,
+                            const float hue[2], uint8_t *surface, int *queue) {
+    const float to_rg = 0.12f, to_bg = -0.45f, off = 0.18f;
+    memset(surface, 0, (size_t)((long)gw * gh));
+    long head = 0, tail = 0;
+    for (int y = sy - 2; y <= sy + 2; y++) {
+        for (int x = sx - 2; x <= sx + 2; x++) {
+            long i = (long)y * gw + x;
+            if (x < 0 || y < 0 || x >= gw || y >= gh || black[i]) continue;
+            surface[i] = 1;
+            queue[tail++] = (int)i;
+        }
+    }
+    while (head < tail) {
+        int i = queue[head++], x = i % gw, y = i / gw;
+        int nb[4], k = 0;
+        if (x + 1 < gw) nb[k++] = i + 1;
+        if (x > 0) nb[k++] = i - 1;
+        if (y + 1 < gh) nb[k++] = i + gw;
+        if (y > 0) nb[k++] = i - gw;
+        for (int j = 0; j < k; j++) {
+            int q = nb[j];
+            if (surface[q] || black[q]) continue;
+            float up = lum[q] - level;
+            if (up < -1.6f || up > 3.0f) continue;
+            float rg = c[0][q] - c[1][q] - hue[0], bg = c[2][q] - c[1][q] - hue[1];
+            float t = clampf((rg * to_rg + bg * to_bg) / (to_rg * to_rg + to_bg * to_bg), 0, 1);
+            float e0 = rg - t * to_rg, e1 = bg - t * to_bg;
+            if (e0 * e0 + e1 * e1 > off * off) continue;
+            surface[q] = 1;
+            queue[tail++] = q;
+        }
+    }
+    return tail;
+}
+
+/// How steep the outline of `part` is where it crosses the surface: the mean step in level from a cell inside it to
+/// one three cells on, outside. `edge`: how much of it does.
+static float outline_step(const float *lum, const uint8_t *surface, const uint8_t *part, int gw, int gh, long *edge) {
+    double sum = 0;
+    *edge = 0;
+    for (int y = 2; y < gh - 2; y++) {
+        for (int x = 2; x < gw - 2; x++) {
+            long i = (long)y * gw + x;
+            if (!part[i]) continue;
+            const long to[4] = {1, -1, gw, -gw};
+            for (int j = 0; j < 4; j++) {
+                long o = i + to[j], far = o + to[j], in = i - to[j];
+                if (part[o] || !surface[o] || !surface[far] || !surface[in]) continue;
+                sum += lum[far] - lum[in];
+                (*edge)++;
+            }
+        }
+    }
+    return *edge > 0 ? (float)(sum / (double)*edge) : 0;
+}
+
+/// The part of the surface joined to (sx, sy) that's in the shadow, into `part`; returns how many cells, 0 for none.
+/// The shadow is what's below some level, and the level is the one whose outline is the steepest: raised from the
+/// click's, it goes from the shade's own unevenness to the light's edge, and past that to the sunlit side's. A shade
+/// can have a darker part with an edge of its own (a sleeve turned from the light), so of outlines nearly as steep
+/// it's the highest one's.
+static long under_steepest(const float *lum, const uint8_t *surface, int gw, int gh, int sx, int sy, float level, uint8_t *mask, uint8_t *part) {
+    enum { STEPS = 56, LEAST = 60, EDGE = 40 };
+    long n = (long)gw * gh;
+    float steeps[STEPS] = {0}, steepest = 0;
+    for (int step = 0; step < STEPS; step++) {
+        float under = level + 0.2f + 0.05f * (float)step;
+        for (long i = 0; i < n; i++) mask[i] = surface[i] && lum[i] < under;
+        long edge = 0;
+        if (component(mask, gw, gh, sx, sy, part) < LEAST) continue;
+        float steep = outline_step(lum, surface, part, gw, gh, &edge);
+        if (edge < EDGE) continue;
+        steeps[step] = steep;
+        if (steep > steepest) steepest = steep;
+    }
+    // (A cloud's outline, or a rounded thing's shaded side, isn't as steep as a shadow's edge.)
+    if (steepest < 0.55f) return 0;
+    int chosen = 0;
+    for (int step = 0; step < STEPS; step++) {
+        int peak = steeps[step] >= 0.8f * steepest && steeps[step] >= 0.55f;
+        for (int k = step - 3; k <= step + 3 && peak; k++) if (k >= 0 && k < STEPS && steeps[k] > steeps[step]) peak = 0;
+        if (peak) chosen = step;
+    }
+    // (And of levels about as good as that one, the highest: a shadow's lighter parts are in it too.)
+    float good = 0.95f * steeps[chosen];
+    while (chosen + 1 < STEPS && steeps[chosen + 1] >= good) chosen++;
+    float at = level + 0.2f + 0.05f * (float)chosen;
+    for (long i = 0; i < n; i++) mask[i] = surface[i] && lum[i] < at;
+    long held = component(mask, gw, gh, sx, sy, part);
+    TRACE("  on its surface: the steepest outline's step %.2f; %ld cells under %.2f, a step of %.2f\n", steepest, held, at, steeps[chosen]);
+    return held;
+}
+
+/// The shadow at the seed on the surface that was clicked, and on that alone: an arm's shadow on a shirt, a branch's
+/// on a wall, in a picture whose dark hair, dark clothes and trees say more of what's dark in it than the shadow
+/// does. See `clicked_surface` and `under_steepest`.
+/// `d`: the step across its edge, by cells of the surface. `apart`: every cell that's no part of the surface; its
+/// edge with the shadow says nothing of the light. NULL when there's none.
+static uint8_t *shade_on_surface(float *const c[3], const float *lum, const uint8_t *black, int gw, int gh, int sx, int sy, float d[3], uint8_t **apart) {
+    long n = (long)gw * gh;
+    uint8_t *surface = bnew(n), *mask = bnew(n), *part = bnew(n), *found = NULL;
+    int *queue = (int *)malloc(sizeof(int) * (size_t)n);
+    float *v = (float *)malloc(sizeof(float) * (size_t)n);
+    long held = 0;
+    float clicked = 0;
+    // (Where it was clicked; and if that comes to nothing, four cells to each side: a click on a strand of hair over
+    // the shadow, a seam or a button has the color of that.)
+    static const int aside[9][2] = {{0, 0}, {4, 0}, {-4, 0}, {0, 4}, {0, -4}, {4, 4}, {-4, -4}, {4, -4}, {-4, 4}};
+    for (int turn = 0; turn < 9 && !found; turn++) {
+        int x0 = sx + aside[turn][0], y0 = sy + aside[turn][1];
+        if (x0 < 0 || y0 < 0 || x0 >= gw || y0 >= gh || black[(long)y0 * gw + x0]) continue;
+        float at_click[3], around[25];
+        for (int ch = 0; ch < 3; ch++) {
+            int na = 0;
+            for (int y = y0 - 2; y <= y0 + 2; y++)
+                for (int x = x0 - 2; x <= x0 + 2; x++)
+                    if (x >= 0 && y >= 0 && x < gw && y < gh) around[na++] = c[ch][(long)y * gw + x];
+            at_click[ch] = quantile(around, na, 0.5);
+        }
+        float level = (at_click[0] + at_click[1] + at_click[2]) / 3, hue[2] = {at_click[0] - at_click[1], at_click[2] - at_click[1]};
+        // (Not from the sun into a shadow beside it, or the other way: what's a little to the side is to be as dark.)
+        if (turn == 0) clicked = level;
+        else if (fabsf(level - clicked) > 0.35f) continue;
+        long cells = clicked_surface(c, lum, black, gw, gh, x0, y0, level, hue, surface, queue);
+        held = under_steepest(lum, surface, gw, gh, x0, y0, level, mask, part);
+        if (held == 0) continue;
+        // Again by the hue of what that found, from the nearest of it that has it, so that where in the shadow the
+        // click fell, on a fold or the bluer end of the shade, makes little difference.
+        for (int k = 0; k < 2; k++) {
+            long m = 0;
+            for (long i = 0; i < n; i++) if (part[i]) v[m++] = c[k ? 2 : 0][i] - c[1][i];
+            hue[k] = quantile(v, m, 0.5);
+        }
+        long nearest = -1, best = 0;
+        for (long i = 0; i < n; i++) {
+            if (!part[i]) continue;
+            float rg = c[0][i] - c[1][i] - hue[0], bg = c[2][i] - c[1][i] - hue[1];
+            if (rg * rg + bg * bg > 0.08f * 0.08f) continue;
+            long dx = i % gw - x0, dy = i / gw - y0, far = dx * dx + dy * dy;
+            if (nearest < 0 || far < best) { nearest = i; best = far; }
+        }
+        if (nearest >= 0) {
+            x0 = (int)(nearest % gw); y0 = (int)(nearest / gw);
+            level = lum[nearest];
+            cells = clicked_surface(c, lum, black, gw, gh, x0, y0, level, hue, surface, queue);
+            held = under_steepest(lum, surface, gw, gh, x0, y0, level, mask, part);
+        }
+        TRACE("  on its surface: %ld of %ld cells are the clicked surface\n", cells, n);
+        (void)cells;
+        // (Not for more than a quarter of the picture: that's no one thing's shadow. Its step: by cells twelve apart
+        // where it's narrow or lies aslant, and eight are too few to get across.)
+        if (held > 0 && held * 4 <= n && (shadow_step(c, part, surface, gw, gh, 8, 1, d) || shadow_step(c, part, surface, gw, gh, 12, 1, d))) {
+            TRACE("  on its surface: step %.2f %.2f %.2f\n", d[0], d[1], d[2]);
+            found = bnew(n);
+            memcpy(found, part, (size_t)n);
+            *apart = bnew(n);
+            for (long i = 0; i < n; i++) (*apart)[i] = !surface[i];
+        }
+    }
+    if (!found) TRACE("  on its surface: none\n");
+#ifdef IV_SHADOW_LAB
+    if (getenv("IV_SHADOW_DUMP")) {
+        char name[1024];
+        snprintf(name, sizeof(name), "%s-surface.pgm", getenv("IV_SHADOW_DUMP"));
+        FILE *f = fopen(name, "wb");
+        if (f) {
+            fprintf(f, "P5\n%d %d\n255\n", gw, gh);
+            for (long i = 0; i < n; i++) fputc(held > 0 && part[i] ? 255 : surface[i] ? 110 : 0, f);
+            fclose(f);
+        }
+    }
+#endif
+    free(surface); free(mask); free(part); free(queue); free(v);
+    return found;
+}
+
 /// The shadow at the seed, on a grid of cells `cell` pixels wide: what's as dark as it there, with nothing
 /// sunlit close by, and joined to it; less the dark things its own edge shows to be lit; with what it encloses.
 /// Or, with `by_color` 1, what's in shade there by the colors of each side (see `split_by_color`).
@@ -738,6 +921,8 @@ static uint8_t *leave_what_runs_on(float *const c[3], const uint8_t *black, cons
 /// the outside is the light's; and what runs on out of the found part without a step, and isn't the clicked
 /// surface, is left out (see `leave_what_runs_on`). It comes to nothing unless one of the last two changed
 /// what was found, and if what it finds is over two fifths of the picture.
+/// Or, with `by_color` 3, on the clicked surface alone (see `shade_on_surface`), for a point the others make nothing
+/// of: everything else in the picture is `apart`, and says nothing for the shadow or against it.
 /// Returns 0 when there's none.
 static int find_shadow(float *const lin[3], int w, int h, int seed_x, int seed_y, const uint8_t *limit, int by_color, Found *out) {
     int S = w > h ? w : h;
@@ -788,7 +973,7 @@ static int find_shadow(float *const lin[3], int w, int h, int seed_x, int seed_y
     uint8_t *final = NULL, *apart = NULL;
     int found = 0;
     // (The third way: by darkness again, with the click taken at its word.)
-    int at_its_word = by_color == 2, differs = 0;
+    int at_its_word = by_color == 2, differs = 0, on_surface = 0;
     if (at_its_word) by_color = 0;
     float d[3], dl;
     if (lim) {
@@ -907,14 +1092,25 @@ static int find_shadow(float *const lin[3], int w, int h, int seed_x, int seed_y
             }
             free(bright); free(score); free(depth); free(away);
             if (kept * 100 < k * 15 || kept * 100 > k * 97) { free(final); goto done; }
-            if (!shadow_step(c, final, gw, gh, 0, d) || d[0] + d[1] + d[2] < 0.9f) { d[0] = d[1] = 1.2f; d[2] = 0.9f; }
+            if (!shadow_step(c, final, NULL, gw, gh, 8, 0, d) || d[0] + d[1] + d[2] < 0.9f) { d[0] = d[1] = 1.2f; d[2] = 0.9f; }
             dl = (d[0] + d[1] + d[2]) / 3;
             goto enclosed;
         }
         // Painted over: that is the shadow (its edge is found again pixel by pixel afterwards). Its step, if its
         // edge shows one, is only a first guess for what follows.
-        if (!shadow_step(c, final, gw, gh, 0, d) || d[0] + d[1] + d[2] < 0.9f) { d[0] = d[1] = 1.2f; d[2] = 0.9f; }
+        if (!shadow_step(c, final, NULL, gw, gh, 8, 0, d) || d[0] + d[1] + d[2] < 0.9f) { d[0] = d[1] = 1.2f; d[2] = 0.9f; }
         goto finish;
+    }
+    if (by_color == 3) {
+        by_color = 0;
+        on_surface = 1;
+        final = shade_on_surface(c, lum, black, gw, gh, sx, sy, d, &apart);
+        if (!final) goto done;
+        dl = (d[0] + d[1] + d[2]) / 3;
+        // (Twice as dark at least, and seven times at most: a shallower step is as often a surface's own shading, and
+        // a deeper one, on one surface alone, a dark thing's edge.)
+        if (dl < 0.7f || dl > 2.0f || d[0] < d[2] - 0.25f) { free(final); goto done; }
+        goto enclosed;
     }
     float around[25];
     int na = 0;
@@ -936,7 +1132,7 @@ static int find_shadow(float *const lin[3], int w, int h, int seed_x, int seed_y
         split_by_color(c, black, gw, gh, mask, bright, tmp);
         free(bright);
         if (component(mask, gw, gh, sx, sy, first) == 0) { TRACE("  by color: the point isn't in shade\n"); goto done; }
-        if (!shadow_step(c, first, gw, gh, 1, d)) { TRACE("  by color: no step across the edge\n"); goto done; }
+        if (!shadow_step(c, first, NULL, gw, gh, 8, 1, d)) { TRACE("  by color: no step across the edge\n"); goto done; }
         TRACE("  by color: step %.2f %.2f %.2f\n", d[0], d[1], d[2]);
         dl = (d[0] + d[1] + d[2]) / 3;
         if (dl < 0.5f || d[0] < 0.2f || d[1] < 0.2f || d[2] < 0.2f || d[0] < d[2] - 0.25f) goto done;
@@ -950,7 +1146,7 @@ static int find_shadow(float *const lin[3], int w, int h, int seed_x, int seed_y
     for (long i = 0; i < n; i++) mask[i] = lum[i] < t0;
     mask[(long)sy * gw + sx] = 1;
     component(mask, gw, gh, sx, sy, first);
-    if (!shadow_step(c, first, gw, gh, 1, d)) { TRACE("  by darkness: no step across the first guess's edge\n"); goto done; }
+    if (!shadow_step(c, first, NULL, gw, gh, 8, 1, d)) { TRACE("  by darkness: no step across the first guess's edge\n"); goto done; }
     TRACE("  by darkness: step %.2f %.2f %.2f\n", d[0], d[1], d[2]);
     dl = (d[0] + d[1] + d[2]) / 3;
     // (A shadow darkens every channel, by half at least here, and blue least: shade is lit by the sky. Anything
@@ -1228,6 +1424,7 @@ enclosed:
             float level = (logf(raw[0][i] + 1e-4f) + logf(raw[1][i] + 1e-4f) + logf(raw[2][i] + 1e-4f)) / 3;
             if (level < matte_max) final[i] = 1;
         }
+        if (on_surface) for (long i = 0; i < n; i++) if (final[i]) apart[i] = 0;
         free(outside); free(queue);
     }
 finish:
@@ -1236,6 +1433,7 @@ finish:
     out->apart = apart;
     apart = NULL;
     out->painted = lim != NULL;
+    out->surface = on_surface;
     out->rough = by_color || lim != NULL;
     memcpy(out->d, d, sizeof(d));
     found = 1;
@@ -1306,6 +1504,8 @@ typedef struct {
     int w, h;
     float *off[3], *slope[3], *alpha, *guard;
     float bright;        // how bright the sunlit side gets (the top of its levels beside the edge)
+    int surface;         // it's one surface's shadow: nothing in it is lifted past what that is in the sun
+    int mixed;           // the sunlit side beside it is several things, none of them half of it
 } Plan;
 
 static void plan_free(Plan *p) {
@@ -1379,7 +1579,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
     int R = (int)lround(S / 85.0);
     if (R < 4) R = 4;
     float *tmp = fnew(n), *t2 = fnew(n), *t3 = fnew(n), *t4 = fnew(n);
-    int status = 0;
+    int status = 0, mixed = 0;
 
     // The edge again, where the picture's light steps: between the levels either side of the cells' edge.
     uint8_t *S0 = bnew(n), *core_in = bnew(n), *core_out = bnew(n), *refined = bnew(n);
@@ -1397,10 +1597,10 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
     blur(lY, tmp, w, h, S / 500.0);
     for (long i = 0; i < n; i++) lY[i] = logf(lY[i] + 1e-4f);
     // (A painted edge, or one told by color, is looked for twice as far from where the cells put it.)
-    int snap = (found->rough ? 4 : 2) * cell;
+    int snap = (found->rough ? 4 : found->surface ? 3 : 2) * cell;
     // Beside a surface left out as running on, the edge is that surface's end, not the light's: it says nothing
     // for the shadow or against it, and has no soft part to bring level.
-    uint8_t *aside = bnew(n);
+    uint8_t *aside = bnew(n), *other = NULL;
     if (found->apart) {
         for (int y = 0; y < h; y++) {
             int gy = y / cell < gh ? y / cell : gh - 1;
@@ -1409,7 +1609,13 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 aside[(long)y * w + x] = found->apart[(long)gy * gw + gx];
             }
         }
-        morph(aside, w, h, snap + 2 * R, 1);
+        // (Of everything that isn't the one surface a shadow was found on, only what's close: on a sleeve or a
+        // forearm there would be nothing left of the edge. Its light is no sunlit side either.)
+        if (found->surface) {
+            other = bnew(n);
+            memcpy(other, aside, (size_t)n);
+        }
+        morph(aside, w, h, found->surface ? R : snap + 2 * R, 1);
     }
     memcpy(core_in, S0, (size_t)n);
     morph(core_in, w, h, snap, 0);
@@ -1426,7 +1632,28 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
             int band = !core_in[i] && !core_out[i] && t3[i] > 0.02f && lit_near[i] > 0.02f && lit_level[i] - t2[i] > 0.25f;
             t4[i] = (band ? lY[i] < (t2[i] + lit_level[i]) / 2 : S0[i]) ? 1.0f : 0.0f;
         }
-        if (found->apart) {
+        if (found->surface) {
+            // (Where the one surface ends at another thing, each pixel goes with the side whose color it's nearer:
+            // the cells there are a mix of both, and a sleeve against a black top kept a dark rim.)
+            float *shade = fnew(n), *thing = fnew(n), *v = fnew(n), *nearer = fnew(n);
+            uint8_t *beyond = bnew(n);
+            for (long i = 0; i < n; i++) beyond[i] = core_out[i] && other[i];
+            for (int k = 0; k < 3; k++) {
+                // (By their hues, and a third as much by how bright they are.)
+                for (long i = 0; i < n; i++) {
+                    float r = logf(lin[0][i] + 0.002f), g = logf(lin[1][i] + 0.002f), e = logf(lin[2][i] + 0.002f);
+                    v[i] = k == 0 ? r - g : k == 1 ? e - g : (r + g + e) / 9;
+                }
+                blur(v, tmp, w, h, S / 500.0);
+                masked_mean(v, core_in, w, h, snap + cell, shade, t3, tmp);
+                masked_mean(v, beyond, w, h, snap + cell, thing, lit_near, tmp);
+                for (long i = 0; i < n; i++) nearer[i] += (v[i] - shade[i]) * (v[i] - shade[i]) - (v[i] - thing[i]) * (v[i] - thing[i]);
+            }
+            for (long i = 0; i < n; i++) {
+                if (aside[i] && !core_in[i] && !core_out[i] && t3[i] > 0.02f && lit_near[i] > 0.02f) t4[i] = nearer[i] < 0 ? 1.0f : 0.0f;
+            }
+            free(shade); free(thing); free(v); free(nearer); free(beyond);
+        } else if (found->apart) {
             // (Where a surface was left out the two sides may be as dark as each other, a wall's foot and the
             // shaded ground before it, or the surface a little brighter and darkest where it ends: there the
             // edge is where the color changes, each pixel going with the side whose color it's nearer. Not
@@ -1464,7 +1691,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
     for (long i = 0; i < n; i++) far_in[i] = D[i] <= -R && near[i];
     for (long i = 0; i < n; i++) near[i] = D[i] < R;
     morph(near, w, h, 2 * cell, 1);
-    for (long i = 0; i < n; i++) far_out[i] = D[i] >= R && near[i];
+    for (long i = 0; i < n; i++) far_out[i] = D[i] >= R && near[i] && !(other && other[i]);
     float *lr[3], *den_in = fnew(n), *den_out = fnew(n);
     for (int ch = 0; ch < 3; ch++) {
         lr[ch] = fnew(n);
@@ -1635,6 +1862,9 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
     TRACE("  final step %.2f %.2f %.2f%s; pairs tried %ld agreed %ld kept %ld; spread of the sun's side to the shade's %.2f\n", d[0], d[1], d[2],
           status ? " (not a shadow's)" : "", tried, agreed, samples, spread);
     if (!found->painted && (samples < 50 || (float)agreed < 0.4f * (float)tried || spread < 0.5f || spread > 3.0f)) { status = 2; goto cleanup_early; }
+    // (On one surface alone the pairs must agree far better: there's nothing but the surface and the light in them. A
+    // shirt's shadow has 95 in 100 agree; clouds, foliage and a road from half to seven in ten.)
+    if (found->surface && ((float)agreed < 0.75f * (float)tried || spread < 0.6f || spread > 1.7f)) { status = 2; goto cleanup_early; }
     if (learned) {
         float *col = (float *)malloc(sizeof(float) * (size_t)samples), *cs = (float *)malloc(sizeof(float) * (size_t)samples), *cl = (float *)malloc(sizeof(float) * (size_t)samples);
         // How much flatter the sunlit side's texture is: one figure for all three channels (each its own would tint
@@ -1743,6 +1973,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
             if (of_it < 20) break;
             for (int ch = 0; ch < 3; ch++) target[ch] = (float)(sum[ch] / (double)of_it);
         }
+        mixed = of_it * 2 < samples;
         TRACE("  the sunlit side's commonest color %.2f %.2f %.2f: %ld of %ld samples\n", target[0], target[1], target[2], of_it, samples);
         if (of_it * 2 >= samples) {
             // Each cell of the shadow, lifted as planned (its middle's level through the curves, with what's left over).
@@ -1809,6 +2040,8 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
     // The plan inside the shadow: the level's curve, what's left over, and the texture at its slope.
     plan->w = w; plan->h = h;
     plan->bright = bright;
+    plan->surface = found->surface;
+    plan->mixed = mixed;
     plan->alpha = fnew(n); plan->guard = fnew(n);
     for (int ch = 0; ch < 3; ch++) {
         plan->off[ch] = fnew(n); plan->slope[ch] = fnew(n);
@@ -1855,7 +2088,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
             for (long i = 0; i < n; i++) edge += abs(D[i]) < R && !aside[i];
             transfer[3 * LUT_N + 8] = edge > 0 ? (float)colored / (float)edge : 0;      // (how much of the edge is the light's own)
             TRACE("  edge %ld, the light's own %ld\n", edge, colored);
-            if (!found->painted && (float)colored < (found->rough ? 0.6f : 0.5f) * (float)edge) status = 2;
+            if (!found->painted && (float)colored < (found->surface ? 0.63f : found->rough ? 0.6f : 0.5f) * (float)edge) status = 2;
         }
         float *m_sharp = fnew(n);
         for (long i = 0; i < n; i++) m_sharp[i] = refined[i] ? 1.0f : 0.0f;
@@ -1866,7 +2099,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
             for (long i = 0; i < n; i++) inside[i] = D[i] <= -R && near[i];
             for (long i = 0; i < n; i++) near[i] = D[i] < R;
             morph(near, w, h, 3 * R, 1);
-            for (long i = 0; i < n; i++) outside[i] = D[i] >= R && near[i];
+            for (long i = 0; i < n; i++) outside[i] = D[i] >= R && near[i] && !(other && other[i]);
             float *ms[3], *ml[3], *P[3], *ds = fnew(n), *dlit = fnew(n), *frac = fnew(n);
             for (int ch = 0; ch < 3; ch++) {
                 ms[ch] = fnew(n); ml[ch] = fnew(n); P[ch] = fnew(n);
@@ -1927,7 +2160,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
             for (int bin = -R + 1; bin < R; bin++) {
                 if (bin == 0) continue;
                 long count = 0;
-                for (long i = 0; i < n; i++) { sel[i] = D[i] == bin; count += sel[i]; }
+                for (long i = 0; i < n; i++) { sel[i] = D[i] == bin && !(other && other[i]); count += sel[i]; }
                 if (count == 0) continue;
                 for (long i = 0; i < n; i++) t3[i] = sel[i] ? 1.0f : 0.0f;
                 blur(t3, tmp, w, h, 6 * cell);
@@ -1938,6 +2171,19 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 }
             }
             float ramp = 0.35f * (float)R < 1 ? 1 : 0.35f * (float)R;
+            // (On a shadow found on one surface, the soft edge gives way to the plain one little by little where it
+            // ends, near another thing or where the step isn't the light's: the two meet in a visible corner
+            // otherwise.)
+            float *ease = NULL;
+            if (other) {
+                uint16_t *to_other = (uint16_t *)malloc(sizeof(uint16_t) * (size_t)n);
+                distance_to(other, w, h, 3 * R, to_other);
+                ease = fnew(n);
+                for (long i = 0; i < n; i++) ease[i] = (soft[i] && ds[i] > 0.03f && dlit[i] > 0.03f && !outline[i]) || abs(D[i]) >= R ? 1.0f : 0.0f;
+                blur(ease, tmp, w, h, R / 2 < 1 ? 1 : R / 2);
+                for (long i = 0; i < n; i++) ease[i] = smoothstep(0.5f, 1, ease[i]) * smoothstep((float)R, 2.5f * (float)R, (float)to_other[i]);
+                free(to_other);
+            }
             for (long i = 0; i < n; i++) {
                 soft[i] = soft[i] && ds[i] > 0.03f && dlit[i] > 0.03f && !outline[i];
                 if (!soft[i]) continue;
@@ -1949,14 +2195,17 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
                 frac[i] = clampf(f / 3, 0, 1);
                 for (int ch = 0; ch < 3; ch++) {
                     float s = 1 + frac[i] * (b[ch] - 1);
-                    plan->slope[ch][i] = s;
-                    plan->off[ch][i] = ml[ch][i] - P[ch][i] * s;
+                    float o = ml[ch][i] - P[ch][i] * s;
+                    float in = ease ? ease[i] : 1;
+                    plan->slope[ch][i] += in * (s - plan->slope[ch][i]);
+                    plan->off[ch][i] += in * (o - plan->off[ch][i]);
                 }
                 plan->alpha[i] = D[i] < 0 ? 1 : clampf(((float)R - (float)D[i]) / ramp, 0, 1);
+                if (ease) plan->alpha[i] += (1 - ease[i]) * (m_sharp[i] - plan->alpha[i]);
                 plan->guard[i] = 0;
             }
             for (int ch = 0; ch < 3; ch++) { free(ms[ch]); free(ml[ch]); free(P[ch]); }
-            free(ds); free(dlit); free(frac); free(outline);
+            free(ds); free(dlit); free(frac); free(outline); free(ease);
         }
         for (long i = 0; i < n; i++) {
             if (soft[i]) continue;
@@ -1964,7 +2213,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
             // pixel's width of a wall's foot is a bright line, where the last pixel of ground left a little
             // dark is nothing.)
             plan->alpha[i] = abs(D[i]) < R ? (aside[i] ? clampf(3 * m_sharp[i] - 2, 0, 1) : m_sharp[i]) : (D[i] < 0 ? 1.0f : 0.0f);
-            plan->guard[i] = 1;
+            plan->guard[i] = found->surface && !aside[i] ? 0 : 1;
         }
         free(m_sharp); free(soft); free(sel); free(inside); free(outside);
     }
@@ -1976,7 +2225,7 @@ static int make_plan(float *const lin[3], int w, int h, const Found *found, floa
 cleanup_early:
     for (int ch = 0; ch < 3; ch++) { free(u[ch]); free(um[ch]); free(sd[ch]); free(lr[ch]); }
     free(e_pos); free(e_us); free(e_ul); free(e_ratio);
-    free(den_in); free(den_out); free(near); free(D); free(refined); free(aside);
+    free(den_in); free(den_out); free(near); free(D); free(refined); free(aside); free(other);
     free(tmp); free(t2); free(t3); free(t4);
     return status;
 }
@@ -2817,7 +3066,21 @@ static void apply_row(void *context, size_t row) {
         // this picture: an HDR photo's sunlit ground is itself brighter than white, and shade is lifted to that.
         float guard = sample(p->guard, w, x0, x1, y0, y1, tx, ty);
         float top = p->bright > 0.75f ? p->bright / 0.75f : 1;
-        alpha *= 1 - guard * smoothstep(0.85f * top, 1.8f * top, lum);
+        if (p->surface) {
+            // (On one surface it's known how bright that gets in the sun. A spot of light in an arm's shadow would
+            // come out far brighter: it's lifted to that, and never made darker than it was. Beside another thing
+            // what's too bright is that thing's: a beard's edge.)
+            float most = 1.1f * p->bright, was = 0;
+            alpha *= 1 - guard * smoothstep(most, 1.5f * most, lum);
+            if (lum > most) {
+                for (int ch = 0; ch < 3; ch++) was += LUM[ch] * (px[ch] > 0 ? px[ch] : 0);
+                float to = most + 0.25f * most * (1 - expf(-(lum - most) / most));
+                if (to < was) to = was;
+                if (to < lum) for (int ch = 0; ch < 3; ch++) out[ch] *= to / lum;
+            }
+        } else {
+            alpha *= 1 - guard * smoothstep(0.85f * top, 1.8f * top, lum);
+        }
         int c = (int)(alpha * 255 + 0.5f);
         if (c <= 0) { a->cover[i] = 0; continue; }
         a->cover[i] = (uint8_t)(c > 255 ? 255 : c);
@@ -2846,6 +3109,25 @@ static int plan_bounds(const Plan *p, double bounds[4]) {
     bounds[0] = (double)x0 / width; bounds[1] = (double)y0 / height;
     bounds[2] = (double)(x1 - x0) / width; bounds[3] = (double)(y1 - y0) / height;
     return 1;
+}
+
+/// How far apart in hue two plans make what both of them lift: the middle difference, in log RGB.
+static float hue_apart(float *const lin[3], const Plan *a, const Plan *b) {
+    long n = (long)a->w * a->h, step = n / 100000 + 1, k = 0;
+    float *v = (float *)malloc(sizeof(float) * (size_t)(n / step + 1));
+    for (long i = 0; i < n; i += step) {
+        if (a->alpha[i] < 0.9f || b->alpha[i] < 0.9f) continue;
+        float e[3];
+        for (int ch = 0; ch < 3; ch++) {
+            float u = logf(lin[ch][i] + EPS);
+            e[ch] = a->off[ch][i] + a->slope[ch][i] * u - b->off[ch][i] - b->slope[ch][i] * u;
+        }
+        v[k++] = sqrtf((e[0] - e[1]) * (e[0] - e[1]) + (e[2] - e[1]) * (e[2] - e[1]));
+    }
+    float apart = quantile(v, k, 0.5);
+    TRACE("  on its surface: %ld points of it come out %.2f apart in hue from the first way's\n", k, apart);
+    free(v);
+    return apart;
 }
 
 int iv_shadow_plan_make(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
@@ -2877,9 +3159,10 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
     // it, which is taken if more of its edge is.
     //
     // A point that neither finds is tried a third way: by darkness again, taking the click at its word that it's
-    // in shade (see `find_shadow`: a dark animal lying in the shadow, a wall behind it in its own shade). What
-    // either of the first two finds is found as it always was.
-    int status = 1, first_way = 0, ways = lim ? 2 : 3;
+    // in shade (see `find_shadow`: a dark animal lying in the shadow, a wall behind it in its own shade). And one
+    // that comes to nothing either, a fourth: the clicked surface alone (an arm's shadow on a shirt, among dark hair
+    // and dark clothes). What an earlier way finds is found as it always was, but for the two cases below.
+    int status = 1, first_way = 0, ways = lim ? 2 : 4;
 #ifdef IV_SHADOW_LAB
     if (getenv("IV_SHADOW_WAY")) { first_way = atoi(getenv("IV_SHADOW_WAY")); ways = first_way + 1; }
 #endif
@@ -2890,9 +3173,18 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
     float chosen_learned[IV_SHADOW_TRANSFER];
     for (int turn = first_way; turn < ways; turn++) {
         int way = borrowed && ways - first_way == 2 ? 1 - turn : turn;
-        if (chosen && (!lim || borrowed || chosen_learned[3 * LUT_N + 8] >= 0.5f)) break;
+        // (Two finds aren't the last word: the clicked surface alone is tried as well. One with several things beside
+        // it in the sun, a shirt and an arm: what the edge teaches is a mix of them, and the shirt can come out the
+        // arm's color. The surface is it if by its own edge it comes out another color than the first made it. And
+        // one that only just showed itself a shadow, dark hair and dark clothes in it with the shirt: the surface is
+        // it if there's hardly a doubt about that.)
+        int mixed = chosen && !lim && !chosen->plan.surface && chosen->plan.mixed;
+        int weak = chosen && !lim && !chosen->plan.surface && chosen_learned[3 * LUT_N + 7] < 0.75f && chosen_learned[3 * LUT_N + 8] < 0.75f;
+        int alone = mixed || weak;
+        if (alone && way != 3) continue;
+        if (chosen && !alone && (!lim || borrowed || chosen_learned[3 * LUT_N + 8] >= 0.5f)) break;
         Found found = {0};
-        TRACE("%s:\n", lim ? (way ? "painted, trimmed" : "painted") : way == 2 ? "by darkness, the click at its word" : way ? "by color" : "by darkness");
+        TRACE("%s:\n", lim ? (way ? "painted, trimmed" : "painted") : way == 3 ? "on its surface" : way == 2 ? "by darkness, the click at its word" : way ? "by color" : "by darkness");
         if (!find_shadow(lin, width, height, clampi((int)(x * width), 0, width - 1), clampi((int)(y * height), 0, height - 1), lim, way, &found)) continue;
 #ifdef IV_SHADOW_LAB
         if (getenv("IV_SHADOW_DUMP")) {
@@ -2927,8 +3219,10 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
             }
             continue;
         }
+        if (alone && !(weak && learned[3 * LUT_N + 7] >= 0.95f && learned[3 * LUT_N + 8] >= 0.9f)
+            && !(mixed && hue_apart(lin, &chosen->plan, &p->plan) >= 0.2f)) { plan_free(&p->plan); free(p); continue; }
         if (chosen) {
-            if (learned[3 * LUT_N + 8] <= chosen_learned[3 * LUT_N + 8]) { plan_free(&p->plan); free(p); continue; }
+            if (!alone && learned[3 * LUT_N + 8] <= chosen_learned[3 * LUT_N + 8]) { plan_free(&p->plan); free(p); continue; }
             plan_free(&chosen->plan);
             free(chosen);
         }
