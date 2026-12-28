@@ -290,6 +290,80 @@ enum SelfTest {
         }
     }
 
+    /// Remove Objects on an HDR photo (one with a gain map, as a phone makes it): a dark post in front of gravel and of
+    /// a sky brighter than white. The gravel put in its place has the gravel's color and no more colored grain than it
+    /// (made of the photo's own PQ values, it came out paler and full of pink specks: the user's report, 2026-12-27), and
+    /// the sky is as bright there as beside it, in the photo opened as HDR and as an ordinary one.
+    private static func hdrRemovalChecks(out: URL) async {
+        guard RemovalModel.isInstalled else { return print("  • removal model not installed; skipping removing from an HDR photo") }
+        guard let p3 = CGColorSpace(name: CGColorSpace.displayP3), let wide = CGColorSpace(name: CGColorSpace.extendedLinearDisplayP3) else { return check(false, "make Display P3 color spaces") }
+        let w = 1600, h = 1200, horizon = 500, post = 770..<830
+        func light(_ v: Int) -> Float { let c = Float(v) / 255; return c <= 0.04045 ? c / 12.92 : pow((c + 0.055) / 1.055, 2.4) }
+        var px = [Float](repeating: 1, count: w * h * 4), mark = [UInt8](repeating: 0, count: w * h)
+        for y in 0..<h {
+            for x in 0..<w {
+                let i = y * w + x
+                let n = Int((UInt32(truncatingIfNeeded: (x / 3) &* 73856093) ^ UInt32(truncatingIfNeeded: (y / 3) &* 19349663)) % 61) - 30
+                // (The sky from twice to three times white, side to side.)
+                var c = y < horizon ? [2, 2.1, 2.2].map { Float($0) * (1 + 0.4 * Float(x) / Float(w)) } : [light(178 + n), light(134 + n), light(118 + n)]
+                if post.contains(x) { c = [0.01, 0.01, 0.012]; mark[i] = 255 }
+                for k in 0..<3 { px[i * 4 + k] = c[k] }
+            }
+        }
+        // (Rows top-down, as Core Image takes a bitmap.)
+        let scene = CIImage(bitmapData: px.withUnsafeBufferPointer { Data(buffer: $0) }, bytesPerRow: w * 16, size: CGSize(width: w, height: h), format: .RGBAf, colorSpace: wide)
+        // (Its highlights rolled off under white in the ordinary picture, as a phone's are. Cut off at white, a patch too
+        // bright for it would look right.)
+        let plain = HighlightFold(headroom: 3.2).folded(scene).applyingFilter("CIColorClamp", parameters: ["inputMinComponents": CIVector(x: 0, y: 0, z: 0, w: 0), "inputMaxComponents": CIVector(x: 1, y: 1, z: 1, w: 1)])
+        let url = out.appendingPathComponent("hdr-post.heic")
+        guard (try? ImageDecoder.ciContext.writeHEIFRepresentation(of: plain, to: url, format: .RGBA8, colorSpace: p3, options: [.hdrImage: scene])) != nil,
+              let photo = try? ImageDecoder.decode(url: url, page: 0, allowHDR: true), photo.isHDR, photo.cgImage.width == w,
+              let ordinary = try? ImageDecoder.decode(url: url, page: 0, allowHDR: false), let mask = ObjectRemover.maskImage(mark, width: w, height: h) else {
+            return print("  • an HDR photo with a gain map couldn't be made or isn't decoded as HDR here: removing from one not checked")
+        }
+        func floats(_ picture: DecodedImage, _ e: EditState) -> [Float] {
+            var p = [Float](repeating: 0, count: w * h * 4)
+            guard let image = EditRenderer.shared.renderSync(picture, edits: e, maxDimension: nil)?.image else { return p }
+            ImageDecoder.ciContext.render(CIImage(cgImage: image), toBitmap: &p, rowBytes: w * 16, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBAf, colorSpace: wide)
+            return p
+        }
+        /// The average color over an area, and how far pixels' colors stray from gray grain (red and blue against green,
+        /// as parts of the average).
+        func look(_ p: [Float], _ xs: Range<Int>, _ ys: Range<Int>) -> (color: [Double], specks: Double) {
+            var sum = [0.0, 0.0, 0.0], count = 0.0
+            for y in ys { for x in xs { for k in 0..<3 { sum[k] += Double(p[(y * w + x) * 4 + k]) }; count += 1 } }
+            let mean = sum.map { max($0 / count, 1e-6) }
+            var stray = 0.0
+            for y in ys { for x in xs {
+                let c = (0..<3).map { Double(p[(y * w + x) * 4 + $0]) / mean[$0] }
+                stray += pow(c[0] - c[1], 2) + pow(c[2] - c[1], 2)
+            } }
+            return (mean, sqrt(stray / count))
+        }
+        func apart(_ a: [Double], _ b: [Double]) -> Double { zip(a, b).map { abs($0 / $1 - 1) }.max()! }
+        do {
+            var e = EditState()
+            let removal = try await ObjectRemover.remove(photo, after: [], mask: mask, grow: 8, method: .erase, seed: 7)
+            e.removals = [removal]
+            let was = floats(photo, EditState()), after = floats(photo, e), low = floats(ordinary, e)
+            let hole = (post.lowerBound + 8)..<(post.upperBound - 8), beside = [600..<740, 860..<1000], ground = 620..<1150, sky = 60..<420
+            func around(_ p: [Float], _ ys: Range<Int>) -> (color: [Double], specks: Double) {
+                let a = look(p, beside[0], ys), b = look(p, beside[1], ys)
+                return (zip(a.color, b.color).map { ($0 + $1) / 2 }, (a.specks + b.specks) / 2)
+            }
+            let gravel = look(after, hole, ground), real = around(was, ground), bright = look(after, hole, sky), above = around(was, sky)
+            check(apart(gravel.color, real.color) < 0.1 && gravel.specks < 1.6 * real.specks,
+                  String(format: "Erase on an HDR photo: gravel comes back in its own color (%.1f%% off) with no colored specks (%.3f; the gravel's own %.3f)",
+                         apart(gravel.color, real.color) * 100, gravel.specks, real.specks))
+            check(removal.headroom != nil && above.color[1] > 1.8 && apart(bright.color, above.color) < 0.12,
+                  String(format: "and a sky %.2f times white is as bright where the post was (%.1f%% off)", above.color[1], apart(bright.color, above.color) * 100))
+            let shown = look(low, hole, sky), next = around(low, sky)
+            check(apart(shown.color, next.color) < 0.05, String(format: "in the same photo opened as an ordinary one, the patch fits too (sky %.1f%% off)", apart(shown.color, next.color) * 100))
+        } catch {
+            check(false, "removing from an HDR photo: \(error.localizedDescription)")
+        }
+    }
+
     /// Remove Objects: the boat taken off the lake by each fill; a patch changes only what it covers.
     /// (`AOK_SELFTEST_ONLY=remove` runs just these.)
     private static func removeObjectsChecks(_ boat: DecodedImage, out: URL) async {
@@ -370,6 +444,7 @@ enum SelfTest {
             }
             await removeBehindSignChecks(methods: methods, out: out)
             if #available(macOS 27, *) { await railingChecks(out: out) }
+            await hdrRemovalChecks(out: out)
             // Generate replaces: it needs to be told with what.
             do {
                 _ = try await ObjectRemover.remove(boat, after: [], mask: mask, grow: 6, method: .generate, seed: 7, prompt: " ")

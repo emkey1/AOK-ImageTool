@@ -126,6 +126,8 @@ nonisolated struct Removal: Codable, Equatable, Hashable, Sendable {
     var rect: CGRect
     /// How much of it shows (Change Objects' strength); nil is all of it.
     var opacity: Double?
+    /// For an HDR picture: the patch is a folded picture, as Extend's fill is (`ExtendFill.headroom`). nil: drawn as it is.
+    var headroom: Double?
 }
 
 /// How Extend fills the new area.

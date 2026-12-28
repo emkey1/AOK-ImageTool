@@ -194,7 +194,7 @@ nonisolated final class EditRenderer: @unchecked Sendable {
         var e = edits
         if forDrawing { e.filter = .none }
         // 0. Objects painted out (Remove Objects), part of the picture from here on.
-        let base = withRemovals(baseImage(decoded, maxDimension: maxDimension, keyPhoto: e.keyPhoto), e.removals)
+        let base = withRemovals(baseImage(decoded, maxDimension: maxDimension, keyPhoto: e.keyPhoto), e.removals, hdr: decoded.isHDR)
         var img = base
         let scale = img.extent.width / max(decoded.pixelSize.width, 1)
 
@@ -951,12 +951,15 @@ nonisolated final class EditRenderer: @unchecked Sendable {
 
     /// Remove Objects' patches laid over `image` in order (they're placed by normalized rects, so they fit a
     /// proxy as well as the full image).
-    private func withRemovals(_ image: CIImage, _ removals: [Removal]?) -> CIImage {
+    private func withRemovals(_ image: CIImage, _ removals: [Removal]?, hdr: Bool) -> CIImage {
         guard let removals, !removals.isEmpty else { return image }
         let ext = image.extent
         var img = image
         for removal in removals {
             guard var patch = removalPatch(removal.path) else { continue }
+            // (As Extend's fill: a folded patch is unfolded over the HDR picture it was made for, and stays folded over
+            // the same picture opened in standard range.)
+            if hdr, let headroom = removal.headroom { patch = HighlightFold(headroom: headroom).unfolded(patch) }
             if let opacity = removal.opacity, opacity < 1 {
                 patch = patch.applyingFilter("CIColorMatrix", parameters: ["inputAVector": CIVector(x: 0, y: 0, z: 0, w: max(opacity, 0))])
             }

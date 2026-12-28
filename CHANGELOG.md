@@ -4,6 +4,7 @@
 
 - **Remove Objects leaves people in front of what you remove alone.** Erasing a railing that ran behind someone took part of their arm and smeared the lettering on their bag. On macOS 27 the tool now looks for people, and for anything else that hides part of a long object, and leaves them exactly as they were. It takes about a second more. The brush does it too: painting along a railing and a little over someone's sleeve takes only the railing. A person you paint or circle, or something in front of them, still goes.
 - **Long, thin things (railings, posts, wires) are erased more cleanly.** What's filled goes by how thick a thing is, not how long, so much less round it is touched, and it's filled at the photo's own detail in several steps, instead of as one soft smear. On a railing right across a 24-megapixel photo that takes about 14 seconds instead of 5. Parts Vision was only half sure of, such as the far post of a railing, mostly go too.
+- **What Remove Objects fills in an HDR photo has the right colors.** On an HDR photo (an iPhone's, say), where something was erased came out paler and pinker than what's round it, with colored specks: a railing left a light stripe across the road. The fill was made from the photo's HDR values, which the model doesn't know. It's now made from an ordinary version of the photo, with the highlights put back afterwards. Match Photo, Generate and Change Objects' generated changes work the same way. Removals you've already made stay as they are; remove the object again to get the new fill.
 
 ## 1.17.1
 

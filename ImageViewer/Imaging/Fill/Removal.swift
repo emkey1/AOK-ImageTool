@@ -503,7 +503,7 @@ nonisolated enum ObjectRemover {
         let renderer = EditRenderer.shared
         var e = EditState()
         e.removals = earlier.isEmpty ? nil : earlier
-        let source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+        var source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
         let full = source.extent
         guard let marked = VisionServices.maskBounds(mask, imageSize: full.size) else { throw RemovalError.nothingMarked }
         let grow = max(1, grow.rounded())
@@ -515,8 +515,17 @@ nonisolated enum ObjectRemover {
         let region = Self.region(around: patchRect, in: full.size)
         let w = Int(region.width), h = Int(region.height)
         guard w > 8, h > 8 else { throw RemovalError.nothingMarked }
-        // (8-bit buffers can't use an extended-range space, such as an HDR photo's.)
-        let space = CGColorSpaceCreateCopyWithStandardRange(renderer.outputColorSpace(for: decoded))
+        // (8-bit buffers can't use an extended-range space.)
+        var space = CGColorSpaceCreateCopyWithStandardRange(renderer.outputColorSpace(for: decoded))
+        // An HDR photo comes folded into an ordinary picture, as Extend takes it (`HighlightFold`). The models know
+        // ordinary pictures only: shown the photo's own PQ values, LaMa filled a road with pink specks, paler than the
+        // road beside it (the user's report, 2026-12-27).
+        let fold = HighlightFold(decoded)
+        if let fold {
+            guard let folded = fold.picture(of: source.cropped(to: region), context: renderer.context) else { throw RemovalError.failed }
+            source = CIImage(cgImage: folded).transformed(by: CGAffineTransform(translationX: region.minX, y: region.minY))
+            space = HighlightFold.space
+        }
 
         // The area and what to fill in it (1), rows top-down.
         var pixels = [UInt8](repeating: 0, count: w * h * 4)
@@ -626,7 +635,7 @@ nonisolated enum ObjectRemover {
         let path = try RemovalStore.save(picture)
         let rect = CGRect(x: patchRect.minX / full.width, y: 1 - patchRect.maxY / full.height,
                           width: patchRect.width / full.width, height: patchRect.height / full.height)
-        return Removal(path: path, rect: rect)
+        return Removal(path: path, rect: rect, headroom: fold.flatMap { $0.headroom > 1.001 ? $0.headroom : nil })
     }
 
     /// Change Objects' selection in `decoded` as the `earlier` changes left it (see the other `selectByColor`).

@@ -224,6 +224,17 @@ far post's cap and foot; a brush stroke over it took the people's feet too. A ba
 the person nor the bag can come out ragged where it's painted over. `-extendTest -remove` with
 `STROKE="x y x y … width"` (0 to 1, from the top left) replays a stroke.
 
+*Pink, pale fills on HDR photos* (the user's report, the same day: a lighter "shadow" where the railing had been). The
+area was given to LaMa as 8 bits in the photo's own PQ space. `remove` now takes an HDR photo folded (`HighlightFold`, as
+Extend does), and the patch says so (`Removal.headroom`) and is unfolded where it's drawn. On that photo the colored
+grain in the fill went from 4 times the road's to twice, about what the model gives the same photo opened as an ordinary
+one. `hdrRemovalChecks` fails without the fold, without the unfolding, and when it's unfolded in standard range too. Old
+patches have no `headroom` and are drawn as before. Clone & Heal, recoloring, Remove Shadows and Remove Reflections still
+make theirs in PQ. Tried and left out, measured on 24 photos with a part hidden and filled (so the answer is known):
+pulling the fill's average color toward the photo's beside it, or keeping it within their range, made the color worse on
+more photos than it made better; toning down the fill's colored grain changed next to nothing. The model isn't off in
+any one direction. Limit: a brush stroke along narrow shadows on cobbles still comes back smoother and grayer than the stones.
+
 A patch is put together with straight alpha (`ObjectRemover.patch`: its color in 8 bits, and how much of it shows
 beside it), never faded out by Core Image into 8 premultiplied bits. Premultiplied, a color has one or two levels left
 where the patch has all but faded out, and an HDR photo's patch is in its PQ color space, where the step from one
