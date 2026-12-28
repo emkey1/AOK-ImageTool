@@ -26,11 +26,9 @@ extension ObjectRemover {
     /// subtracted in linear light; nothing it brightened or recolored is). That, scaled back up, is taken off the
     /// photo at its own size, so the scene behind keeps all its detail, and only where it's painted.
     @concurrent
-    static func removeReflections(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage) async throws -> Removal {
+    static func removeReflections(_ decoded: DecodedImage, after earlier: [Removal], keyPhoto: Double? = nil, mask: CIImage) async throws -> Removal {
         let renderer = EditRenderer.shared
-        var e = EditState()
-        e.removals = earlier.isEmpty ? nil : earlier
-        let source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+        let source = try await picture(decoded, after: earlier, keyPhoto: keyPhoto)
         let full = source.extent
         guard let marked = VisionServices.maskBounds(mask, imageSize: full.size) else { throw RemovalError.nothingMarked }
         let rect = contextRect(around: marked, in: full)

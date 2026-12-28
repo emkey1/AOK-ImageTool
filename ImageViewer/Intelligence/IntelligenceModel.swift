@@ -523,13 +523,18 @@ final class IntelligenceModel {
         }
     }
 
+    /// `d` before any edits, or with `keyPhoto`, a Live Photo's key photo in its place.
+    private func wholePicture(_ d: DecodedImage, keyPhoto: Double?) async throws -> CGImage {
+        if let keyPhoto { try await KeyPhotos.shared.prepare(d, time: keyPhoto) }
+        guard let picture = EditRenderer.shared.picture(d, keyPhoto: keyPhoto) else { throw KeyPhotos.Failure.notLive }
+        return picture
+    }
+
     /// The subject of `d`, or with `keyPhoto`, of a Live Photo's key photo.
     private func subjectMask(for d: DecodedImage, keyPhoto: Double? = nil) async throws -> CIImage {
         let key = MaskStore.subjectKey(d.url, keyPhoto: keyPhoto)
         if let mask = MaskStore.shared.subjectMask(for: key) { return mask }
-        if let keyPhoto { try await KeyPhotos.shared.prepare(d, time: keyPhoto) }
-        guard let picture = EditRenderer.shared.picture(d, keyPhoto: keyPhoto) else { throw KeyPhotos.Failure.notLive }
-        let mask = try await VisionServices.subjectMask(for: picture)
+        let mask = try await VisionServices.subjectMask(for: wholePicture(d, keyPhoto: keyPhoto))
         MaskStore.shared.setSubjectMask(mask, for: key)
         return mask
     }
@@ -548,17 +553,13 @@ final class IntelligenceModel {
 
     func copySubject() {
         guard let viewer, let d = viewer.decoded, d.url == viewer.currentURL else { return }
+        let keyPhoto = viewer.currentEdits.keyPhoto
         withBusy("Lifting the subject…") { [weak self] in
             guard let self else { return }
-            let mask = try await subjectMask(for: d)
-            try await copyCutout(of: d, mask: mask)
+            let mask = try await subjectMask(for: d, keyPhoto: keyPhoto)
+            try await copyCutout(of: wholePicture(d, keyPhoto: keyPhoto), mask: mask)
             viewer.showToast("Copied subject", systemImage: "person.crop.rectangle")
         }
-    }
-
-    /// Renders `d` with `mask` applied, cropped to the mask, and puts a PNG on the pasteboard.
-    func copyCutout(of d: DecodedImage, mask: CIImage) async throws {
-        try await copyCutout(of: d.cgImage, mask: mask)
     }
 
     /// `picture` with `mask` applied, cropped to the mask, as a PNG on the pasteboard.
@@ -647,11 +648,13 @@ final class IntelligenceModel {
             viewer.updateEdits("Undo Document Fix") { $0.perspective = nil }
             return
         }
-        let image = d.cgImage
+        let keyPhoto = viewer.currentEdits.keyPhoto
         withBusy("Looking for a document…") { [weak self] in
+            guard let self else { return }
+            let image = try await wholePicture(d, keyPhoto: keyPhoto)
             let small = await VisionServices.downscaled(image, maxDimension: 1536)
             guard let quad = await VisionServices.documentQuad(small) else { throw VisionError.noDocument }
-            self?.viewer?.updateEdits("Straighten Document", of: d.url) {
+            self.viewer?.updateEdits("Straighten Document", of: d.url) {
                 $0.perspective = quad.withTrueAspect(in: d.pixelSize, properties: d.properties)
                 $0.crop = nil
                 $0.straighten = 0

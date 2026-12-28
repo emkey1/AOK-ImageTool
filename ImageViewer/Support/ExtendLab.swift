@@ -38,6 +38,17 @@ enum ExtendLab {
         return n > 0 ? (chroma / n, light / n, gradient / n) : (0, 0, 0)
     }
 
+    /// `KEY=<seconds>`: Remove Objects, Change Objects, Clone & Heal, Remove Shadows and Remove Reflections work on a Live
+    /// Photo with that moment of its motion chosen as its key photo.
+    static let labKeyPhoto = ProcessInfo.processInfo.environment["KEY"].flatMap { Double($0) }
+
+    private static func labEdits(_ d: DecodedImage) async -> EditState {
+        var e = EditState()
+        e.keyPhoto = labKeyPhoto
+        do { try await MaskStore.shared.prepare(e, for: d) } catch { print("key photo:", error.localizedDescription) }
+        return e
+    }
+
     static func run() async {
         let args = ProcessInfo.processInfo.arguments
         // `-extendTest -bgLab <image> <out folder> "<scene>"`: backgrounds painted the app's way (twoPass: the
@@ -249,8 +260,9 @@ enum ExtendLab {
                     }
                     painted = ObjectSelection.image(bytes, width: w, height: h)
                 }
-                let lifted = try await ObjectRemover.liftShadow(d, after: [], at: CGPoint(x: x, y: y), painted: painted)
+                let lifted = try await ObjectRemover.liftShadow(d, after: [], keyPhoto: labKeyPhoto, at: CGPoint(x: x, y: y), painted: painted)
                 var e = EditState()
+                e.keyPhoto = labKeyPhoto
                 e.removals = [lifted.removal]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
@@ -288,8 +300,9 @@ enum ExtendLab {
                 .cropped(to: CGRect(origin: .zero, size: size))
             let t0 = Date()
             do {
-                let removal = try await ObjectRemover.removeReflections(d, after: [], mask: mask)
+                let removal = try await ObjectRemover.removeReflections(d, after: [], keyPhoto: labKeyPhoto, mask: mask)
                 var e = EditState()
+                e.keyPhoto = labKeyPhoto
                 e.removals = [removal]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
@@ -337,8 +350,9 @@ enum ExtendLab {
                 .cropped(to: CGRect(origin: .zero, size: size))
             let t0 = Date()
             do {
-                let removal = try await ObjectRemover.liftReflection(d, after: [], mask: mask)
+                let removal = try await ObjectRemover.liftReflection(d, after: [], keyPhoto: labKeyPhoto, mask: mask)
                 var e = EditState()
+                e.keyPhoto = labKeyPhoto
                 e.removals = [removal]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
@@ -367,8 +381,9 @@ enum ExtendLab {
             let offset = CGVector(dx: (v[0] - v[2]) * W, dy: -(v[1] - v[3]) * H)
             let t0 = Date()
             do {
-                let patch = try await ObjectRemover.clone(d, after: [], mask: mask, offset: offset, heal: !args.dropFirst(i + 8).contains("copy"))
+                let patch = try await ObjectRemover.clone(d, after: [], keyPhoto: labKeyPhoto, mask: mask, offset: offset, heal: !args.dropFirst(i + 8).contains("copy"))
                 var e = EditState()
+                e.keyPhoto = labKeyPhoto
                 e.removals = [patch]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
@@ -670,7 +685,7 @@ enum ExtendLab {
             let method = i + 5 < args.count ? RemovalMethod(rawValue: args[i + 5]) ?? .erase : .erase
             let t0 = Date()
             do {
-                guard let picture = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 4096, stage: .full)?.image else { exit(1) }
+                guard let picture = await EditRenderer.shared.render(d, edits: await labEdits(d), maxDimension: 4096, stage: .full)?.image else { exit(1) }
                 let size = CGSize(width: picture.width, height: picture.height)
                 // (STROKE="x y x y … width": a brush stroke along those points instead, all 0…1, the width of the picture's.)
                 if let stroke = ProcessInfo.processInfo.environment["STROKE"]?.split(separator: " ").compactMap({ Double($0) }), stroke.count >= 5 {
@@ -688,9 +703,10 @@ enum ExtendLab {
                             try? ImageWriter.write(cg, to: URL(fileURLWithPath: path), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                         }
                     }
-                    let removal = try await ObjectRemover.remove(d, after: [], mask: place(beside?.mask ?? painted), grow: grow, method: method, seed: 7,
+                    let removal = try await ObjectRemover.remove(d, after: [], keyPhoto: labKeyPhoto, mask: place(beside?.mask ?? painted), grow: grow, method: method, seed: 7,
                                                                  inFront: beside.map { place($0.people) })
                     var e = EditState()
+                    e.keyPhoto = labKeyPhoto
                     e.removals = [removal]
                     guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                     try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
@@ -723,15 +739,16 @@ enum ExtendLab {
                     try? ImageWriter.write(cg, to: URL(fileURLWithPath: path), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                 }
                 let keep = ProcessInfo.processInfo.environment["KEEP_AROUND"] != "0"
-                let removal = try await ObjectRemover.remove(d, after: [], mask: mask, grow: grow, method: method, seed: 7, keepAround: keep, inFront: inFront)
+                let removal = try await ObjectRemover.remove(d, after: [], keyPhoto: labKeyPhoto, mask: mask, grow: grow, method: method, seed: 7, keepAround: keep, inFront: inFront)
                 print("grow:", grow, "patch:", EditRenderer.pixelRect(removal.rect, in: CGRect(origin: .zero, size: d.pixelSize)))
                 var e = EditState()
+                e.keyPhoto = labKeyPhoto
                 e.removals = [removal]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                 // (BASE_OUT: the photo as it was, rendered the same way, to compare with.)
                 if let path = ProcessInfo.processInfo.environment["BASE_OUT"],
-                   let base = EditRenderer.shared.renderSync(d, edits: EditState(), maxDimension: nil)?.image {
+                   let base = EditRenderer.shared.renderSync(d, edits: await labEdits(d), maxDimension: nil)?.image {
                     try ImageWriter.write(base, to: URL(fileURLWithPath: path), format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                 }
                 print(String(format: "%d×%d in %.1f s", made.width, made.height, Date().timeIntervalSince(t0)))
@@ -748,7 +765,7 @@ enum ExtendLab {
             let t0 = Date()
             do {
                 // As the tool shows it (up to 4096 px), selected there, then mapped onto the photo.
-                guard let picture = await EditRenderer.shared.render(d, edits: EditState(), maxDimension: 4096, stage: .full)?.image else { exit(1) }
+                guard let picture = await EditRenderer.shared.render(d, edits: await labEdits(d), maxDimension: 4096, stage: .full)?.image else { exit(1) }
                 let size = CGSize(width: picture.width, height: picture.height)
                 // (More points after the instruction: "x,y" to include, "-x,y" to leave out.)
                 var included = [CGPoint(x: x, y: 1 - y)], excluded: [CGPoint] = []
@@ -772,13 +789,14 @@ enum ExtendLab {
                 print("request:", request.color.map { "color \($0.red),\($0.green),\($0.blue)" } ?? "generate “\(request.description)”")
                 let change: Removal
                 if let color = request.color {
-                    change = try await ObjectRemover.recolor(d, after: [], mask: mask, reach: reach, color: color)
+                    change = try await ObjectRemover.recolor(d, after: [], keyPhoto: labKeyPhoto, mask: mask, reach: reach, color: color)
                 } else {
-                    change = try await ObjectRemover.remove(d, after: [], mask: mask, grow: 4, method: .generate, seed: 7,
+                    change = try await ObjectRemover.remove(d, after: [], keyPhoto: labKeyPhoto, mask: mask, grow: 4, method: .generate, seed: 7,
                                                             prompt: request.description, keepShape: true, tint: request.tint)
                 }
                 print("patch:", change.path, EditRenderer.pixelRect(change.rect, in: CGRect(origin: .zero, size: d.pixelSize)))
                 var e = EditState()
+                e.keyPhoto = labKeyPhoto
                 e.removals = [change]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)

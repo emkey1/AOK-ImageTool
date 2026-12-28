@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **The tools work on a Live Photo's key photo.** With another key photo chosen, Remove Objects, Change Objects, Clone & Heal, Remove Shadows and Remove Reflections made their changes from the still the camera took, so a bit of the wrong moment could appear: a ball removed from the carpet became a patch of the dog who had been there a second earlier. They now work on the moment you chose. So do Straighten Document and Copy Subject; Generate a Background, which couldn't make one for a key photo's subject; and Select Object, which opened without the subject already cut out. Changes already made stay as they are: make them again to get them right.
+
 ## 1.17.2
 
 - **Remove Objects leaves people in front of what you remove alone.** Erasing a railing that ran behind someone took part of their arm and smeared the lettering on their bag. On macOS 27 the tool now looks for people, and for anything else that hides part of a long object, and leaves them exactly as they were. It takes a second or two more. The brush does it too, with Erase and Match Photo: painting along a railing and a little over someone's sleeve takes only the railing. A person you paint or circle, or something in front of them, still goes.

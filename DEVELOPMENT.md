@@ -1548,7 +1548,10 @@ KeyPhotoEditor.swift the key photo tool.
 - **A key photo** (`EditState.keyPhoto`, seconds) is the frame at that time lined up on the still
   (`KeyPhotos.render`), brought in to the largest still-shaped rectangle within `coverage` (`keyFraming`), and
   enlarged by the renderer to the still's size in its place (`EditRenderer.baseImage`), so every other edit,
-  mask and tool works on it as on the still. The subject (Remove Background) is found on the key photo
+  mask and tool works on it as on the still. The tools that make patches build edits of their own, so they start from
+  `ObjectRemover.picture(_:after:keyPhoto:)` and are handed the key photo by the editor: until after 1.17.2 they left it
+  out, and their patches showed the still's moment (`KEY=<seconds>` with `-extendTest`'s `-remove`, `-change`, `-clone`,
+  `-liftShadow`, `-reflections` and `-liftReflection` replays them on one). The subject (Remove Background) is found on the key photo
   (`EditRenderer.picture`) and its mask kept under the file and that moment (`MaskStore.subjectKey`). Frames are
   cached by file, moment and HDR or not (ten kept); a frame that can't be read keeps the key photo (it's tried
   again), only a motion that's gone drops it. The motion's frames get the same zoom, so it ends on the picture.
@@ -1568,7 +1571,9 @@ KeyPhotoEditor.swift the key photo tool.
   as the picture; at its moment the saved motion is the saved still (the bar's place and the light); a key photo
   is that moment at the still's size, and saved as the still and as the motion's moment; still-only results are
   unpaired, the movie trashed; Rename, Copy and Trash take the movie, and leave a mismatched one; a movie two stills
-  share a name with is neither's; a movie that arrives later is found; the subject is looked for on the key photo.
+  share a name with is neither's; a movie that arrives later is found; the subject is looked for on the key photo;
+  the patch tools and Generate a Background work on the key photo (`keyPhotoToolChecks`; not Remove Shadows, which has no
+  shadow to find in that scene: it was tried on a real pair).
   Each check was
   seen failing on code broken for it. `AOK_LIVE_PAIRS=<still>:<still> AOK_LIVE_OUT=<folder>` instead copies real
   pairs into the folder (their originals are only read), saves them there cropped and lightened and with a key

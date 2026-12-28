@@ -168,7 +168,7 @@ struct ObjectSelectEditor: View {
             editing = model.selectionEdit
             initial = editing.flatMap { SelectionStore.load($0.mask) }
         } else if let cutout = e.cutout {
-            initial = MaskStore.shared.mask(for: cutout, url: d.url)
+            initial = MaskStore.shared.mask(for: cutout, url: MaskStore.subjectKey(d.url, keyPhoto: e.keyPhoto))
             if initial != nil { e.removeCutout() }
         }
         shown = e

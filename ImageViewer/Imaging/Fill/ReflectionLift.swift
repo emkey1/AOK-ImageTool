@@ -14,11 +14,9 @@ extension ObjectRemover {
     /// It keeps the reflection's own sharp detail (folds of a reflected shirt show faintly), and the scene under
     /// it comes back from the photo's own detail, not from what's beside it.
     @concurrent
-    static func liftReflection(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage) async throws -> Removal {
+    static func liftReflection(_ decoded: DecodedImage, after earlier: [Removal], keyPhoto: Double? = nil, mask: CIImage) async throws -> Removal {
         let renderer = EditRenderer.shared
-        var e = EditState()
-        e.removals = earlier.isEmpty ? nil : earlier
-        let source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+        let source = try await picture(decoded, after: earlier, keyPhoto: keyPhoto)
         let full = source.extent
         guard let marked = VisionServices.maskBounds(mask, imageSize: full.size) else { throw RemovalError.nothingMarked }
 

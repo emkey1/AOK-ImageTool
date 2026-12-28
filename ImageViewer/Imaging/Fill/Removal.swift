@@ -495,6 +495,18 @@ nonisolated enum ObjectRemover {
     /// shape and folds.
     static let changeStrength: Float = 0.8
 
+    /// The picture a tool works on: `decoded` as the `earlier` removals left it, and with a Live Photo's key photo
+    /// chosen (`EditState.keyPhoto`), that moment rather than the still. (Every tool starts here: made from the still,
+    /// its patch shows the still's moment on the key photo.)
+    @concurrent
+    static func picture(_ decoded: DecodedImage, after earlier: [Removal], keyPhoto: Double?) async throws -> CIImage {
+        if let keyPhoto { try await KeyPhotos.shared.prepare(decoded, time: keyPhoto) }
+        var e = EditState()
+        e.keyPhoto = keyPhoto
+        e.removals = earlier.isEmpty ? nil : earlier
+        return EditRenderer.shared.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+    }
+
     /// Removes what `mask` marks (white = remove; Core Image, the image's pixel size, origin at 0) from
     /// `decoded` as the `earlier` removals left it. The marked area, grown by `grow` pixels, is filled with
     /// `method` (Generate paints `prompt` there); the patch that covers it is saved in `RemovalStore`. With
@@ -502,15 +514,13 @@ nonisolated enum ObjectRemover {
     /// thing keeps its folds and shape, recolored to `tint` first when the description names a color (the model
     /// keeps the colors it starts from). `progress` gets 0...1 and returns true to cancel.
     @concurrent
-    static func remove(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage, grow: CGFloat, method: RemovalMethod,
+    static func remove(_ decoded: DecodedImage, after earlier: [Removal], keyPhoto: Double? = nil, mask: CIImage, grow: CGFloat, method: RemovalMethod,
                        seed: UInt64, prompt: String? = nil, keepShape: Bool = false, tint: ChangeRequest.Color? = nil,
                        keepAround: Bool = false, inFront: CIImage? = nil, progress: (@Sendable (Double) -> Bool)? = nil) async throws -> Removal {
         let text = (prompt ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
         if method == .generate, text.isEmpty { throw RemovalError.noDescription }
         let renderer = EditRenderer.shared
-        var e = EditState()
-        e.removals = earlier.isEmpty ? nil : earlier
-        var source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+        var source = try await picture(decoded, after: earlier, keyPhoto: keyPhoto)
         let full = source.extent
         guard let marked = VisionServices.maskBounds(mask, imageSize: full.size) else { throw RemovalError.nothingMarked }
         let grow = max(1, grow.rounded())
@@ -645,14 +655,6 @@ nonisolated enum ObjectRemover {
         return Removal(path: path, rect: rect, headroom: fold.flatMap { $0.headroom > 1.001 ? $0.headroom : nil })
     }
 
-    /// Change Objects' selection in `decoded` as the `earlier` changes left it (see the other `selectByColor`).
-    @concurrent
-    static func selectByColor(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage, seed: CGPoint?) async throws -> CIImage {
-        var e = EditState()
-        e.removals = earlier.isEmpty ? nil : earlier
-        return try selectByColor(in: EditRenderer.shared.makeImage(decoded, edits: e, maxDimension: nil, stage: .source), mask: mask, seed: seed)
-    }
-
     /// Change Objects' selection: of what `mask` roughly covers (an object found under a click, or a brush
     /// stroke), the pixels close in color to the spot clicked (`seed`, normalized, top-left origin, in `source`)
     /// or, for a stroke, to the color most of it covers. So a click on a shirt takes the shirt, not the whole
@@ -722,12 +724,10 @@ nonisolated enum ObjectRemover {
     /// neutral change as much as they're its color, so where it blends into what's next to it, or shows between
     /// strands of hair, none of the old color is left.
     @concurrent
-    static func recolor(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage, reach: CIImage? = nil,
+    static func recolor(_ decoded: DecodedImage, after earlier: [Removal], keyPhoto: Double? = nil, mask: CIImage, reach: CIImage? = nil,
                         color: ChangeRequest.Color) async throws -> Removal {
         let renderer = EditRenderer.shared
-        var e = EditState()
-        e.removals = earlier.isEmpty ? nil : earlier
-        let source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+        let source = try await picture(decoded, after: earlier, keyPhoto: keyPhoto)
         let full = source.extent
         let edge = max(2, (0.002 * max(full.width, full.height)).rounded())
         var area = mask.applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: edge])
@@ -771,12 +771,10 @@ nonisolated enum ObjectRemover {
     /// The engine works in linear light (an HDR photo's sunlit side is brighter than white, and its shade is to be
     /// lifted to that): a small copy to plan on, then the part of the picture the plan changes, a band at a time.
     @concurrent
-    static func liftShadow(_ decoded: DecodedImage, after earlier: [Removal], at point: CGPoint, painted: CIImage? = nil,
+    static func liftShadow(_ decoded: DecodedImage, after earlier: [Removal], keyPhoto: Double? = nil, at point: CGPoint, painted: CIImage? = nil,
                            learned: [Float]? = nil) async throws -> (removal: Removal, learned: [Float]?, face: Bool) {
         let renderer = EditRenderer.shared
-        var e = EditState()
-        e.removals = earlier.isEmpty ? nil : earlier
-        let source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+        let source = try await picture(decoded, after: earlier, keyPhoto: keyPhoto)
         let full = source.extent
         let W = Int(full.width), H = Int(full.height)
         // (What to say when it comes to nothing: after a click, to paint instead; after painting, that it was too little.)
@@ -830,7 +828,7 @@ nonisolated enum ObjectRemover {
         // the case when most of what lies just outside the paint was made much brighter by the changes so far.
         var borrow = false
         if let painted, let limit, learned?.count == Int(IV_SHADOW_TRANSFER), !earlier.isEmpty {
-            let before = copy(of: renderer.makeImage(decoded, edits: EditState(), maxDimension: nil, stage: .source))
+            let before = copy(of: try await picture(decoded, after: [], keyPhoto: keyPhoto))
             let reach = max(4, Double(max(w, h)) / 85)
             let grown = renderer.context.renderGray(small(painted).applyingFilter("CIMorphologyMaximum", parameters: [kCIInputRadiusKey: reach]).cropped(to: workRect), bounds: workRect)
             var around = 0, lifted = 0
@@ -1097,12 +1095,10 @@ nonisolated enum ObjectRemover {
     /// whole number of pixels away (`offset` rounded): from between the pixels, each one copied is a mix of four,
     /// which takes half the grain off what's copied for its grain.
     @concurrent
-    static func clone(_ decoded: DecodedImage, after earlier: [Removal], mask: CIImage, offset: CGVector, heal: Bool) async throws -> Removal {
+    static func clone(_ decoded: DecodedImage, after earlier: [Removal], keyPhoto: Double? = nil, mask: CIImage, offset: CGVector, heal: Bool) async throws -> Removal {
         let offset = CGVector(dx: offset.dx.rounded(), dy: offset.dy.rounded())
         let renderer = EditRenderer.shared
-        var e = EditState()
-        e.removals = earlier.isEmpty ? nil : earlier
-        let source = renderer.makeImage(decoded, edits: e, maxDimension: nil, stage: .source)
+        let source = try await picture(decoded, after: earlier, keyPhoto: keyPhoto)
         let full = source.extent
         guard let marked = VisionServices.maskBounds(mask, imageSize: full.size) else { throw RemovalError.nothingMarked }
         // (Room around it, for the color it's healed into: past the soft brush's fade, which grows with the

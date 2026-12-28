@@ -877,6 +877,7 @@ struct RemoveObjectsEditor: View {
         let flag = CancelFlag()
         let relay = progress
         let prompt = promptText
+        let keyPhoto = start.keyPhoto
         busy = true
         message = nil
         relay.value = 0
@@ -895,28 +896,28 @@ struct RemoveObjectsEditor: View {
                 var removal: Removal
                 var mark = mark
                 if mark.selectedReflection {
-                    removal = try await ObjectRemover.liftReflection(d, after: earlier, mask: mark.mask)
+                    removal = try await ObjectRemover.liftReflection(d, after: earlier, keyPhoto: keyPhoto, mask: mark.mask)
                 } else if mark.reflection {
-                    removal = try await ObjectRemover.removeReflections(d, after: earlier, mask: mark.mask)
+                    removal = try await ObjectRemover.removeReflections(d, after: earlier, keyPhoto: keyPhoto, mask: mark.mask)
                 } else if let shadow = mark.shadow {
-                    let lifted = try await ObjectRemover.liftShadow(d, after: earlier, at: shadow.point, painted: shadow.painted ? mark.mask : nil, learned: shadowLearned)
+                    let lifted = try await ObjectRemover.liftShadow(d, after: earlier, keyPhoto: keyPhoto, at: shadow.point, painted: shadow.painted ? mark.mask : nil, learned: shadowLearned)
                     mark.shadow?.learned = lifted.learned
                     mark.shadow?.face = lifted.face
                     removal = lifted.removal
                 } else {
                 removal = try await withTaskCancellationHandler {
                     if let clone = mark.clone {
-                        return try await ObjectRemover.clone(d, after: earlier, mask: mark.mask, offset: clone.offset, heal: clone.heal)
+                        return try await ObjectRemover.clone(d, after: earlier, keyPhoto: keyPhoto, mask: mark.mask, offset: clone.offset, heal: clone.heal)
                     }
                     switch mark.change {
                     case let change? where change.color != nil:
-                        return try await ObjectRemover.recolor(d, after: earlier, mask: mark.mask, reach: mark.reach, color: change.color!)
+                        return try await ObjectRemover.recolor(d, after: earlier, keyPhoto: keyPhoto, mask: mark.mask, reach: mark.reach, color: change.color!)
                     case let change?:
-                        return try await ObjectRemover.remove(d, after: earlier, mask: mark.mask, grow: mark.grow, method: .generate, seed: seed,
+                        return try await ObjectRemover.remove(d, after: earlier, keyPhoto: keyPhoto, mask: mark.mask, grow: mark.grow, method: .generate, seed: seed,
                                                               prompt: change.description, keepShape: true, tint: change.tint, progress: progress)
                     case nil:
                         let (mask, inFront) = ObjectRemover.filled(by: method, mask: mark.mask, inFront: mark.inFront, painted: mark.painted)
-                        return try await ObjectRemover.remove(d, after: earlier, mask: mask, grow: mark.grow, method: method, seed: seed,
+                        return try await ObjectRemover.remove(d, after: earlier, keyPhoto: keyPhoto, mask: mask, grow: mark.grow, method: method, seed: seed,
                                                               prompt: prompt, keepAround: mark.keepAround, inFront: inFront, progress: progress)
                     }
                 } onCancel: {

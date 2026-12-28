@@ -8215,6 +8215,8 @@ enum SelfTest {
                   && MaskStore.subjectKey(d.url, keyPhoto: nil) == d.url,
                   String(format: "with a key photo, the subject's looked for on it (the bar at %.3f; frame 6's %.3f), its mask kept apart", pictureBar ?? -1, barCenter(6)))
 
+            await keyPhotoToolChecks(d, model: model, time: 0.2, bar: barCenter(6), stillBar: barCenter(15))
+
             // Save: still and motion together, the edits on both, and Photos takes them.
             let originalBrightness = brightness(d.cgImage.cropping(to: CGRect(x: 120, y: 180, width: 720, height: 630))!)
             try await model.writeOver(url: d.url, decoded: d, edits: e, format: .heic)
@@ -8305,6 +8307,91 @@ enum SelfTest {
 
         } catch {
             check(false, "Live Photos: \(error.localizedDescription)")
+        }
+    }
+
+    /// With a key photo chosen, the tools work on it, not on the camera's still (until 1.17.2 their patches were made from
+    /// the still, and showed its moment on the key photo). On `liveChecks`' scene: the red bar's middle is at `bar` in the
+    /// key photo and at `stillBar` in the still, 0...1 of the width; it's 0.03 wide.
+    private static func keyPhotoToolChecks(_ d: DecodedImage, model: ViewerModel, time: Double, bar: Double, stillBar: Double) async {
+        let w = Int(d.pixelSize.width), h = Int(d.pixelSize.height), rows = Int(0.4 * Double(h))..<Int(0.6 * Double(h))
+        var keyed = EditState()
+        keyed.keyPhoto = time
+        func pixels(_ image: CGImage) -> [UInt8] {
+            var px = [UInt8](repeating: 0, count: w * h * 4)
+            CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!.draw(image, in: CGRect(x: 0, y: 0, width: w, height: h))
+            return px
+        }
+        /// The key photo with `removals` on it.
+        func shown(_ removals: [Removal]?) throws -> [UInt8] {
+            var e = keyed
+            e.removals = removals
+            guard let image = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { throw RemovalError.failed }
+            return pixels(image)
+        }
+        /// The average color from `x0` to `x1` (0...1 of the width), in the bar's rows.
+        func color(_ px: [UInt8], _ x0: Double, _ x1: Double) -> (r: Double, g: Double, b: Double) {
+            var sum = (r: 0.0, g: 0.0, b: 0.0), n = 0.0
+            for y in rows {
+                for x in Int(x0 * Double(w))..<Int(x1 * Double(w)) {
+                    let i = (y * w + x) * 4
+                    sum.r += Double(px[i]); sum.g += Double(px[i + 1]); sum.b += Double(px[i + 2]); n += 1
+                }
+            }
+            return (sum.r / n, sum.g / n, sum.b / n)
+        }
+        func red(_ px: [UInt8], _ x0: Double, _ x1: Double) -> Double { let c = color(px, x0, x1); return c.r - (c.g + c.b) / 2 }
+        /// Painted from `x0` to `x1`, over the bar's rows and a little past them.
+        func painted(_ x0: Double, _ x1: Double) -> CIImage {
+            CIImage(color: .white).cropped(to: CGRect(x: x0 * Double(w), y: 0.27 * Double(h), width: (x1 - x0) * Double(w), height: 0.41 * Double(h)))
+                .composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: w, height: h)))
+        }
+        do {
+            let before = try shown(nil)
+            let bare = red(before, stillBar - 0.03, stillBar + 0.03), onBar = red(before, bar - 0.008, bar + 0.008)
+
+            // Beside where the still's bar is: nothing of it comes along.
+            let beside = try await ObjectRemover.remove(d, after: [], keyPhoto: time, mask: painted(stillBar - 0.09, stillBar), grow: 6, method: .match, seed: 7)
+            let filled = red(try shown([beside]), stillBar - 0.03, stillBar + 0.03)
+            check(abs(filled - bare) < 6, String(format: "Remove Objects on a key photo fills from it, not from the still (red where only the still has the bar: %.0f, %.0f before)", filled, bare))
+
+            // Copied from the key photo's bar.
+            let to = 0.75
+            let copy = try await ObjectRemover.clone(d, after: [], keyPhoto: time, mask: painted(to - 0.012, to + 0.012), offset: CGVector(dx: (bar - to) * Double(w), dy: 0), heal: false)
+            let copied = red(try shown([copy]), to - 0.008, to + 0.008)
+            check(onBar > 100 && copied > 0.9 * onBar, String(format: "Clone & Heal on a key photo copies what's in it (the bar's red %.0f, copied %.0f)", onBar, copied))
+
+            // Made green where only the still has the bar: an even green, without the bar's outline in it.
+            let recolored = try await ObjectRemover.recolor(d, after: [], keyPhoto: time, mask: painted(stillBar - 0.05, stillBar + 0.05), color: ChangeRequest.colors["green"]!)
+            let after = try shown([recolored])
+            let here = color(after, stillBar - 0.012, stillBar + 0.012), aside = color(after, stillBar + 0.022, stillBar + 0.04)
+            check(here.g > here.r + 20 && abs(here.r - aside.r) + abs(here.g - aside.g) + abs(here.b - aside.b) < 6,
+                  String(format: "Change Objects on a key photo changes what's in it (green %.0f %.0f %.0f where only the still has the bar, %.0f %.0f %.0f beside it)",
+                         here.r, here.g, here.b, aside.r, aside.g, aside.b))
+
+            // Selected as a reflection there: there's next to nothing to take off, and the still's bar isn't put there.
+            let lifted = try await ObjectRemover.liftReflection(d, after: [], keyPhoto: time, mask: painted(stillBar - 0.03, stillBar + 0.03))
+            let left = red(try shown([lifted]), stillBar - 0.012, stillBar + 0.012)
+            check(abs(left - bare) < 10, String(format: "a reflection selected on a key photo is taken off it (red where only the still has the bar: %.0f, %.0f before)", left, bare))
+            if ReflectionModel.isInstalled {
+                let removal = try await ObjectRemover.removeReflections(d, after: [], keyPhoto: time, mask: painted(stillBar - 0.03, stillBar + 0.03))
+                let there = red(try shown([removal]), stillBar - 0.012, stillBar + 0.012)
+                check(abs(there - bare) < 25, String(format: "Remove Reflections on a key photo works on it (red where only the still has the bar: %.0f, %.0f before)", there, bare))
+            }
+
+            // Generate a Background: the key photo, and what's cut out of it.
+            model.updateEdits("Key Photo") { $0.keyPhoto = time }
+            MaskStore.shared.setSubjectMask(painted(bar - 0.015, bar + 0.015).composited(over: CIImage(color: .black).cropped(to: CGRect(x: 0, y: 0, width: w, height: h))),
+                                            for: MaskStore.subjectKey(d.url, keyPhoto: time))
+            model.updateEdits("Remove Background") { $0.cutout = .subject }
+            let source = await model.backgroundSource()
+            let photo = source.map { pixels($0.photo) }
+            let there = photo.map { red($0, bar - 0.008, bar + 0.008) } ?? -1, stillThere = photo.map { red($0, stillBar - 0.008, stillBar + 0.008) } ?? -1
+            check(there > 0.9 * onBar && stillThere < 20, String(format: "Generate a Background on a key photo is given that moment (the bar's red %.0f where it is in it, %.0f where the still has it)", there, stillThere))
+            model.updateEdits("Undo") { $0 = EditState() }
+        } catch {
+            check(false, "tools on a key photo: \(error.localizedDescription)")
         }
     }
 

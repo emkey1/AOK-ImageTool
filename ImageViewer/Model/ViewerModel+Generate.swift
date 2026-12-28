@@ -15,14 +15,17 @@ extension ViewerModel {
     func backgroundSource() async -> BackgroundSource? {
         guard let d = decoded, d.url == currentURL else { return nil }
         let e = currentEdits
+        // (With a Live Photo's key photo, that moment and the subject in it.)
+        try? await MaskStore.shared.prepare(e, for: d)
         // A cutout, or the file's own transparency.
         if let cutout = e.cutout {
-            guard MaskStore.shared.mask(for: cutout, url: d.url) != nil else { return nil }
+            guard MaskStore.shared.mask(for: cutout, url: MaskStore.subjectKey(d.url, keyPhoto: e.keyPhoto)) != nil else { return nil }
         } else if !d.hasTransparentPixels {
             return nil
         }
         let frame = e.backdropFrame
         var shape = frame?.edits ?? EditState()
+        shape.keyPhoto = e.keyPhoto
         shape.removals = e.removals
         var subjectOnly = shape
         subjectOnly.cutout = e.cutout
