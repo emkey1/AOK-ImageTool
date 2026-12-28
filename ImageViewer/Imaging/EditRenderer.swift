@@ -94,9 +94,15 @@ nonisolated final class EditRenderer: @unchecked Sendable {
     // MARK: - Public API
 
     /// With `fold`, an HDR picture comes folded into an ordinary one (eight bits, `HighlightFold.space`), for
-    /// the tools that work on such.
-    func render(_ decoded: DecodedImage, edits: EditState, maxDimension: CGFloat?, stage: Stage = .full, fold: HighlightFold? = nil) async -> Output? {
-        await Task.detached(priority: .userInitiated) {
+    /// the tools that work on such. A Live Photo's key photo is taken from its motion first if its frame isn't at hand
+    /// (`KeyPhotos` keeps ten), so no tool, copy or print makes do with the still; with `asReady` it isn't waited for
+    /// (the canvas shows the still meanwhile). Only a frame that can't be had leaves the still.
+    func render(_ decoded: DecodedImage, edits: EditState, maxDimension: CGFloat?, stage: Stage = .full, fold: HighlightFold? = nil, asReady: Bool = false) async -> Output? {
+        if let time = edits.keyPhoto, !asReady {
+            try? await KeyPhotos.shared.prepare(decoded, time: time)
+            if Task.isCancelled { return nil }
+        }
+        return await Task.detached(priority: .userInitiated) {
             self.renderSync(decoded, edits: edits, maxDimension: maxDimension, stage: stage, fold: fold)
         }.value
     }

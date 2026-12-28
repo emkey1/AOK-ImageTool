@@ -1092,7 +1092,7 @@ final class ViewerModel {
                 guard !e.isIdentity else { break }
                 if e.cutout == .subject { loadSubjectMaskIfNeeded(d) }
                 if let time = e.keyPhoto, KeyPhotos.shared.frame(for: d.url, at: time, hdr: d.isHDR) == nil { loadKeyPhotoIfNeeded(d, time: time) }
-                let output = await EditRenderer.shared.render(d, edits: e, maxDimension: Self.proxyDimension)
+                let output = await EditRenderer.shared.render(d, edits: e, maxDimension: Self.proxyDimension, asReady: true)
                 if !renderDirty, let output, decoded === d, currentEdits == e, !showOriginal {
                     displayRevision += 1
                     display = DisplayImage(url: d.url, image: output.image, logicalSize: output.fullSize, isPlaceholder: false,

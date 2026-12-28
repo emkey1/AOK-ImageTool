@@ -8208,6 +8208,15 @@ enum SelfTest {
             check(keyRender?.width == 1200 && keyRender?.height == 900 && abs((keyBar ?? 0) - barCenter(6)) < 0.02 && abs((stillBar ?? 0) - barCenter(15)) < 0.02,
                   String(format: "a key photo 0.2 s in is that moment, at the still's size (the bar at %.3f; frame 6's %.3f, the still's %.3f)",
                          keyBar ?? -1, barCenter(6), stillBar ?? -1))
+            // Its frame let go of (only ten are kept): a render gets it again, and doesn't make do with the still.
+            KeyPhotos.shared.forget(d.url)
+            let againBar = (await EditRenderer.shared.render(d, edits: keyed, maxDimension: nil)?.image).flatMap(bar)
+            KeyPhotos.shared.forget(d.url)
+            let shapeBar = (await EditRenderer.shared.render(d, edits: keyed, maxDimension: 800, stage: .beforeCrop)?.image).flatMap(bar)
+            check(abs((againBar ?? 9) - barCenter(6)) < 0.02 && abs((shapeBar ?? 9) - barCenter(6)) < 0.02,
+                  String(format: "a key photo whose frame was let go of is taken from the motion again (the bar at %.3f, and at %.3f before the crop; frame 6's %.3f, the still's %.3f)",
+                         againBar ?? -1, shapeBar ?? -1, barCenter(6), stillBar ?? -1))
+            try await MaskStore.shared.prepare(keyed, for: d)
             // With a key photo, the subject's found on the key photo, and kept apart from the camera's still's.
             let keyPicture = EditRenderer.shared.picture(d, keyPhoto: 0.2)
             let pictureBar = keyPicture.flatMap(bar)

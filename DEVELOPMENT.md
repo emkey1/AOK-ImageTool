@@ -1551,7 +1551,9 @@ KeyPhotoEditor.swift the key photo tool.
   mask and tool works on it as on the still. The tools that make patches build edits of their own, so they start from
   `ObjectRemover.picture(_:after:keyPhoto:)` and are handed the key photo by the editor: until after 1.17.2 they left it
   out, and their patches showed the still's moment (`KEY=<seconds>` with `-extendTest`'s `-remove`, `-change`, `-clone`,
-  `-liftShadow`, `-reflections` and `-liftReflection` replays them on one). The subject (Remove Background) is found on the key photo
+  `-liftShadow`, `-reflections` and `-liftReflection` replays them on one). `EditRenderer.render` takes a frame that was
+  let go of from the motion again, so a tool never opens on the still while its patches come from the key photo; only the
+  canvas (`asReady`) shows the still until the frame is there. The subject (Remove Background) is found on the key photo
   (`EditRenderer.picture`) and its mask kept under the file and that moment (`MaskStore.subjectKey`). Frames are
   cached by file, moment and HDR or not (ten kept); a frame that can't be read keeps the key photo (it's tried
   again), only a motion that's gone drops it. The motion's frames get the same zoom, so it ends on the picture.
@@ -1572,7 +1574,7 @@ KeyPhotoEditor.swift the key photo tool.
   is that moment at the still's size, and saved as the still and as the motion's moment; still-only results are
   unpaired, the movie trashed; Rename, Copy and Trash take the movie, and leave a mismatched one; a movie two stills
   share a name with is neither's; a movie that arrives later is found; the subject is looked for on the key photo;
-  the patch tools and Generate a Background work on the key photo (`keyPhotoToolChecks`; not Remove Shadows, which has no
+  a key photo whose frame was let go of is taken from the motion again; the patch tools and Generate a Background work on the key photo (`keyPhotoToolChecks`; not Remove Shadows, which has no
   shadow to find in that scene: it was tried on a real pair).
   Each check was
   seen failing on code broken for it. `AOK_LIVE_PAIRS=<still>:<still> AOK_LIVE_OUT=<folder>` instead copies real
