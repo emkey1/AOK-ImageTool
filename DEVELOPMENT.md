@@ -215,7 +215,8 @@ the woman standing in front of it). Four things were wrong, and each has a check
 The brush leaves people alone too (`besidePeople`), who are mostly outside the paint and under a fifth of it. If the
 paint goes on past them on both sides and what's under it is unlike the rest of them beside it, or Vision's outline of
 them leaves it out, what's painted is in front of them, and goes. Generate, which puts something new where it's painted,
-fills all of it.
+fills all of it. A stroke's mark keeps both (`painted`, and `mask` without the people), so Try Again with another Fill
+takes the right one (`ObjectRemover.filled`).
 
 Measured on the user's photo: of 354,246 pixels surely her, 26,101 changed by more than 8 of 255 in 1.17.1; none now, by
 three clicks on the railing and a stroke (the most is 1). On the sign photo and a street, seven clicks as before or better.
@@ -229,8 +230,8 @@ area was given to LaMa as 8 bits in the photo's own PQ space. `remove` now takes
 Extend does), and the patch says so (`Removal.headroom`) and is unfolded where it's drawn. On that photo the colored
 grain in the fill went from 4 times the road's to twice, about what the model gives the same photo opened as an ordinary
 one. `hdrRemovalChecks` fails without the fold, without the unfolding, and when it's unfolded in standard range too. Old
-patches have no `headroom` and are drawn as before. Clone & Heal, recoloring, Remove Shadows and Remove Reflections still
-make theirs in PQ. Tried and left out, measured on 24 photos with a part hidden and filled (so the answer is known):
+patches have no `headroom` and are drawn as before. Clone & Heal, Remove Shadows and Remove Reflections still make theirs
+in PQ (recoloring makes sRGB). Tried and left out, measured on 24 photos with a part hidden and filled (so the answer is known):
 pulling the fill's average color toward the photo's beside it, or keeping it within their range, made the color worse on
 more photos than it made better; toning down the fill's colored grain changed next to nothing. The model isn't off in
 any one direction. Limit: a brush stroke along narrow shadows on cobbles still comes back smoother and grayer than the stones.

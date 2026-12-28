@@ -482,6 +482,13 @@ nonisolated enum ObjectRemover {
         return (rest, people)
     }
 
+    /// What `method` fills of a mark, and what it leaves alone in front of it. Generate paints something new where a
+    /// stroke is painted, so it takes the whole stroke (`painted`), people and all; the others leave them out.
+    static func filled(by method: RemovalMethod, mask: CIImage, inFront: CIImage?, painted: CIImage?) -> (mask: CIImage, inFront: CIImage?) {
+        if method == .generate, let painted { return (painted, nil) }
+        return (mask, inFront)
+    }
+
     /// Match Photo works on bigger areas at this size, then enlarges the fill.
     static let matchMaxSide = 2048
     /// How much Change Objects' Generate redraws what's there: enough for a new look, little enough to keep its

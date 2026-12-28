@@ -11,6 +11,8 @@ private struct RemovalMark: @unchecked Sendable {
     var keepAround = false
     /// …and what's in front of it (a sign it walked behind) is neither filled nor changed.
     var inFront: CIImage? = nil
+    /// A brush stroke that `mask` leaves people out of, as it was painted: what Generate fills.
+    var painted: CIImage? = nil
     var selection: CIImage? = nil
     var shownReach: CIImage? = nil
     var reach: CIImage? = nil
@@ -808,8 +810,9 @@ struct RemoveObjectsEditor: View {
         guard let mask = Self.strokeMask(points, diameter: diameter, closed: closed, width: picture.width, height: picture.height) else { return }
         let longest = max(d.pixelSize.width, d.pixelSize.height)
         let grow = max(2, 0.003 * longest), painted = CIImage(cgImage: mask)
-        // People it's painted up to are left as they are. (Generate paints something new just where it's painted.)
-        guard #available(macOS 27, *), method != .generate else { return remove(RemovalMark(mask: sourceMask(painted), grow: grow)) }
+        // People it's painted up to are left as they are. (Generate paints something new just where it's painted, but Try
+        // Again can fill the same stroke another way, so they're looked for whichever Fill is chosen.)
+        guard #available(macOS 27, *) else { return remove(RemovalMark(mask: sourceMask(painted), grow: grow)) }
         busy = true
         message = nil
         progress.value = nil
@@ -817,7 +820,8 @@ struct RemoveObjectsEditor: View {
             let beside = await ObjectRemover.besidePeople(painted, in: picture, ring: grow * max(w, h) / longest)
             busy = false
             guard !Task.isCancelled else { return stroke = [] }
-            remove(RemovalMark(mask: sourceMask(beside?.mask ?? painted), grow: grow, inFront: beside.map { sourceMask($0.people) }))
+            remove(RemovalMark(mask: sourceMask(beside?.mask ?? painted), grow: grow, inFront: beside.map { sourceMask($0.people) },
+                               painted: beside.map { _ in sourceMask(painted) }))
         }
     }
 
@@ -911,8 +915,9 @@ struct RemoveObjectsEditor: View {
                         return try await ObjectRemover.remove(d, after: earlier, mask: mark.mask, grow: mark.grow, method: .generate, seed: seed,
                                                               prompt: change.description, keepShape: true, tint: change.tint, progress: progress)
                     case nil:
-                        return try await ObjectRemover.remove(d, after: earlier, mask: mark.mask, grow: mark.grow, method: method, seed: seed,
-                                                              prompt: prompt, keepAround: mark.keepAround, inFront: mark.inFront, progress: progress)
+                        let (mask, inFront) = ObjectRemover.filled(by: method, mask: mark.mask, inFront: mark.inFront, painted: mark.painted)
+                        return try await ObjectRemover.remove(d, after: earlier, mask: mask, grow: mark.grow, method: method, seed: seed,
+                                                              prompt: prompt, keepAround: mark.keepAround, inFront: inFront, progress: progress)
                     }
                 } onCancel: {
                     flag.set()

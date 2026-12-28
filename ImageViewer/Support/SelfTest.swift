@@ -269,6 +269,13 @@ enum SelfTest {
             check(beside != nil && changed(brushed, px) < 0.002 && dark(brushed, 1430..<2380) < 0.01,
                   String(format: "painting along the railing and a little over someone's bag takes the railing and leaves them (%.2f%% changed; %.1f%% of it left)",
                          changed(brushed, px) * 100, dark(brushed, 1430..<2380) * 100))
+            // (Try Again fills the same stroke with the Fill chosen now.)
+            if let beside {
+                let whole = ObjectRemover.filled(by: .generate, mask: beside.mask, inFront: beside.people, painted: up)
+                let around = [RemovalMethod.erase, .match].map { ObjectRemover.filled(by: $0, mask: beside.mask, inFront: beside.people, painted: up) }
+                check(whole.mask === up && whole.inFront == nil && around.allSatisfy { $0.mask === beside.mask && $0.inFront === beside.people },
+                      "Generate fills all of a stroke that runs over someone; Erase and Match Photo leave them out of the same stroke")
+            }
             let hides = await ObjectRemover.besidePeople(across, in: before.cgImage, ring: 7, people: [them])
             let gone = try await removed(before, "over", hides?.mask ?? across, grow: 7, keepAround: false, inFront: hides?.people)
             check(dark(over, 1010..<1220, them: true) == 1 && dark(gone, 1010..<1220, them: true) < 0.05,
