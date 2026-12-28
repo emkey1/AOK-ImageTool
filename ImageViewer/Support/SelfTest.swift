@@ -5347,12 +5347,16 @@ enum SelfTest {
             }
         }
         let start = Date()
-        // (Watched from a thread of its own: were they stuck, nothing on Swift's threads would run again.)
+        // (Watched from a thread of its own: were they stuck, nothing on Swift's threads would run again. Stuck is none
+        // more made in a minute, however long all of them take: beside a large build that has been over a minute.)
         let finished = await withCheckedContinuation { (c: CheckedContinuation<Bool, Never>) in
             Thread.detachNewThread {
-                while done.withLock({ $0 }) < wanted {
-                    if Date().timeIntervalSince(start) > 60 {
-                        print("  ✗ \(wanted) drawings wanted at once: stuck with \(done.withLock { $0 }) made after a minute")
+                var made = 0, last = Date()
+                while made < wanted {
+                    let now = done.withLock { $0 }
+                    if now > made { (made, last) = (now, Date()) }
+                    if Date().timeIntervalSince(last) > 60 {
+                        print("  ✗ \(wanted) drawings wanted at once: stuck with \(made) made, none more in a minute")
                         exit(1)
                     }
                     Thread.sleep(forTimeInterval: 0.05)
