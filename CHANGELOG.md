@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.17.3
 
 - **The tools work on a Live Photo's key photo.** With another key photo chosen, Remove Objects, Change Objects, Clone & Heal, Remove Shadows and Remove Reflections made their changes from the still the camera took, so a bit of the wrong moment could appear: a ball removed from the carpet became a patch of the dog who had been there a second earlier. They now work on the moment you chose. So do Straighten Document and Copy Subject; Generate a Background, which couldn't make one for a key photo's subject; and Select Object, which opened without the subject already cut out. Changes already made stay as they are: make them again to get them right.
 
