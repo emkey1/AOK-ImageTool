@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 1.17.5
 
 - **Remove Shadows finds a shadow on a bare arm, a cheek or a beard, and painting over one works.** With the shadow on a shirt lifted, the rest of it, on the arm and across the side of the face, couldn't be found by a click, and painting over it lifted it poorly. An arm is round, so its own dark side is as dark as the shadow, and there's no one level to go by. When the tool can't tell a shadow by how dark it is or by its color, it now goes by its edge: a soft step to a brighter part of the same thing. Paint that runs over a sleeve or a shirt beside the arm no longer spoils the lift. The same finds some shadows on walls and ground that were missed, or came out tinted.
 
