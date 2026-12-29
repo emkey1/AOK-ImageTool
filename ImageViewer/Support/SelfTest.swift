@@ -6482,6 +6482,79 @@ enum SelfTest {
             }
         }
 
+        // 5f. A shadow across a bare arm, which is round (darker toward one side), with a gray sleeve and shirt in the
+        //     sun beside it and black cloth against its dark side. (Of the photo above, once its shirt was lifted: on
+        //     the arm no shadow was found, and what painting it gave was poor. So it was here: clicks found none, and what
+        //     was painted was half lifted.) The arm's shadow is what's lifted wherever it's
+        //     clicked, and where the paint runs over the sleeve and the shirt; the skin in the sun on the arm's dark
+        //     side, no brighter than the shade is on the whole, is left as it is.
+        for (n, (gain, round)) in [((3.5, 3.4, 3.0), 0.9), ((2.6, 2.5, 2.2), 1.5)].enumerated() {
+            var px = [Double](repeating: 0, count: w * h * 3), cast = [Double](repeating: 0, count: w * h)
+            var strokes = [UInt8](repeating: 0, count: w * h)
+            for y in 0..<h {
+                for x in 0..<w {
+                    let i = y * w + x, fx = Double(x), fy = Double(y), grain = 0.9 + 0.2 * hash(x, y)
+                    // Across the arm (it's 105 to each side) and along it.
+                    let across = ((fy - 330) - 0.45 * (fx - 400)) / (1 + 0.45 * 0.45).squareRoot()
+                    let along = ((fx - 400) + 0.45 * (fy - 330)) / (1 + 0.45 * 0.45).squareRoot()
+                    let cloth = (0.93 + 0.14 * hash(x / 3, y / 2)) * (1 + 0.10 * sin(fx / 61 + fy / 83)) * grain
+                    let black = 0.012 * (0.7 + 0.6 * hash(x / 9, y / 11)) * grain
+                    var c = (0.40 * cloth, 0.43 * cloth, 0.46 * cloth)
+                    if abs(across) < 105 && along >= -170 {
+                        if along > 250 && along < 300 {
+                            c = (black, black, 1.1 * black)
+                        } else {
+                            let turned = pow(max(0, (across / 105 + 0.15) / 1.15), 1.5)
+                            let skin = exp(-round * turned) * (0.93 + 0.14 * hash(x / 6, y / 9)) * grain
+                            c = (0.62 * skin, 0.38 * skin, 0.26 * skin)
+                            let t = max(0, min(1, -(along - (40 + 0.55 * across)) / 9 + 0.5))
+                            cast[i] = t * t * (3 - 2 * t)
+                        }
+                    } else if (across >= 105 && x < 470) || y > 540 {
+                        c = (black, black, 1.1 * black)
+                    }
+                    px[i * 3] = c.0; px[i * 3 + 1] = c.1; px[i * 3 + 2] = c.2
+                    if (pow(max(0, abs(across + 10) - 85), 2) + pow(max(0, abs(along + 75) - 95), 2)).squareRoot() < 30 { strokes[i] = 255 }
+                }
+            }
+            // (Darker by so many times: the light's own way, with no half-lit color along the edge.)
+            var dim = px
+            for i in 0..<w * h where cast[i] > 0 {
+                dim[i * 3] *= pow(gain.0, -cast[i]); dim[i * 3 + 1] *= pow(gain.1, -cast[i]); dim[i * 3 + 2] *= pow(gain.2, -cast[i])
+            }
+            guard let plain = picture("shadow-arm-\(n).png", px), let shaded = picture("shadow-arm-\(n)-shaded.png", dim),
+                  let want = rendered(plain, []), let before = rendered(shaded, []), let paint = ObjectSelection.image(strokes, width: w, height: h)
+            else { check(false, "make the pictures for a shadow on an arm"); continue }
+            let was = errors(before, want, cast)
+            var said: [String] = [], fine = true
+            for (at, painted) in [(CGPoint(x: 0.33, y: 0.45), false), (CGPoint(x: 0.42, y: 0.5), false), (CGPoint(x: 0.45, y: 0.62), false), (CGPoint(x: 0.5, y: 0.5), true)] {
+                guard let lifted = try? await ObjectRemover.liftShadow(shaded, after: [], at: at, painted: painted ? paint : nil),
+                      let got = rendered(shaded, [lifted.removal]) else {
+                    fine = false
+                    said.append(painted ? "none found in the paint" : "none found at \(at.x), \(at.y)")
+                    continue
+                }
+                let now = errors(got, want, cast)
+                // (And the worst of it, over blocks of eight pixels: a small piece of sunlit skin lifted hides in a mean.)
+                var worst = 0.0
+                for by in 0..<h / 8 {
+                    for bx in 0..<w / 8 {
+                        var sum = 0.0
+                        for y in by * 8..<by * 8 + 8 {
+                            for x in bx * 8..<bx * 8 + 8 { let i = (y * w + x) * 4; sum += abs(Double(got[i + 1]) - Double(want[i + 1])) }
+                        }
+                        worst = max(worst, sum / 64)
+                    }
+                }
+                fine = fine && now.inside < 10 && now.edge < was.edge / 3 && now.outside < 0.5 && worst < 45
+                said.append(text(now) + String(format: ", %.0f at worst%@", worst, painted ? ", painted" : ""))
+                if painted || n == 1 && said.count == 1, let cg = EditRenderer.shared.renderSync(shaded, edits: { var e = EditState(); e.removals = [lifted.removal]; return e }(), maxDimension: nil)?.image {
+                    writeJPEG(cg, to: out.appendingPathComponent("shadow-arm-\(n)-\(painted ? "painted" : "clicked").jpg"))
+                }
+            }
+            check(fine, "a shadow on a \(n == 0 ? "round" : "very round") bare arm among cloth is lifted, clicked or painted over (\(said.joined(separator: "; ")); it was \(text(was)))")
+        }
+
         // 6. Done saves "<name> (Shadows Removed)", stacked on the original, which stays as it was.
         let fm = FileManager.default
         let folder = out.appendingPathComponent("remove-shadows")
@@ -6513,6 +6586,8 @@ enum SelfTest {
             check(false, "open a picture for Remove Shadows")
         }
         faceShadowChecks()
+        armShadowChecks()
+        cheekShadowChecks()
     }
 
     /// Remove Reflections. Without its model only the parts that need none are checked. With it: a known answer
@@ -6766,6 +6841,177 @@ enum SelfTest {
         } else {
             check(false, "open the copy without reflections")
         }
+    }
+
+    /// What finding a shadow by its edge mustn't do, on the arm of the pictures above as the engine is given them:
+    /// lift only the arm of a shadow painted across an arm and the shirt beside it (what the paint alone gives lifts
+    /// both); lift a spot of sun in the shadow again; lift a shadow for a click on the skin in the sun beside it; or
+    /// leave a light line along the end of the soft edge when the lift is laid on a picture larger than the copy.
+    private static func armShadowChecks() {
+        let w = 800, h = 600
+        func hash(_ a: Int, _ b: Int) -> Double {
+            var x = UInt64(truncatingIfNeeded: a &* 73856093 ^ b &* 19349663) &* 0x9E3779B97F4A7C15
+            x ^= x >> 29; x &*= 0xBF58476D1CE4E5B9; x ^= x >> 32
+            return Double(x % 10_000) / 10_000
+        }
+        func soft(_ e: Double) -> Double { let t = max(0, min(1, e / 9 + 0.5)); return t * t * (3 - 2 * t) }
+        // (`thing`: 0 the shirt, 1 the arm in the middle, 4 the same well past the shadow's soft edge, 2 the arm near its sides, 3 black.)
+        func made(zoom: Int, gain: [Double], round: Double, grain rough: Double, both: Bool = false, spot: Bool = false) -> (lit: [Float], dark: [Float], cast: [Float], thing: [UInt8]) {
+            let n = w * zoom * h * zoom
+            var lit = [Float](repeating: 0, count: n * 3), dark = lit, casts = [Float](repeating: 0, count: n), thing = [UInt8](repeating: 0, count: n)
+            for row in 0..<h * zoom {
+                for column in 0..<w * zoom {
+                    let i = row * w * zoom + column, x = column / zoom, y = row / zoom
+                    let fx = (Double(column) + 0.5) / Double(zoom) - 0.5, fy = (Double(row) + 0.5) / Double(zoom) - 0.5
+                    let grain = 1 + rough * (hash(x, y) - 0.5)
+                    let across = ((fy - 330) - 0.45 * (fx - 400)) / (1 + 0.45 * 0.45).squareRoot()
+                    let along = ((fx - 400) + 0.45 * (fy - 330)) / (1 + 0.45 * 0.45).squareRoot()
+                    var c = [0.40, 0.43, 0.46], k = (1 + 0.7 * rough * (hash(x / 3, y / 2) - 0.5)) * (1 + 0.10 * sin(fx / 61 + fy / 83)) * grain, cast = 0.0
+                    if abs(across) < 105 && along >= -170 && !(along > 250 && along < 300) {
+                        c = [0.62, 0.38, 0.26]
+                        k = exp(-round * pow(max(0, (across / 105 + 0.15) / 1.15), 1.5)) * (1 + 0.7 * rough * (hash(x / 6, y / 9) - 0.5)) * grain
+                        cast = soft(-(along - (40 + 0.55 * across)))
+                        if spot { cast *= soft((pow(along + 60, 2) + pow(across + 20, 2)).squareRoot() - 30) }
+                        thing[i] = abs(across) >= 70 ? 2 : along - (40 + 0.55 * across) > 8 ? 4 : 1
+                    } else if (abs(across) < 105 && along >= -170) || (across >= 105 && x < 470) || y > 540 {
+                        c = [0.012, 0.012, 0.013]
+                        k = grain
+                        thing[i] = 3
+                    } else if both {
+                        cast = soft(-(along - (40 + 0.55 * across))) * soft(across + 230)
+                    }
+                    casts[i] = Float(cast)
+                    for ch in 0..<3 {
+                        lit[i * 3 + ch] = Float(c[ch] * k)
+                        dark[i * 3 + ch] = Float(c[ch] * k * pow(gain[ch], -cast))
+                    }
+                }
+            }
+            return (lit, dark, casts, thing)
+        }
+        /// The picture after a lift planned on `small` (`w` by `h`): its green, or nil where none is found.
+        func lifted(_ dark: [Float], zoom: Int, at: (Double, Double), painted: [UInt8]? = nil) -> [Float]? {
+            var small = [Float](repeating: 0, count: w * h * 3)
+            for row in 0..<h * zoom {
+                for column in 0..<w * zoom {
+                    let i = row * w * zoom + column, j = row / zoom * w + column / zoom
+                    for ch in 0..<3 { small[j * 3 + ch] += dark[i * 3 + ch] / Float(zoom * zoom) }
+                }
+            }
+            var plan: OpaquePointer?, bounds = [Double](repeating: 0, count: 4), learned = [Float](repeating: 0, count: Int(IV_SHADOW_TRANSFER))
+            guard iv_shadow_plan_make(small, Int32(w), Int32(h), at.0, at.1, painted, &learned, 0, &plan, &bounds) == 0, let plan else { return nil }
+            defer { iv_shadow_plan_free(plan) }
+            let n = w * zoom * h * zoom
+            var rgba = [Float](repeating: 1, count: n * 4), cover = [UInt8](repeating: 0, count: n)
+            for i in 0..<n { for ch in 0..<3 { rgba[i * 4 + ch] = dark[i * 3 + ch] } }
+            iv_shadow_plan_apply(plan, &rgba, Int32(w * zoom), Int32(h * zoom), 0, 0, Int32(w * zoom), Int32(h * zoom), &cover)
+            return (0..<n).map { rgba[$0 * 4 + 1] * Float(cover[$0]) / 255 + dark[$0 * 3 + 1] * (1 - Float(cover[$0]) / 255) }
+        }
+        let deep = [3.5, 3.4, 3.0]
+        // Painted along its outline, on the arm and on the shirt.
+        let two = made(zoom: 1, gain: deep, round: 0.9, grain: 0.2, both: true)
+        if let got = lifted(two.dark, zoom: 1, at: (0.42, 0.5), painted: two.cast.map { $0 > 0.3 ? 255 : 0 }) {
+            var off = [0.0, 0.0], of = [0.0, 0.0]
+            for i in 0..<w * h where two.cast[i] > 0.99 {
+                let on = two.thing[i] == 0 ? 0 : 1
+                off[on] += Double(abs(log((got[i] + 0.001) / (two.lit[i * 3 + 1] + 0.001)))); of[on] += 1
+            }
+            check(off[0] / of[0] < 0.1 && off[1] / of[1] < 0.2, String(format: "a shadow painted across an arm and a shirt is lifted on both (off by %.2f on the shirt and %.2f on the arm, of 1.22)", off[0] / of[0], off[1] / of[1]))
+        } else { check(false, "a shadow painted across an arm and a shirt is lifted on both: none found") }
+        // A spot of sun in it.
+        let holed = made(zoom: 1, gain: deep, round: 0.9, grain: 0.2, spot: true)
+        if let got = lifted(holed.dark, zoom: 1, at: (0.42, 0.55)) {
+            var over = 0, shade = 0.0, of = 0.0
+            for i in 0..<w * h where holed.thing[i] != 0 && holed.thing[i] != 3 {
+                let e = Double(log(got[i] / holed.lit[i * 3 + 1]))
+                if holed.cast[i] < 0.01, e > 0.2 { over += 1 }
+                if holed.cast[i] > 0.99 { shade += abs(e); of += 1 }
+            }
+            check(over < 100 && shade / of < 0.3, String(format: "a spot of sun inside a shadow on an arm isn't lifted again (%d pixels too bright; the shade round it off by %.2f of 1.22)", over, shade / of))
+        } else { check(false, "a shadow on an arm with a spot of sun in it is found") }
+        // A click on the skin in the sun.
+        let faint = made(zoom: 1, gain: [1.75, 1.68, 1.575], round: 0.5, grain: 0.1)
+        check(lifted(faint.dark, zoom: 1, at: (0.42, 0.5)) != nil && lifted(faint.dark, zoom: 1, at: (0.6, 0.5)) == nil, "a faint shadow on an arm is found from a click on it, and not from one on the skin in the sun")
+        // Laid on a picture larger than the copy.
+        let large = made(zoom: 2, gain: [2.6, 2.5, 2.2], round: 1.5, grain: 0)
+        if let got = lifted(large.dark, zoom: 2, at: (0.42, 0.5)) {
+            var most = 0.0, lit = 0
+            for i in 0..<got.count where large.thing[i] == 4 {
+                most = max(most, Double(log(got[i] / large.lit[i * 3 + 1]))); lit += 1
+            }
+            check(most < 0.03 && lit > 10_000, String(format: "no light line is left where a lifted shadow's soft edge ends, on a picture larger than the copy it's found on (%.1f%% at most)", 100 * most))
+        } else { check(false, "a shadow on a very round arm in a larger picture is found") }
+    }
+
+    /// A shadow on a cheek between a beard and a shirt, found by its edge on the part round a face
+    /// (`iv_shadow_plan_make_close`), however that part is framed: Vision's rectangle moves by a few pixels when
+    /// something else in the photo has been lifted, and a click that found the shadow before found none then. And a
+    /// side as dark, with an edge as soft, that isn't bluer than the lit one is a face in even light: it's left.
+    private static func cheekShadowChecks() {
+        func hash(_ a: Int, _ b: Int) -> Double {
+            var x = UInt64(truncatingIfNeeded: a &* 73856093 ^ b &* 19349663) &* 0x9E3779B97F4A7C15
+            x ^= x >> 29; x &*= 0xBF58476D1CE4E5B9; x ^= x >> 32
+            return Double(x % 10_000) / 10_000
+        }
+        func soft(_ e: Double) -> Double { let t = max(0, min(1, e / 14 + 0.5)); return t * t * (3 - 2 * t) }
+        // The picture `side` across from (left, top) on, sunlit or with the cheek in the shade, and how much in it.
+        func made(_ side: Int, _ left: Int, _ top: Int, gain: [Double]) -> (lit: [Float], dark: [Float], shade: [Double]) {
+            var lit = [Float](repeating: 0, count: side * side * 3), dark = lit, shade = [Double](repeating: 0, count: side * side)
+            for row in 0..<side {
+                for column in 0..<side {
+                    let x = column + left, y = row + top, fx = Double(x), fy = Double(y), grain = 0.94 + 0.12 * hash(x, y)
+                    let out = pow((fx - 430) / 235, 2) + pow((fy - 480) / 330, 2), face = out < 1
+                    var c = [0.42, 0.44, 0.47], k = (0.9 + 0.2 * hash(x / 4, y / 3)) * grain
+                    let bearded = fy > 640 + 30 * sin(fx / 40) || pow((fx - 430) / 95, 2) + pow((fy - 570) / 24, 2) < 1
+                        || (x > 612 && y > 380) || (x < 545 && x > 330 && y > 455)
+                    if pow((fx - 525) / 72, 2) + pow((fy - 400) / 42, 2) < 1 { c = [0.10, 0.02, 0.02]; k = grain }
+                    else if face && bearded { c = [0.50, 0.45, 0.41]; k = (0.55 + 0.9 * hash(x / 3, y / 17)) * grain }
+                    else if face { c = [0.66, 0.36, 0.27]; k = (1 - 0.3 * out * out) * (0.95 + 0.1 * hash(x / 7 + 90, y / 7)) * grain }
+                    let i = row * side + column, m = face ? soft((fy - 505) - 0.12 * (fx - 560)) * soft(fx - (520 + 0.1 * (fy - 500))) : 0
+                    shade[i] = m
+                    for ch in 0..<3 {
+                        lit[i * 3 + ch] = Float(c[ch] * k)
+                        dark[i * 3 + ch] = Float(c[ch] * k * pow(gain[ch], -m))
+                    }
+                }
+            }
+            return (lit, dark, shade)
+        }
+        var missed: [Int] = [], worst = 0.0, before = 0.0, touched = 0
+        for (n, side) in stride(from: 856, through: 928, by: 12).enumerated() {
+            let left = n * 7 % 23, top = n * 11 % 19
+            let (lit, dark, shade) = made(side, left, top, gain: [2.35, 2.15, 2.02])
+            var plan: OpaquePointer?, bounds = [Double](repeating: 0, count: 4)
+            guard iv_shadow_plan_make_close(dark, Int32(side), Int32(side), (578.5 - Double(left)) / Double(side), (570 - Double(top)) / Double(side), nil, &plan, &bounds) == 0, let plan
+            else { missed.append(side); continue }
+            var rgba = [Float](repeating: 1, count: side * side * 4), cover = [UInt8](repeating: 0, count: side * side)
+            for i in 0..<side * side { for ch in 0..<3 { rgba[i * 4 + ch] = dark[i * 3 + ch] } }
+            iv_shadow_plan_apply(plan, &rgba, Int32(side), Int32(side), 0, 0, Int32(side), Int32(side), &cover)
+            iv_shadow_plan_free(plan)
+            // The cheek's skin, well inside the shade: how far its level is from what it is in the sun.
+            var got = 0.0, want = 0.0, was = 0.0
+            for y in 540..<600 {
+                for x in 560..<600 {
+                    let i = (y - top) * side + x - left
+                    guard shade[i] > 0.99 else { continue }
+                    got += Double(rgba[i * 4 + 1]) * Double(cover[i]) / 255 + Double(dark[i * 3 + 1]) * (1 - Double(cover[i]) / 255)
+                    want += Double(lit[i * 3 + 1]); was += Double(dark[i * 3 + 1])
+                }
+            }
+            worst = max(worst, abs(got / want - 1)); before = was / want
+            // (And nothing in the sun, the shirt, the beard or the rest of the face, is touched.)
+            for i in 0..<side * side where shade[i] == 0 && cover[i] > 2 && abs(rgba[i * 4 + 1] / dark[i * 3 + 1] - 1) > 0.1 { touched += 1 }
+        }
+        check(missed.isEmpty && worst < 0.2 && touched < 700, String(format: "a shadow on a cheek between a beard and a shirt is lifted however the face is framed (%@its skin within %.0f%% of its level in the sun, from %.0f%% of it; %d pixels in the sun changed)",
+                                                    missed.isEmpty ? "" : "none found at \(missed.map(String.init).joined(separator: ", ")) pixels; ", 100 * worst, 100 * before, touched))
+        var even: [Int] = []
+        for side in [856, 904] {
+            let (_, dark, _) = made(side, 7, 11, gain: [2.12, 2.15, 2.2])
+            var plan: OpaquePointer?, bounds = [Double](repeating: 0, count: 4)
+            if iv_shadow_plan_make_close(dark, Int32(side), Int32(side), 571.5 / Double(side), 559 / Double(side), nil, &plan, &bounds) == 0 { even.append(side) }
+            iv_shadow_plan_free(plan)
+        }
+        check(even.isEmpty, "and a side as dark that's no bluer than the lit one, a face in even light, is left\(even.isEmpty ? "" : ": lifted at \(even)")")
     }
 
     /// A shadow across a face, as the engine plans one (`iv_shadow_plan_make_face`; finding the face is Vision's

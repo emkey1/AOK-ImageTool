@@ -20,16 +20,22 @@
 // shade's. In the environment:
 //
 //   IV_SHADOW_TRACE=1      what it found on the way
-//   IV_SHADOW_WAY=0|1|2|3  try a point only by darkness (0), only by color (1), or only by darkness taking the
-//                          click at its word (2), or only on the surface clicked (3); what's painted, only as painted (0) or only trimmed (1)
+//   IV_SHADOW_WAY=0|1|2|3|4|5  try a point only by darkness (0), only by color (1), or only by darkness taking the
+//                          click at its word (2), or only on the surface clicked (3), or only by its edge (4; 5 and 6 on a close-up,
+//                          on one grid and the next); what's painted, only as painted (0), only trimmed (1) or by its edge (4)
 //   IV_SHADOW_DUMP=<path>  what each way found, a cell to a pixel: <path>-0.pgm, <path>-1.pgm, <path>-2.pgm; and
 //                          what the third way left out as running on: <path>-runs-on.pgm; and the fourth way's
-//                          surface (gray) with the shadow on it (white): <path>-surface.pgm
+//                          surface (gray) with the shadow on it (white): <path>-surface.pgm; and the fifth way's
+//                          patch, with what's lifted along with it: <path>-patch.pgm
+//   IV_SHADOW_LABELS=<path>  by its edge: which patch each cell is in (int32, a cell each), a file for each
+//                          threshold tried: <path>-0.i32, -1, -2
 //   IV_SHADOW_NODRIFT=1    the shade's light taken to be as the edge has it all the way across the shadow
 //   IV_SHADOW_FACE=cx,cy,rx,ry[,x,y,x,y[,x,y]]  the picture is the part round a face, and this the face in it
 //                          (an ellipse: center and radii, 0...1 of the picture; then its two eyes and its mouth,
 //                          if known): planned as a shadow across a face. With IV_SHADOW_DUMP=<path> the planner's
 //                          maps are written too: <path>-skin.pgm, -shade, -sun, -protect, -within, -support, -up
+//   IV_SHADOW_CLOSE=1      the picture is the part round a face, and a shadow on it is looked for by its edge, on two
+//                          grids, as the app does where the face's own way declines (or first, for paint)
 //   IV_SHADOW_HIST=1       with a face: how common each level of its skin is, from over the sun's level down (with TRACE)
 //   IV_SHADOW_EXPOSURE=<x> what's written made that much brighter or darker (0.45, to look at an HDR photo's copy,
 //                          whose sunlit side is brighter than white)
@@ -180,6 +186,8 @@ int main(int argc, char **argv) {
         sscanf(getenv("IV_SHADOW_FACE"), "%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf,%lf", &face[0], &face[1], &face[2], &face[3], &face[4], &face[5],
                &face[6], &face[7], &face[8], &face[9]);
         status = iv_shadow_plan_make_face(small, sw, sh, atof(argv[3]), atof(argv[4]), limit, face, &plan, bounds);
+    } else if (getenv("IV_SHADOW_CLOSE")) {
+        status = iv_shadow_plan_make_close(small, sw, sh, atof(argv[3]), atof(argv[4]), limit, &plan, bounds);
     } else {
         status = iv_shadow_plan_make(small, sw, sh, atof(argv[3]), atof(argv[4]), limit, transfer, 0, &plan, bounds);
     }

@@ -238,7 +238,9 @@ enum ExtendLab {
         // the photo there (normalized, top-left origin) and the result is written, with how sure it was of the
         // shadow (the pairs across its edge that agreed, and how much of its edge was the light's own). `hdr` opens
         // an HDR photo as the app does; `work=` writes the small copy the engine planned on; `paint=` paints a disc
-        // there instead of clicking (its radius, as a part of the picture's width).
+        // there instead of clicking (its radius, as a part of the picture's width), and `mask=<image>` what's white in
+        // that image, of the photo's size. `first=<x>,<y>` clicks there before (any number of these), as in the
+        // editor: this one works on what those left, with what the last of them learned.
         if let i = args.firstIndex(of: "-liftShadow"), i + 4 < args.count {
             let url = URL(fileURLWithPath: args[i + 1]), out = URL(fileURLWithPath: args[i + 2])
             let hdr = args.dropFirst(i + 5).contains("hdr")
@@ -260,10 +262,22 @@ enum ExtendLab {
                     }
                     painted = ObjectSelection.image(bytes, width: w, height: h)
                 }
-                let lifted = try await ObjectRemover.liftShadow(d, after: [], keyPhoto: labKeyPhoto, at: CGPoint(x: x, y: y), painted: painted)
+                if let mask = args.dropFirst(i + 5).first(where: { $0.hasPrefix("mask=") }) {
+                    guard let m = CIImage(contentsOf: URL(fileURLWithPath: String(mask.dropFirst(5)))) else { exit(1) }
+                    painted = m
+                }
+                var before: [Removal] = [], learned: [Float]?
+                for first in args.dropFirst(i + 5) where first.hasPrefix("first=") {
+                    let at = first.dropFirst(6).split(separator: ",").compactMap { Double($0) }
+                    guard at.count == 2 else { exit(1) }
+                    let one = try await ObjectRemover.liftShadow(d, after: before, keyPhoto: labKeyPhoto, at: CGPoint(x: at[0], y: at[1]), learned: learned)
+                    before.append(one.removal)
+                    learned = one.learned ?? learned
+                }
+                let lifted = try await ObjectRemover.liftShadow(d, after: before, keyPhoto: labKeyPhoto, at: CGPoint(x: x, y: y), painted: painted, learned: learned)
                 var e = EditState()
                 e.keyPhoto = labKeyPhoto
-                e.removals = [lifted.removal]
+                e.removals = before + [lifted.removal]
                 guard let made = EditRenderer.shared.renderSync(d, edits: e, maxDimension: nil)?.image else { exit(1) }
                 try ImageWriter.write(made, to: out, format: .png, quality: 1, sourceProperties: [:], metadata: .removeAll)
                 let r = lifted.removal.rect

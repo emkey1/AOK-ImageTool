@@ -1,5 +1,9 @@
 # Changelog
 
+## Unreleased
+
+- **Remove Shadows finds a shadow on a bare arm, a cheek or a beard, and painting over one works.** With the shadow on a shirt lifted, the rest of it, on the arm and across the side of the face, couldn't be found by a click, and painting over it lifted it poorly. An arm is round, so its own dark side is as dark as the shadow, and there's no one level to go by. When the tool can't tell a shadow by how dark it is or by its color, it now goes by its edge: a soft step to a brighter part of the same thing. Paint that runs over a sleeve or a shirt beside the arm no longer spoils the lift. The same finds some shadows on walls and ground that were missed, or came out tinted.
+
 ## 1.17.4
 
 - **Remove Shadows finds a shadow that lies on one thing in a picture full of dark ones.** The shadow of an arm and a hand on a gray shirt wasn't found wherever you clicked in it: dark hair, a black top, a cap and trees in the same photo were taken for part of it. When the tool can't tell a shadow by the whole picture, it now looks only at the thing you clicked, and lifts the shadow on that, keeping to the color and brightness the thing has in the sun: a JPEG's blocks of false color, which nobody sees in the dark, aren't brought out with it, and a beard, or anything else in front that isn't the thing's own color, is left as it was. When a shadow falls across two things at once, such as a shirt and a bare arm, only the one you clicked may be lifted, so that neither takes on the color of the other.

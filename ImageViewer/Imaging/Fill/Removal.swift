@@ -758,7 +758,8 @@ nonisolated enum ObjectRemover {
     }
 
     #if DEBUG
-    /// Where `liftShadow` writes the small copy it plans on (width, height, then linear RGB floats), if anywhere.
+    /// Where `liftShadow` writes the small copy it plans on (width, height, then linear RGB floats), if anywhere; the
+    /// copy of the part round a face, which it plans on first, beside it with `.face` added.
     nonisolated(unsafe) static var shadowWorkDump: URL?
     #endif
 
@@ -1020,8 +1021,6 @@ nonisolated enum ObjectRemover {
         // (On the face: in that ellipse, or a little outside it.)
         let onFace = pow(((at.x - center.x) * across.dx + (at.y - center.y) * across.dy) / halfAcross, 2)
             + pow(((at.x - center.x) * up.dx + (at.y - center.y) * up.dy) / halfDown, 2) < 1.1 * 1.1
-        // (Without its eyes there's no telling a dark lens from skin in deep shade: not tried.)
-        guard let eyes, eyes.count == 2 else { return (nil, onFace) }
         // The part worked on: the face with as much again round it, for the hairline and the jaw.
         let side = 2.4 * max(face.width, face.height, 2 * halfAcross)
         let px = max(0, Int((center.x - side / 2).rounded())), py = max(0, Int((center.y - side / 2).rounded()))
@@ -1050,17 +1049,37 @@ nonisolated enum ObjectRemover {
             withUnsafeBytes(of: Int32(w)) { data.append(contentsOf: $0) }
             withUnsafeBytes(of: Int32(h)) { data.append(contentsOf: $0) }
             rgb.withUnsafeBytes { data.append(contentsOf: $0) }
-            try? data.write(to: url)
+            try? data.write(to: url.appendingPathExtension("face"))
         }
         #endif
+        var plan: OpaquePointer?
+        var bounds = [Double](repeating: 0, count: 4)
+        // A shadow with a sharp edge across a cheek or a beard (an arm's, held up to take the picture) is found by
+        // that edge. What was painted is tried so first: the face's way is for the skin, and lifts a beard to a flat
+        // brown. A click is tried the face's way first, as it takes in the whole of a shadow across a face.
+        func byItsEdge() throws -> Removal? {
+            guard onFace else { return nil }
+            let x = Double((at.x - CGFloat(px)) / CGFloat(pw)), y = Double((at.y - CGFloat(py)) / CGFloat(ph))
+            let status: Int32
+            if let limit {
+                status = limit.withUnsafeBufferPointer { iv_shadow_plan_make_close(rgb, Int32(w), Int32(h), x, y, $0.baseAddress, &plan, &bounds) }
+            } else {
+                status = iv_shadow_plan_make_close(rgb, Int32(w), Int32(h), x, y, nil, &plan, &bounds)
+            }
+            guard status == 0, let found = plan else { return nil }
+            plan = nil
+            defer { iv_shadow_plan_free(found) }
+            return try layOn(found, bounds: bounds, madeOn: (px, py, pw, ph), decoded: decoded, source: source, linear: linear)
+        }
+        if painted != nil, let lifted = try byItsEdge() { return (lifted, onFace) }
+        // (Without its eyes there's no telling a dark lens from skin in deep shade: not tried the face's way.)
+        guard let eyes, eyes.count == 2 else { return (painted == nil ? try byItsEdge() : nil, onFace) }
         // (For the engine: 0...1 of the part.)
         func placed(_ p: CGPoint) -> [Double] { [Double((p.x - CGFloat(px)) / CGFloat(pw)), Double((p.y - CGFloat(py)) / CGFloat(ph))] }
         var ellipse = placed(center) + [Double(halfAcross / CGFloat(pw)), Double(halfDown / CGFloat(ph))] + placed(eyes[0]) + placed(eyes[1]) + (mouth.map(placed) ?? [-1, -1])
         // (An eye outside the part can't be told from one that isn't known: the engine takes below zero for that.)
-        if ellipse[4...7].contains(where: { $0 < 0 }) { return (nil, onFace) }
+        if ellipse[4...7].contains(where: { $0 < 0 }) { return (painted == nil ? try byItsEdge() : nil, onFace) }
         let point = placed(at)
-        var plan: OpaquePointer?
-        var bounds = [Double](repeating: 0, count: 4)
         let status: Int32
         if let limit {
             status = limit.withUnsafeBufferPointer { iv_shadow_plan_make_face(rgb, Int32(w), Int32(h), point[0], point[1], $0.baseAddress, &ellipse, &plan, &bounds) }
@@ -1072,7 +1091,7 @@ nonisolated enum ObjectRemover {
             FileHandle.standardError.write("face part \(px) \(py) \(pw) \(ph), copy \(w)×\(h), ellipse \(ellipse.map { String(format: "%.3f", $0) }), point \(String(format: "%.3f %.3f", point[0], point[1])): status \(status)\n".data(using: .utf8)!)
         }
         #endif
-        guard status == 0, let plan else { return (nil, onFace) }
+        guard status == 0, let plan else { return (painted == nil ? try byItsEdge() : nil, onFace) }
         defer { iv_shadow_plan_free(plan) }
         return (try layOn(plan, bounds: bounds, madeOn: (px, py, pw, ph), decoded: decoded, source: source, linear: linear), onFace)
     }

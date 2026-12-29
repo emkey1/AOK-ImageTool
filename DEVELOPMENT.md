@@ -1020,7 +1020,7 @@ the small copy, so the full picture's own detail is what's redrawn. Light is lin
 iPhone's HDR photo decodes brighter than white, and its shade is lifted to that (a first version, fed bytes in the
 picture's own PQ space, banded).
 
-*Finding a shadow from a click* (on a grid of cells, 256 across) is tried two ways, then a third and a fourth. By darkness: what's darker than the
+*Finding a shadow from a click* (on a grid of cells, 256 across) is tried two ways, then a third, a fourth and a fifth. By darkness: what's darker than the
 picture's split in two and joined to the click is a first guess; the commonest step in log RGB between cells either
 side of the guess's edge is the shadow's depth (counting only steps a shadow could make, every channel darker and
 blue least, since shade is lit by the sky; a rock against the sky is no shadow's edge); the shadow is what's within
@@ -1129,6 +1129,58 @@ another thing and stays dark, a small pale one there comes out somewhat dim, and
 (0.62 where 0.85 is right), held to the shirt's own brightness. A black strap of the shade's hue that's out of focus,
 its edge spread over a dozen pixels of the small copy or more, can't be told from a fold, and a few hundredths of it are
 lit (a tenth, at forty).
+
+*What none of the four makes anything of is tried a fifth way: by its edge* (`by_color` 4, `shade_by_edge`; the user's
+report of 2026-12-29). With that shirt lifted, the rest of the same shadow, on the man's upper arm, his forearm and his
+cheek and beard, still wasn't found by a click, and painting it gave a poor lift. A bare arm is round: its side turned
+from the sun is as dark as the shade in front, and it ends in black cloth, so no level or hue parts the shadow from the rest.
+What does is its edge, as an eye does it: a shadow is the dark side of its edge.
+
+- **Patches.** The picture is parted wherever its color or level steps sharply (`patches_of`, tried at three thresholds);
+  parts of the same shade that touch are joined (`join_alike`). A patch that runs into another thing along a soft
+  stretch is parted again by whether it's joined and alike (`part_by_light`: a sunlit cheek and the shirt).
+- **The shadow** is the clicked patch if a brighter one beside it is the same thing in the sun (`sun_beside`): enough steps
+  between them are what light makes (every channel, blue least), at least half of all the steps between those two. A
+  click in a patch too big to be it goes to the nearest one like the clicked spot. Painted, it's the patch most of
+  which is painted.
+- **What tells it from a dark thing before a bright one,** whose pairs agree just as well: a drawn cap over a face was
+  "lifted" to skin, and so were a ship against the sea and the sea against the sky. On 3,708 clicks over 103 pictures and
+  601 on 43 faces these part them: the edge takes at most 0.55 of its step in two pixels (the shadows 0.35 to 0.47, a
+  cap 1.13); the step is at most nine times; no channel's step is over 0.28 of the mean step more than another's; at least
+  a seventh of the patch's outline is that edge; and blue's step is less than red's by a twentieth of the mean or more,
+  as shade is lit by the sky (the arms, the cheek and the walls 0.10 to 0.19). Without the last, faces in even light
+  indoors, whose sides are as dark with an edge as soft, came out pink all over or in blotches.
+- **What it leaves alone.** A spot of sun inside the shadow stays as it is, and a click on the sunlit side finds nothing.
+- **Lifting it** is one step per channel for the whole patch, not a curve; darker patches between it and the sun are lifted
+  with it (`deeper_shade`), and at a border with another thing each pixel goes by its color (`edge_of_patch`). Growing
+  into the soft edge goes by the shade right beside, not by the patch's middle level: a round arm's sunlit skin near its
+  dark rim is as dark as that, and a piece of it was lifted. The same from a darker patch: from the dark gap
+  between two arms it ran on over the other arm. And a pixel between the shade and another thing is never made brighter
+  than both. On a face, what's redder than the shaded skin and
+  as red as in the sun already is a lip that ran on out of the shadow: lifted again, it glowed. (Any channel, on any
+  thing, left dark outlines round branches' shadows on a wall.)
+- **On a face** the part worked on is Vision's rectangle and as much again, and that moves by a few pixels when something
+  else in the photo has been lifted. The cheek was found from the first click and not after the arm's had been: 896
+  pixels across is where cells went from three pixels to four, and the pairs left were 18 where a slightly smaller part
+  had 200. So the cells are the nearest size to 280 across, then the next (`by_color` 5, 6), and the pairs keep half as
+  far from other things. A result on one framing says nothing: 64 framings, and the least number of pairs in any
+  (238 now), do.
+- **At full size** nothing is left to lift by past the end of the soft edge, or it comes in between the copy's pixels as a
+  light line; the self-test looks for it on a picture twice the copy's size.
+- **When it's preferred.** An earlier way's find stands unless its sunlit side was several things, and this one has hardly
+  a doubt (pairs 0.95, edge 0.85) or that mix made the shadow more than twenty times darker than the sun, which none
+  is by day. What was painted is tried so when its pairs agree under three times in four, and
+  taken if it covers 0.78 of the painted cells as dark: an arm painted roughly is 0.85 to all of them, one of two things
+  the paint follows 0.7, and what the paint alone gave lifts both. On a face
+  (`iv_shadow_plan_make_close`, on the close-up the face's own way uses) it's tried before the face's way for paint,
+  and after it for a click: the face's way is for skin, and lifts a beard to a flat brown.
+
+Of those 3,708 clicks, against 1.17.4: none lost, 11 new, 9 found this way that were found another (on a wall, where the
+old lift was pink or bleached the whole picture, and that forearm); every other find the same to the byte. About four of
+the new ones aren't clearly shadows (a strip of sea, a cap under a sail, a coat, a cabin's window), and lift only what was
+clicked. What it leaves: a gray beard's strip right beside a gray shirt, the thin tail of a shadow narrower than a few
+cells, a beard painted together with the cheek if it's told apart from it (it takes a second stroke), and faces under some 600 pixels across with as much
+again round them, where it's found at some framings only. At twice full size the border of what was lifted can be seen on a beard.
 
 Measured on 103 pictures (16 demos, 87 of the user's), 36 clicks each: of the 2,934 clicks that lifted nothing, 22 now
 lift something, on 17 pictures. About half are shadows (a tram's on the street, branches' on a wall, the shirt's); the others

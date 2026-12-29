@@ -15,7 +15,7 @@ typedef struct iv_shadow_plan iv_shadow_plan;
 /// Remove Shadows, first half: the shadow at a point found, and what lifting it takes worked out, on a small copy
 /// of the picture.
 ///
-/// The shadow is found from the point, one of two ways (and by two more, where neither finds one, or for a
+/// The shadow is found from the point, one of two ways (and by three more, where neither finds one, or for a
 /// better lift: see Shadow.c): what's as dark as it there and joined to it, less (in a
 /// deep shadow) the dark things its own edge shows to be sunlit (exact, where a shadow lies on paving or a wall); or, in a picture too
 /// busy for that (a field of flowers: a white one in shade is brighter than a dark one in sun), what's in shade
@@ -70,6 +70,12 @@ int iv_shadow_plan_make(const float *rgb, int width, int height, double x, doubl
 /// or nothing would change, or the copy is under 32 pixels or the face's radii under 8.
 int iv_shadow_plan_make_face(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
                              const double face[10], iv_shadow_plan **made, double bounds[4]);
+
+/// The same for one with a sharp edge across a part of a face, a cheek or a beard or a chin: found by that edge alone,
+/// in a copy as for a face (the face itself isn't needed). `limit` as above, but what's painted over must show itself
+/// a shadow too. Returns 0 with a plan; 1 or 2 when there's none that does.
+int iv_shadow_plan_make_close(const float *rgb, int width, int height, double x, double y, const uint8_t *limit,
+                              iv_shadow_plan **made, double bounds[4]);
 
 /// Second half: the plan laid on the picture at full size, or on a part of it.
 ///
