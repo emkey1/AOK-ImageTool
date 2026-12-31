@@ -1,5 +1,5 @@
-// Draws AOK-ImageTool's app icon in Foray's style: a bold navy picture frame on a teal tile, a pale
-// glass print showing a golden landscape, and a sparkle for the on-device intelligence. Writes:
+// Draws AOK-ImageTool's app icon in Foray's style: a bold white picture frame on the dark tile
+// the AOK apps share, a pale glass print showing a golden landscape, and a sparkle for the on-device intelligence. Writes:
 //   ImageViewer/AppIcon.icon     the layered icon for macOS 26/27 (Icon Composer format: a fill and
 //                                glass layers; macOS adds the glass, dark, clear and tinted looks)
 //   swift scripts/make-icon.swift [preview.png]   (optionally also a flat 1024 px preview)
@@ -12,8 +12,8 @@ func c(_ hex: UInt32, _ a: CGFloat = 1) -> CGColor {
 func grad(_ colors: [CGColor], _ locs: [CGFloat]? = nil) -> CGGradient { CGGradient(colorsSpace: cs, colors: colors as CFArray, locations: locs)! }
 
 // Palette (Foray's).
-let teal = (top: UInt32(0x0E7C86), bottom: UInt32(0x18C2AE))
-let navy = UInt32(0x2D2F7A)
+let night = UInt32(0x0B0F18)
+let rimColor = UInt32(0xF3F5FA)
 let sky = (UInt32(0xE8FBFF), UInt32(0xB5ECF2))
 let goldBack = (UInt32(0xF3C766), UInt32(0xE6A93A)), goldFront = (UInt32(0xFFE29A), UInt32(0xF8C65A))
 let sun = UInt32(0xF7A93B)
@@ -61,6 +61,17 @@ func picturePath() -> CGPath {
 
 // MARK: Layers (each on its own transparent canvas)
 
+/// The background the AOK apps share: near-black with a violet, a plum and a teal glow.
+func drawGlow(_ cg: CGContext) {
+    func spot(_ x: CGFloat, _ y: CGFloat, _ radius: CGFloat, _ colors: [CGColor], _ locs: [CGFloat]) {
+        cg.drawRadialGradient(grad(colors, locs), startCenter: CGPoint(x: x, y: y), startRadius: 0,
+                              endCenter: CGPoint(x: x, y: y), endRadius: radius, options: [])
+    }
+    spot(110, 834, 470, [c(0x5A3FB8, 0.95), c(0x5A3FB8, 0.6), c(0x5A3FB8, 0)], [0, 0.45, 1])
+    spot(880, 904, 330, [c(0x7A2F5C, 0.7), c(0x7A2F5C, 0)], [0, 1])
+    spot(900, 164, 560, [c(0x14808F, 0.95), c(0x14808F, 0.65), c(0x14808F, 0)], [0, 0.45, 1])
+}
+
 /// The glass print: pale sky, like Foray's lens.
 func drawPicture(_ cg: CGContext) {
     tilted(cg, tilt) {
@@ -98,7 +109,7 @@ func drawLandscape(_ cg: CGContext) {
 func drawFrame(_ cg: CGContext) {
     tilted(cg, tilt) {
         cg.addPath(framePath(frameRect))
-        cg.setFillColor(c(navy))
+        cg.setFillColor(c(rimColor))
         cg.fillPath(using: .evenOdd)
     }
 }
@@ -134,9 +145,10 @@ func drawFlat(_ cg: CGContext) {
     cg.restoreGState()
     cg.saveGState()
     cg.addPath(path); cg.clip()
-    cg.drawLinearGradient(grad([c(teal.top), c(teal.bottom)]), start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 100), options: [])
+    cg.setFillColor(c(night)); cg.fill(tile)
     cg.translateBy(x: tile.minX, y: tile.minY)
     cg.scaleBy(x: tile.width / 1024, y: tile.height / 1024)
+    drawGlow(cg)
     drawPicture(cg)
     drawLandscape(cg)
     cg.saveGState()
@@ -154,7 +166,7 @@ func drawFlat(_ cg: CGContext) {
     cg.restoreGState()
     cg.saveGState()
     cg.addPath(path); cg.clip()
-    cg.drawLinearGradient(grad([c(0xffffff, 0.18), c(0xffffff, 0)]), start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 640), options: [])
+    cg.drawLinearGradient(grad([c(0xffffff, 0.06), c(0xffffff, 0)]), start: CGPoint(x: 512, y: 924), end: CGPoint(x: 512, y: 640), options: [])
     cg.restoreGState()
 }
 
@@ -162,7 +174,8 @@ func drawFlat(_ cg: CGContext) {
 
 let root = URL(fileURLWithPath: CommandLine.arguments[0]).deletingLastPathComponent().deletingLastPathComponent()
 
-/// The layered icon: fill + groups (front to back): sparkle (glass), frame (glass), landscape, picture (glass).
+/// The layered icon: fill + groups (front to back): sparkle (glass), frame (glass), landscape on
+/// picture (glass), glow. Four groups is the most an icon can have.
 func makeLayeredIcon() throws {
     let icon = root.appendingPathComponent("ImageViewer/AppIcon.icon")
     let assets = icon.appendingPathComponent("Assets")
@@ -170,6 +183,7 @@ func makeLayeredIcon() throws {
     try FileManager.default.createDirectory(at: assets, withIntermediateDirectories: true)
     let layers: [(String, (CGContext) -> Void)] = [
         ("sparkle", drawSparkle), ("frame", drawFrame), ("landscape", drawLandscape), ("picture", drawPicture),
+        ("glow", drawGlow),
     ]
     for (name, draw) in layers {
         try render(1024, draw).representation(using: .png, properties: [:])!.write(to: assets.appendingPathComponent("\(name).png"))
@@ -182,12 +196,13 @@ func makeLayeredIcon() throws {
         ["layers": layers, "shadow": ["kind": shadow, "opacity": 0.5], "translucency": ["enabled": true, "value": 0.4]]
     }
     let json: [String: Any] = [
-        "fill": ["automatic-gradient": "extended-srgb:0.05490,0.56471,0.58431,1.00000"],
+        "fill": ["solid": "srgb:0.04314,0.05882,0.09412,1.00000"],
         "groups": [
             group([layer("sparkle", glass: true)], shadow: "layer-color"),
             group([layer("frame", glass: true)], shadow: "layer-color"),
-            group([layer("landscape", glass: false)], shadow: "neutral"),
-            group([layer("picture", glass: true)], shadow: "neutral"),
+            group([layer("landscape", glass: false), layer("picture", glass: true)], shadow: "neutral"),
+            ["layers": [layer("glow", glass: false)], "shadow": ["kind": "none", "opacity": 0.5],
+             "translucency": ["enabled": false, "value": 0.4]],
         ],
         "supported-platforms": ["squares": ["macOS"]],
     ]
