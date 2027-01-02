@@ -4,6 +4,8 @@ struct FolderSidebar: View {
     @Environment(ViewerModel.self) private var model
     @Environment(\.openWindow) private var openWindow
     @State private var subfolders: [URL] = []
+    /// The library's albums, when it's the folder showing.
+    @State private var albums: [PhotosCatalog.Folder] = []
 
     private var locations: [(String, String, URL)] {
         let fm = FileManager.default
@@ -20,7 +22,17 @@ struct FolderSidebar: View {
 
     var body: some View {
         List {
-            if let folder = model.folderURL {
+            if let folder = model.folderURL, let place = model.libraryPlace {
+                Section("Photos Library") {
+                    row(folder, name: place == .all ? "All Photos" : folder.lastPathComponent,
+                        icon: PhotosCatalog.Folder(place: place, title: "").icon, isCurrent: true)
+                    if place != .all {
+                        Button { model.openEnclosingFolder() } label: { rowLabel("Enclosing Folder", icon: "arrow.turn.left.up") }
+                            .buttonStyle(.plain)
+                    }
+                    ForEach(albums, id: \.self) { row($0.url, name: $0.title, icon: $0.icon) }
+                }
+            } else if let folder = model.folderURL {
                 Section("Folder") {
                     row(folder, name: folder.lastPathComponent, icon: "folder.fill", isCurrent: true)
                     if folder.pathComponents.count > 1 {
@@ -40,13 +52,20 @@ struct FolderSidebar: View {
                 }
             }
             Section("Locations") {
+                if model.libraryPlace == nil { row(PhotosCatalog.root, name: "Photos Library", icon: "photo.on.rectangle.angled") }
                 ForEach(locations, id: \.2) { name, icon, url in
                     row(url, name: name, icon: icon)
                 }
             }
         }
         .listStyle(.sidebar)
-        .task(id: model.folderURL) {
+        .task(id: "\(model.folderURL?.path ?? "")|\(model.libraryPlace == nil ? 0 : model.libraryRevision)") {
+            if let place = model.libraryPlace {
+                subfolders = []
+                albums = await Task.detached(priority: .userInitiated) { PhotosCatalog.shared.folders(in: place) }.value
+                return
+            }
+            albums = []
             guard let folder = model.folderURL else {
                 subfolders = []
                 return
@@ -66,25 +85,36 @@ struct FolderSidebar: View {
     private func row(_ url: URL, name: String, icon: String, isCurrent: Bool = false) -> some View {
         Button {
             guard !isCurrent else { return }
-            model.openFolder(url, selecting: LastViewed.file(in: url))
+            if PhotosCatalog.isFolder(url) {
+                // (From one of its folders to another, the grid or the viewer stays as it is.)
+                model.openPhotosLibrary(url, inGrid: model.libraryPlace == nil)
+            } else {
+                model.openFolder(url, selecting: LastViewed.file(in: url))
+            }
         } label: {
-            Label(name, systemImage: icon)
-                .lineLimit(1)
-                .truncationMode(.middle)
-                .fontWeight(isCurrent ? .semibold : .regular)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .contentShape(Rectangle())
+            rowLabel(name, icon: icon, isCurrent: isCurrent)
         }
         .buttonStyle(.plain)
-        .help(url.path)
+        .help(PhotosCatalog.isFolder(url) ? name : url.path)
         .contextMenu {
-            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            if !PhotosCatalog.isFolder(url) {
+                Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting([url]) }
+            }
             Button("Open in New Window") {
                 PendingOpen.urls = [url]
                 openWindow(id: "viewer")
             }
         }
     }
+}
+
+private func rowLabel(_ name: String, icon: String, isCurrent: Bool = false) -> some View {
+    Label(name, systemImage: icon)
+        .lineLimit(1)
+        .truncationMode(.middle)
+        .fontWeight(isCurrent ? .semibold : .regular)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .contentShape(Rectangle())
 }
 
 struct WelcomeView: View {
@@ -111,6 +141,9 @@ struct WelcomeView: View {
                         .glassButtonStyle()
                         .controlSize(.large)
                 }
+                Button("Photos Library") { model.openPhotosLibrary() }
+                    .glassButtonStyle()
+                    .controlSize(.large)
             }
             let recents = Array(RecentFolders.all.prefix(6))
             if !recents.isEmpty {

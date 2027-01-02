@@ -179,6 +179,7 @@ enum KeyTest {
         check(found["Rotate Left"] == id("r", .command), "Rotate Left is ⌘R in the Image menu")
         check(found["Rotate Right"] == id("r", [.command, .option]), "Rotate Right is ⌥⌘R in the Image menu")
         check(found["Rename…"] == id("\r", .option), "Rename… is ⌥↩ in the File menu")
+        check(found["Open Photos Library"] == id("l", [.command, .shift]), "Open Photos Library is ⇧⌘L in the File menu")
         check(found["Import from Photos…"] == id("i", [.command, .shift]), "Import from Photos… is ⇧⌘I in the File menu")
         lines.append("      \(seen.count) menu shortcuts: " + seen.values.sorted().joined(separator: "; "))
 

@@ -125,6 +125,7 @@ extension ViewerModel {
     // MARK: - Folder navigation
 
     func openEnclosingFolder() {
+        if libraryPlace != nil { return openLibraryParent() }
         guard let folder = folderURL else { return }
         let parent = folder.deletingLastPathComponent()
         guard parent != folder else { return }
@@ -133,6 +134,7 @@ extension ViewerModel {
 
     /// Jumps to the next/previous sibling folder that contains something — handy for date-named photo folders.
     func openSiblingFolder(_ delta: Int) {
+        if libraryPlace != nil { return openLibrarySibling(delta) }
         guard let folder = folderURL else { return }
         let parent = folder.deletingLastPathComponent()
         let siblings = ((try? FileManager.default.contentsOfDirectory(
@@ -158,6 +160,7 @@ extension ViewerModel {
     func setFlag(_ flag: Flag, for explicitTargets: [URL]? = nil) {
         let urls = explicitTargets ?? actionTargets
         guard !urls.isEmpty else { return }
+        if urls.allSatisfy(PhotosCatalog.isItem) { return setLibraryFlag(flag, for: urls) }
         for url in urls {
             var values = URLResourceValues()
             values.labelNumber = flag.rawValue
@@ -265,6 +268,7 @@ extension ViewerModel {
         panel.message = copy ? "Copy \(urls.count) image(s) to…" : "Move \(urls.count) image(s) to…"
         let handler: (NSApplication.ModalResponse) -> Void = { [weak self] response in
             guard response == .OK, let dest = panel.url, let self else { return }
+            if urls.allSatisfy(PhotosCatalog.isItem) { return self.copyLibraryPhotos(urls, to: dest) }
             let done = self.moveOrCopy(urls, to: dest, copy: copy)
             if !copy { self.removeItems(Set(done)) }
             self.showToast("\(copy ? "Copied" : "Moved") \(done.count) image\(done.count == 1 ? "" : "s") to \(dest.lastPathComponent)",
@@ -313,10 +317,7 @@ extension ViewerModel {
             return
         }
         if viewMode == .grid || actionTargets.count > 1 {
-            let urls = actionTargets
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.writeObjects(urls.map { $0 as NSURL })
-            showToast("Copied \(urls.count) file\(urls.count == 1 ? "" : "s")", systemImage: "doc.on.doc")
+            copyFiles(actionTargets)
             return
         }
         guard let d = decoded, let url = currentURL else { return }
@@ -326,8 +327,8 @@ extension ViewerModel {
             guard let image else { return }
             let ns = NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))
             NSPasteboard.general.clearContents()
-            if e.isIdentity {
-                NSPasteboard.general.writeObjects([ns, url as NSURL])
+            if e.isIdentity, let file = try? await PhotosLibrary.shared.sharedFile(for: url) {
+                NSPasteboard.general.writeObjects([ns, file as NSURL])
             } else {
                 NSPasteboard.general.writeObjects([ns])
             }
@@ -335,7 +336,17 @@ extension ViewerModel {
         }
     }
 
+    /// The pictures' files on the clipboard.
+    func copyFiles(_ urls: [URL]) {
+        withSharedFiles(urls) { [weak self] files in
+            NSPasteboard.general.clearContents()
+            NSPasteboard.general.writeObjects(files.map { $0 as NSURL })
+            self?.showToast("Copied \(files.count) file\(files.count == 1 ? "" : "s")", systemImage: "doc.on.doc")
+        }
+    }
+
     func copyPath() {
+        guard libraryPlace == nil else { return showToast("Photos in the library have no path", systemImage: "link") }
         let paths = actionTargets.map(\.path).joined(separator: "\n")
         NSPasteboard.general.clearContents()
         NSPasteboard.general.setString(paths, forType: .string)
@@ -412,6 +423,9 @@ extension ViewerModel {
     // MARK: - System integration
 
     func revealInFinder() {
+        guard libraryPlace == nil else {
+            return showToast("These are in your Photos library, not in a folder (File ▸ Copy To… makes files of them)", systemImage: "photo.on.rectangle.angled")
+        }
         let urls = actionTargets
         if urls.isEmpty, let folderURL {
             NSWorkspace.shared.activateFileViewerSelecting([folderURL])
@@ -429,7 +443,7 @@ extension ViewerModel {
     func open(with appURL: URL) {
         let urls = actionTargets
         guard !urls.isEmpty else { return }
-        NSWorkspace.shared.open(urls, withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration())
+        withSharedFiles(urls) { NSWorkspace.shared.open($0, withApplicationAt: appURL, configuration: NSWorkspace.OpenConfiguration()) }
     }
 
     func setAsDesktopPicture() {
@@ -486,10 +500,19 @@ extension ViewerModel {
         menu.autoenablesItems = false
         menu.addItem(crop)
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem("Pick", image: "flag") { [weak self] in self?.setFlag(.pick) })
-        menu.addItem(ClosureMenuItem("Reject", image: "xmark.circle") { [weak self] in self?.setFlag(.reject) })
+        // (A photo in the Photos library: a favorite there, and not a file to show or throw away.)
+        let inLibrary = currentURL.map(PhotosCatalog.isItem) == true
+        if inLibrary {
+            let isFavorite = currentItem?.flag == .pick
+            menu.addItem(ClosureMenuItem(isFavorite ? "Remove from Favorites" : "Add to Favorites", image: isFavorite ? "heart.slash" : "heart") { [weak self] in
+                self?.setFlag(isFavorite ? .none : .pick)
+            })
+        } else {
+            menu.addItem(ClosureMenuItem("Pick", image: "flag") { [weak self] in self?.setFlag(.pick) })
+            menu.addItem(ClosureMenuItem("Reject", image: "xmark.circle") { [weak self] in self?.setFlag(.reject) })
+        }
         menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem("Show in Finder", image: "folder") { [weak self] in self?.revealInFinder() })
+        if !inLibrary { menu.addItem(ClosureMenuItem("Show in Finder", image: "folder") { [weak self] in self?.revealInFinder() }) }
         let openWith = NSMenuItem(title: "Open With", action: nil, keyEquivalent: "")
         openWith.image = NSImage(systemSymbolName: "arrow.up.forward.app", accessibilityDescription: nil)
         let sub = NSMenu()
@@ -503,8 +526,10 @@ extension ViewerModel {
         openWith.submenu = sub
         menu.addItem(openWith)
         menu.addItem(ClosureMenuItem("Set as Desktop Picture", image: "menubar.dock.rectangle") { [weak self] in self?.setAsDesktopPicture() })
-        menu.addItem(.separator())
-        menu.addItem(ClosureMenuItem("Move to Trash", image: "trash") { [weak self] in self?.trashSelection() })
+        if !inLibrary {
+            menu.addItem(.separator())
+            menu.addItem(ClosureMenuItem("Move to Trash", image: "trash") { [weak self] in self?.trashSelection() })
+        }
         return menu
     }
 }

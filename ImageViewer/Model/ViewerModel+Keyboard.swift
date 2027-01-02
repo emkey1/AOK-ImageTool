@@ -28,7 +28,7 @@ extension ViewerModel {
             Shortcut(keys: "L", action: "Lock zoom & position across images"),
         ]),
         ("Cull", [
-            Shortcut(keys: "P", action: "Pick (green label)"),
+            Shortcut(keys: "P", action: "Pick (green label); in the Photos library, favorite"),
             Shortcut(keys: "X", action: "Reject (red label)"),
             Shortcut(keys: "U", action: "Unflag"),
             Shortcut(keys: "1–5  ·  0", action: "Stars (again for ½) / none"),
@@ -57,6 +57,7 @@ extension ViewerModel {
             Shortcut(keys: "Esc", action: "Exit tool, eyedropper, slideshow or full screen"),
             Shortcut(keys: "⌘N  ·  ⌥⌘O", action: "New window / open in a new window"),
             Shortcut(keys: "⌥⌘N", action: "New folder, opened"),
+            Shortcut(keys: "⇧⌘L", action: "Open the Photos library as a folder"),
             Shortcut(keys: "⌘`", action: "Next window"),
             Shortcut(keys: "?", action: "This help"),
         ]),

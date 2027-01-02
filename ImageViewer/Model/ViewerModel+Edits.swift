@@ -146,6 +146,9 @@ extension ViewerModel {
         guard let copied = EditClipboard.shared.adjustments else { return }
         let urls = (targets ?? actionTargets).filter { !savingURLs.contains($0) }
         guard !urls.isEmpty else { return }
+        if urls.contains(where: { PhotosCatalog.isItem($0) && !PhotosLibrary.shared.hasFile($0) }) {
+            return withFiles(urls) { [weak self] in self?.pasteEdits(to: urls) }
+        }
         let changed = putAdjustments(copied, on: urls, undoName: "Paste Edits")
         guard changed > 0 else { return showToast(urls.count == 1 ? "It already has these edits" : "They already have these edits",
                                                   systemImage: "checkmark.circle") }
@@ -356,6 +359,7 @@ extension ViewerModel {
         for url in urls ?? unsavedURLs {
             let e = edits[url] ?? .identity
             do {
+                try await PhotosLibrary.shared.ensureFile(url)
                 let d: DecodedImage
                 if let current = decoded, current.url == url {
                     d = current
@@ -418,6 +422,14 @@ extension ViewerModel {
         var errors: [String] = []
         let hdr = Prefs.hdrEnabled
         for (i, url) in urls.enumerated() {
+            // (A photo in the library: its file, and the edit made here before that comes with it.)
+            do {
+                try await PhotosLibrary.shared.ensureFile(url)
+            } catch {
+                errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                progress(Double(i + 1) / Double(urls.count))
+                continue
+            }
             let e = options.applyEdits ? (edits[url] ?? .identity) : .identity
             let cached = ImagePipeline.shared.cached(url, page: 0, hdr: hdr)
             let name = (urls.count == 1 ? singleName : nil) ?? url.deletingPathExtension().lastPathComponent

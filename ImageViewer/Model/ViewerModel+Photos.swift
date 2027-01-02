@@ -127,15 +127,28 @@ extension ViewerModel {
     /// Whether `url` has changes that aren't saved: any edits to a file; for a photo from the library, edits
     /// that differ from the ones in Photos.
     func isUnsaved(_ url: URL) -> Bool {
+        // (A window that doesn't list a photo in the library hasn't its saved edit either.)
+        if PhotosCatalog.isItem(url), !libraryEditsTaken.contains(url) { return edits[url] != nil }
         if let photo = PhotosLibrary.shared.photo(for: url) {
             return (edits[url] ?? .identity) != (photo.savedEdits ?? .identity)
         }
         return edits[url] != nil
     }
 
+    /// Whether File ▸ Save has something to do: edits, or a photo from Photos whose saved edits were all taken off here
+    /// (saving that puts the original back in Photos).
+    var canSave: Bool {
+        guard objectSession == nil, let url = currentURL else { return false }
+        return !currentEdits.isIdentity || isUnsaved(url)
+    }
+
     var unsavedURLs: [URL] {
         var urls = Set(edits.keys)
-        for item in allItems where PhotosLibrary.shared.photo(for: item.url)?.savedEdits != nil { urls.insert(item.url) }
+        if libraryPlace != nil {
+            urls.formUnion(libraryEditsTaken)
+        } else {
+            for item in allItems where PhotosLibrary.shared.photo(for: item.url)?.savedEdits != nil { urls.insert(item.url) }
+        }
         return urls.filter(isUnsaved).sorted { $0.path < $1.path }
     }
 

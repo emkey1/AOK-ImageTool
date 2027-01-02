@@ -4429,6 +4429,336 @@ enum SelfTest {
         }
     }
 
+    /// A made-up Photos library, for the checks of opening it as a folder: pictures from the test folder.
+    private nonisolated final class StandInLibrary: PhotosSource, @unchecked Sendable {
+        struct Photo { var record: PhotosCatalog.Record; var file: URL; var version: Date?; var edits: EditState?; var inCloud = false }
+
+        private let lock = NSLock()
+        private var photos: [Photo] = []
+        private var albums: [String: (title: String, parent: String?, photos: [String])] = [:]
+        private var changed: (@Sendable () -> Void)?
+        private(set) var filesMade: [String] = []
+        private(set) var downloads = 0
+        private(set) var pictures = 0
+        var refusesChanges = false
+
+        init(_ photos: [Photo], albums: [String: (title: String, parent: String?, photos: [String])]) {
+            self.photos = photos
+            self.albums = albums
+        }
+
+        func change(_ id: String, _ body: (inout Photo) -> Void) {
+            let tell = lock.withLock { () -> (@Sendable () -> Void)? in
+                if let i = photos.firstIndex(where: { $0.record.id == id }) { body(&photos[i]) }
+                return changed
+            }
+            tell?()
+        }
+
+        func remove(_ id: String) {
+            lock.withLock { photos.removeAll { $0.record.id == id } }
+            changed?()
+        }
+
+        func photo(_ id: String) -> Photo? { lock.withLock { photos.first { $0.record.id == id } } }
+
+        func photos(in place: PhotosCatalog.Place, recursive: Bool) -> [PhotosCatalog.Record] {
+            lock.withLock {
+                switch place {
+                case .all: return photos.map(\.record)
+                case .smart(let smart): return smart == .favorites ? photos.map(\.record).filter(\.isFavorite) : []
+                case .album(let id): return photos.map(\.record).filter { albums[id]?.photos.contains($0.id) == true }
+                case .list(let id):
+                    let inside = albums.values.filter { $0.parent == id }.flatMap(\.photos)
+                    return recursive ? photos.map(\.record).filter { inside.contains($0.id) } : []
+                }
+            }
+        }
+
+        private func folder(_ id: String) -> PhotosCatalog.Folder {
+            .init(place: id.hasPrefix("list") ? .list(id) : .album(id), title: albums[id]?.title ?? "")
+        }
+
+        func folders(in place: PhotosCatalog.Place) -> [PhotosCatalog.Folder] {
+            lock.withLock {
+                let parent: String?
+                switch place {
+                case .all: parent = nil
+                case .list(let id): parent = id
+                default: return []
+                }
+                let own = albums.filter { $0.value.parent == parent }.keys.sorted().map(folder)
+                return place == .all ? [.init(place: .smart(.favorites), title: "Favorites")] + own : own
+            }
+        }
+
+        func parent(of place: PhotosCatalog.Place) -> PhotosCatalog.Folder? {
+            guard case .album(let id) = place else { return nil }
+            return lock.withLock { albums[id]?.parent.map(folder) }
+        }
+
+        func picture(_ id: String, side: Int) async -> CGImage? {
+            guard let file = lock.withLock({ () -> URL? in pictures += 1; return photos.first { $0.record.id == id }?.file }) else { return nil }
+            return ImageDecoder.thumbnail(url: file, maxPixelSize: side)
+        }
+
+        func versions(of ids: [String]) -> [String: Date?] {
+            lock.withLock { Dictionary(photos.filter { ids.contains($0.record.id) }.map { ($0.record.id, $0.version) }, uniquingKeysWith: { a, _ in a }) }
+        }
+
+        func makeFile(_ id: String, at file: URL, network: Bool, downloading: (@Sendable () -> Void)?) async throws -> PhotosLibrary.Made {
+            guard let photo = photo(id) else { throw PhotosLibrary.Failure.notFound(file.lastPathComponent) }
+            if photo.inCloud {
+                try await Task.sleep(for: .milliseconds(60))
+                guard network else { throw PhotosLibrary.Failure.inCloud }
+                downloading?()
+                try await Task.sleep(for: .milliseconds(200))
+                lock.withLock { downloads += 1 }
+            }
+            try FileManager.default.copyItem(at: photo.file, to: file)
+            lock.withLock { filesMade.append(id) }
+            return .init(file: file, isLive: photo.record.isLive, edits: photo.edits, version: photo.version)
+        }
+
+        func writeCurrent(_ id: String, as file: URL) async throws -> URL {
+            guard let photo = photo(id) else { throw PhotosLibrary.Failure.unreadable }
+            let target = file.deletingPathExtension().appendingPathExtension(photo.file.pathExtension)
+            try? FileManager.default.removeItem(at: target)
+            try FileManager.default.copyItem(at: photo.file, to: target)
+            return target
+        }
+
+        func change(_ ids: [String], favorite: Bool?, rating: Int?) async throws {
+            if refusesChanges { throw PhotosLibrary.Failure.saveFailed }
+            for id in ids {
+                change(id) {
+                    if let favorite { $0.record.isFavorite = favorite }
+                    if let rating { $0.record.rating = Double(rating) }
+                }
+            }
+        }
+
+        func watch(_ changed: @escaping @Sendable () -> Void) -> AnyObject? {
+            lock.withLock { self.changed = changed }
+            return NSObject()
+        }
+    }
+
+    /// The Photos library opened as a folder, with a made-up library: what's listed and when files are made, albums as
+    /// folders, edits made here before, photos only in iCloud, changes made elsewhere, and what can't be done to a
+    /// photo's file. (`AOK_SELFTEST_ONLY=photos` runs just these. PhotoKit itself is tried in Photos on the test Mac.)
+    private static func photosFolderChecks(folder: URL, out: URL) async {
+        let fm = FileManager.default
+        func test(_ name: String) -> URL { folder.appendingPathComponent(name) }
+        let names = ["Red Fox.heic", "Sailboat.heic", "sale-sign.jpg", "Hummingbird.heic", "Harbor Village.heic"]
+        guard names.allSatisfy({ fm.fileExists(atPath: test($0).path) }) else { return check(false, "the test pictures for a library") }
+        func settled(_ seconds: Double, _ done: () -> Bool) async -> Bool {
+            for _ in 0..<Int(seconds * 50) where !done() { try? await Task.sleep(for: .milliseconds(20)) }
+            return done()
+        }
+        func size(_ url: URL) -> CGSize { ImageDecoder.header(url: url)?.pixelSize ?? .zero }
+        let day = Date(timeIntervalSince1970: 1_750_000_000)
+        func photo(_ n: Int, _ name: String, _ file: String) -> StandInLibrary.Photo {
+            .init(record: .init(id: "ID\(n)/L0/001", name: name, created: day + Double(n) * 86_400, modified: day + Double(n) * 86_400,
+                                added: day + Double(10 - n) * 86_400, pixelSize: size(test(file))), file: test(file))
+        }
+        var saved = EditState()
+        saved.exposure = 0.5
+        var all = [photo(1, "IMG_0010.HEIC", names[0]), photo(2, "IMG_0002.HEIC", names[1]), photo(3, "IMG_0003.DNG", names[2]),
+                   photo(4, "IMG_0004.HEIC", names[3]), photo(5, "IMG_0005.HEIC", names[4])]
+        all[1].edits = saved
+        all[1].version = day
+        all[3].inCloud = true
+        all[4].record.isFavorite = true
+        func id(_ n: Int) -> String { "ID\(n)/L0/001" }
+        let library = StandInLibrary(all, albums: ["a1": ("Trips/2026", nil, [id(1), id(2)]), "list1": ("Family", nil, []),
+                                                   "a2": ("Birds", "list1", [id(4)]), "a3": ("Boats", "list1", [id(2)])])
+        PhotosCatalog.shared.useForTesting(library)
+        defer { PhotosCatalog.shared.useForTesting(nil) }
+        func url(_ n: Int) -> URL { PhotosCatalog.itemURL(id: id(n), name: all[n - 1].record.name) }
+
+        // URLs there and back.
+        let places: [PhotosCatalog.Place] = [.all, .smart(.raw), .album("X/Y/L0/040"), .list("Z/L0/020")]
+        check(places.allSatisfy { PhotosCatalog.place(of: PhotosCatalog.url(of: $0, title: "A/B ..")) == $0 }
+              && PhotosCatalog.place(of: PhotosCatalog.url(of: .album("q"), title: "..")) == .album("q")
+              && PhotosCatalog.assetID(of: url(1)) == id(1) && !PhotosCatalog.isFolder(url(1)) && !PhotosCatalog.isItem(PhotosCatalog.root)
+              && !PhotosCatalog.isItem(PhotosLibrary.folder.appendingPathComponent("1234/IMG.HEIC")) && PhotosRoundTrip.isFromPhotos(url(1)),
+              "every folder and photo of the library has a URL that says which it is, whatever it's called")
+
+        let recentsBefore = RecentFolders.all
+        let model = ViewerModel()
+        model.sortKey = .name
+        model.sortAscending = true
+        model.viewMode = .grid
+        model.openPhotosLibrary()
+        _ = await settled(5) { model.items.count == 5 && !model.isLoading && model.decoded != nil }
+        check(model.items.map(\.name) == ["IMG_0002.HEIC", "IMG_0003.DNG", "IMG_0004.HEIC", "IMG_0005.HEIC", "IMG_0010.HEIC"]
+              && model.libraryPlace == .all && model.viewMode == .grid,
+              "the library opens as a folder of its photos, in order of their names (\(model.items.map(\.name)))")
+        check(library.filesMade == [id(2)], "listing it makes no files but the chosen photo's (\(library.filesMade))")
+        check(model.items.allSatisfy { $0.pixelCount ?? 0 > 0 && $0.dateTaken != nil && $0.rating != nil }
+              && model.items.first { $0.url == url(5) }?.flag == .pick, "sizes, dates and favorites are Photos', without reading the files")
+        check(RecentFolders.all == recentsBefore && model.place?.folder == PhotosCatalog.root.path,
+              "the library isn't a recent folder, and a window on it comes back at the next launch")
+
+        // An edit made here before comes with its photo, and isn't unsaved.
+        check(model.edits[url(2)] == saved && !model.hasUnsavedEdits, "an edit saved from here comes with its settings, and isn't unsaved")
+        model.updateEdits("Revert") { $0 = .identity }
+        check(model.unsavedURLs == [url(2)] && model.canSave, "taking it off is a change to save, and Save is offered")
+        model.updateEdits("Exposure") { $0 = saved }
+
+        // Only in iCloud: not downloaded for the grid, downloaded to look at.
+        model.select(url(4))
+        _ = await settled(3) { !model.isLoading }
+        check(library.downloads == 0 && model.decoded == nil && model.display?.isPlaceholder == true && model.loadError == nil,
+              "choosing a photo that's only in iCloud in the grid downloads nothing, and shows Photos' picture of it")
+        model.viewMode = .viewer
+        _ = await settled(5) { model.decoded?.url == url(4) }
+        check(library.downloads == 1 && model.decoded?.url == url(4) && (model.currentItem?.fileSize ?? 0) > 0,
+              "looking at it downloads it (\(library.downloads) download)")
+
+        // A photo whose name isn't what its file is (a RAW edited in Photos is a JPEG).
+        model.select(url(3))
+        _ = await settled(5) { model.decoded?.url == url(3) }
+        let shared = try? await PhotosLibrary.shared.sharedFile(for: url(3))
+        check(model.decoded?.contentType == .jpeg && shared?.lastPathComponent == "IMG_0003.jpg",
+              "a RAW photo edited in Photos opens as the JPEG it now is, and is handed on as one (\(shared?.lastPathComponent ?? "nothing"))")
+
+        // Edited elsewhere: read again, unless it has unsaved changes here.
+        model.select(url(1))
+        _ = await settled(5) { model.decoded?.url == url(1) }
+        let before = model.decoded?.pixelSize
+        library.change(id(1)) { $0.file = test(names[2]); $0.version = day + 500; $0.record.modified = day + 500 }
+        _ = await settled(6) { model.decoded?.url == url(1) && model.decoded?.pixelSize != before }
+        check(model.decoded?.pixelSize == size(test(names[2])) && model.currentURL == url(1), "a photo edited in Photos meanwhile shows as it is now")
+        model.updateEdits("Exposure") { $0.exposure = 0.3 }
+        let made = library.filesMade.count
+        library.change(id(1)) { $0.version = day + 900; $0.record.modified = day + 900 }
+        try? await Task.sleep(for: .milliseconds(2500))
+        check(model.edits[url(1)]?.exposure == 0.3 && library.filesMade.count == made, "with unsaved changes here, it's left alone")
+        model.updateEdits("Revert") { $0 = .identity }
+        library.remove(id(5))
+        _ = await settled(6) { model.items.count == 4 }
+        check(model.items.count == 4 && !model.items.contains { $0.url == url(5) }, "a photo deleted in Photos goes from the list")
+
+        // Favorites and stars; no rejects, renaming, moving or trash.
+        model.setFlag(.pick, for: [url(1)])
+        _ = await settled(3) { library.photo(id(1))?.record.isFavorite == true }
+        check(library.photo(id(1))?.record.isFavorite == true && model.allItems.first { $0.url == url(1) }?.flag == .pick, "P makes a photo a favorite")
+        model.setFlag(.reject, for: [url(1)])
+        check(model.allItems.first { $0.url == url(1) }?.flag == .pick, "X changes nothing in Photos")
+        library.refusesChanges = true
+        model.setFlag(.none, for: [url(1)])
+        _ = await settled(3) { model.alert != nil }
+        check(model.allItems.first { $0.url == url(1) }?.flag == .pick && model.alert != nil, "a change Photos refuses is put back, and said")
+        library.refusesChanges = false
+        model.alert = nil
+        if ViewerModel.libraryHasRatings {
+            model.setRating(3.5, for: [url(1)])
+            _ = await settled(3) { library.photo(id(1))?.record.rating == 3 }
+            check(library.photo(id(1))?.record.rating == 3 && model.allItems.first { $0.url == url(1) }?.rating == 3, "stars go to Photos, whole ones")
+        }
+        model.moveToTrash([url(1)])
+        check(model.alert != nil && model.items.contains { $0.url == url(1) } && library.photo(id(1)) != nil, "a photo in the library can't be put in the Trash from here")
+        model.alert = nil
+
+        // Albums as folders.
+        let folders = PhotosCatalog.shared.folders(in: .all)
+        check(folders.map(\.title) == ["Favorites", "Trips/2026", "Family"], "albums are the library's folders (\(folders.map(\.title)))")
+        model.includeSubfolders = false
+        model.openFolder(folders[2].url, selecting: nil)
+        _ = await settled(3) { !model.isScanning }
+        let empty = model.items.isEmpty
+        model.includeSubfolders = true
+        _ = await settled(3) { model.items.count == 2 }
+        check(empty && model.items.count == 2, "a folder of albums has no photos of its own; with subfolders included, its albums'")
+        model.includeSubfolders = false
+        model.openFolder(PhotosCatalog.Folder(place: .album("a2"), title: "Birds").url, selecting: nil)
+        _ = await settled(3) { model.items.count == 1 && !model.isScanning }
+        check(model.items.map(\.url) == [url(4)], "an album's photo has the same URL as in the library")
+        model.openSiblingFolder(1)
+        _ = await settled(3) { model.libraryPlace == .album("a3") && model.items.count == 1 }
+        let next = model.libraryPlace == .album("a3")
+        model.openEnclosingFolder()
+        _ = await settled(3) { model.libraryPlace == .list("list1") }
+        let up = model.libraryPlace == .list("list1")
+        model.openEnclosingFolder()
+        _ = await settled(3) { model.libraryPlace == .all && model.items.count == 4 }
+        let top = model.libraryPlace == .all
+        model.openEnclosingFolder()
+        try? await Task.sleep(for: .milliseconds(200))
+        check(next && up && top && model.libraryPlace == .all, "Next Folder and Enclosing Folder go through the albums, and no further up than the library")
+
+        // Another window: the same edits. And files let go of, and made again.
+        model.select(url(2))
+        _ = await settled(3) { model.decoded?.url == url(2) }
+        model.updateEdits("Exposure") { $0.exposure = 0.8 }
+        let second = ViewerModel()
+        second.viewMode = .grid
+        second.openFolder(PhotosCatalog.root, selecting: nil)
+        _ = await settled(3) { second.edits[url(2)] != nil }
+        check(second.edits[url(2)]?.exposure == 0.8, "a second window on the library has the first one's unsaved edits")
+        PhotosLibrary.shared.trimFiles(to: 0)
+        check(PhotosLibrary.shared.hasFile(url(2)) && !PhotosLibrary.shared.hasFile(url(4)) && PhotosLibrary.shared.hasFile(url(3)),
+              "files of photos gone past are let go of, not an edited one's or one handed to another app")
+
+        // Edits pasted on, and exporting, photos without a file yet: made first, so an edit from before isn't lost.
+        model.updateEdits("Exposure") { $0 = saved }
+        let fresh = StandInLibrary([photo(6, "IMG_0006.HEIC", names[0]), { var p = photo(7, "IMG_0007.HEIC", names[1]); p.edits = { var e = EditState(); e.quarterTurns = 1; return e }(); return p }()], albums: [:])
+        PhotosCatalog.shared.useForTesting(fresh)
+        let u7 = PhotosCatalog.itemURL(id: id(7), name: "IMG_0007.HEIC"), u6 = PhotosCatalog.itemURL(id: id(6), name: "IMG_0006.HEIC")
+        let third = ViewerModel()
+        third.sortKey = .name
+        third.viewMode = .grid
+        third.openFolder(PhotosCatalog.root, selecting: nil)
+        _ = await settled(3) { third.items.count == 2 && third.decoded != nil }
+        let clip = EditClipboard.shared.adjustments
+        EditClipboard.shared.adjustments = { var e = EditState(); e.exposure = 0.7; return e }()
+        third.pasteEdits(to: [u6, u7])
+        EditClipboard.shared.adjustments = clip ?? { var e = EditState(); e.exposure = 0.7; return e }()
+        _ = await settled(4) { third.edits[u7]?.exposure == 0.7 }
+        EditClipboard.shared.adjustments = clip
+        check(third.edits[u7]?.exposure == 0.7 && third.edits[u7]?.quarterTurns == 1 && third.edits[u6]?.exposure == 0.7,
+              "edits pasted on a photo not opened yet keep the turn it was saved with")
+        PhotosLibrary.shared.trimFiles(to: 0)
+        let exported = out.appendingPathComponent("from-library")
+        try? fm.createDirectory(at: exported, withIntermediateDirectories: true)
+        let result = await third.export([u6, u7], options: ExportOptions(), to: exported, singleName: nil) { _ in }
+        check(result.written.count == 2 && result.errors.isEmpty, "photos in the library export (\(result.errors))")
+
+        for m in [model, second, third] { ViewerRegistry.shared.remove(m) }
+    }
+
+    /// A library of 50,000 photos lists and sorts soon enough. (`AOK_SELFTEST_ONLY=photosize` runs just this.)
+    private static func photosFolderSizeCheck(folder: URL) async {
+        func settled(_ seconds: Double, _ done: () -> Bool) async -> Bool {
+            for _ in 0..<Int(seconds * 50) where !done() { try? await Task.sleep(for: .milliseconds(20)) }
+            return done()
+        }
+        let day = Date(timeIntervalSince1970: 1_750_000_000), picture = folder.appendingPathComponent("Red Fox.heic")
+        defer { PhotosCatalog.shared.useForTesting(nil) }
+        let many = (0..<50_000).map { n in
+            StandInLibrary.Photo(record: .init(id: "M\(n)/L0/001", name: "IMG_\(n).HEIC", created: day + Double(n * 7919 % 50_000), modified: day,
+                                               added: nil, pixelSize: CGSize(width: 4032, height: 3024)), file: picture)
+        }
+        PhotosCatalog.shared.useForTesting(StandInLibrary(many, albums: [:]))
+        let big = ViewerModel()
+        big.sortKey = .dateAdded
+        big.viewMode = .grid
+        var started = Date()
+        big.openFolder(PhotosCatalog.root, selecting: nil)
+        _ = await settled(30) { big.items.count == 50_000 }
+        let listed = Date().timeIntervalSince(started)
+        started = Date()
+        for _ in 0..<10 { _ = big.hasUnsavedEdits; _ = big.windowSubtitle }
+        let asked = Date().timeIntervalSince(started) / 10
+        started = Date()
+        big.sortKey = .name
+        let sorted = Date().timeIntervalSince(started)
+        check(listed < 4 && asked < 0.01 && sorted < 6, String(format: "50,000 photos list in %.2f s and sort by name in %.2f s; asking for unsaved edits takes %.2f ms", listed, sorted, asked * 1000))
+        ViewerRegistry.shared.remove(big)
+    }
+
     /// Pictures another app puts in the folder showing (dropped in with Finder, exported from Photos, downloaded)
     /// show up by themselves, and ones it takes away go. (`AOK_SELFTEST_ONLY=watch` runs just these.)
     private static func folderWatchChecks(folder: URL, out: URL) async {
@@ -8970,6 +9300,17 @@ enum SelfTest {
             try? FileManager.default.removeItem(at: AppStorageLocation.support)
             exit(failures == 0 ? 0 : 1)
         }
+        if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"]?.hasPrefix("photos") == true {
+            print("\n[The Photos library as a folder]")
+            if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "photos" { await photosFolderChecks(folder: folder, out: out) }
+            await photosFolderSizeCheck(folder: folder)
+            for (key, value) in savedPrefs {
+                if let value { UserDefaults.standard.set(value, forKey: key) } else { UserDefaults.standard.removeObject(forKey: key) }
+            }
+            print("\n\(failures == 0 ? "ALL CHECKS PASSED" : "\(failures) CHECK(S) FAILED")")
+            try? FileManager.default.removeItem(at: AppStorageLocation.support)
+            exit(failures == 0 ? 0 : 1)
+        }
         if ProcessInfo.processInfo.environment["AOK_SELFTEST_ONLY"] == "watch" {
             print("\n[Pictures added by another app]")
             await folderWatchChecks(folder: folder, out: out)
@@ -9568,6 +9909,9 @@ enum SelfTest {
                       "a cutout makes a Live Photo save as a still; light and crop don't")
             }
         }
+
+        await photosFolderChecks(folder: folder, out: out)
+        await photosFolderSizeCheck(folder: folder)
 
         // 4f. Paste: a picture on the clipboard becomes a new image in the folder (a private pasteboard, never the user's).
         print("\n[Paste]")

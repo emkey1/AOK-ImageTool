@@ -13,7 +13,8 @@ extension ViewerModel {
 
     /// Intelligence ▸ Stitch Pictures…: the pictures selected, or this one with others to add.
     func beginStitch(_ urls: [URL]? = nil) {
-        stitchRequest = StitchRequest(urls: urls ?? actionTargets)
+        let urls = urls ?? actionTargets
+        withFiles(urls) { [weak self] in self?.stitchRequest = StitchRequest(urls: urls) }
     }
 
     /// Saves the stitched picture as a copy of the first of `urls` (“Name (Stitched)”, stacked with it). The
@@ -56,6 +57,7 @@ nonisolated extension Stitch {
     /// size. In `space`, or its own color space (what the first picture has, the rest are given).
     static func open(_ url: URL, edits: EditState, maxSide: Int? = nil, fit: Double = 1, space: CGColorSpace? = nil) async throws
         -> (decoded: DecodedImage, picture: Picture) {
+        try await PhotosLibrary.shared.ensureFile(url)
         let d = try ImageDecoder.decode(url: url, page: 0, allowHDR: false)
         try await MaskStore.shared.prepare(edits, for: d)
         let full = EditRenderer.shared.outputSize(d, edits: edits)

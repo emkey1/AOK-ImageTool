@@ -88,6 +88,8 @@ final class IntelligenceModel {
         cancelAll()
         pendingReasons = []   // what was asked of the last folder
         flushSave()
+        // (The whole library's together: an album's photos are in others too.)
+        let newFolder = PhotosCatalog.isFolder(newFolder) ? PhotosCatalog.root : newFolder
         folder = newFolder.standardizedFileURL
         index = [:]
         blobs = [:]
@@ -294,7 +296,7 @@ final class IntelligenceModel {
 
     @concurrent
     private static func analyze(url: URL, modDate: Date?) async -> IndexEntry? {
-        guard let thumb = ImageDecoder.thumbnail(url: url, maxPixelSize: 768) else { return nil }
+        guard let thumb = await PhotosCatalog.thumbnail(for: url, maxPixelSize: 768) else { return nil }
         let r = await VisionServices.analyzeForIndex(thumb)
         return IndexEntry(modDate: modDate, labels: r.labels, text: r.text, score: r.score, isUtility: r.isUtility,
                           featurePrint: r.featurePrint, description: nil, analyzed: true)
@@ -429,7 +431,7 @@ final class IntelligenceModel {
         guard support.isAvailable else { return nil }
         let cached = ImagePipeline.shared.cached(item.url, page: 0, hdr: Prefs.hdrEnabled)?.cgImage
         let url = item.url
-        let source: CGImage? = if let cached { cached } else { await Task.detached { ImageDecoder.thumbnail(url: url, maxPixelSize: 1024) }.value }
+        let source: CGImage? = if let cached { cached } else { await PhotosCatalog.thumbnail(for: url, maxPixelSize: 1024) }
         guard let source else { return nil }
         let small = await VisionServices.downscaled(source, maxDimension: 1024)
         let labels = await VisionServices.classify(small)

@@ -16,6 +16,7 @@ extension ViewerModel {
     func setRating(_ rating: Double, for targets: [URL]? = nil) {
         let urls = targets ?? actionTargets
         guard !urls.isEmpty else { return }
+        if urls.allSatisfy(PhotosCatalog.isItem) { return setLibraryRating(rating, for: urls) }
         guard !urls.contains(where: PhotosRoundTrip.isFromPhotos) else {
             alert = AlertInfo(title: "Photos doesn't keep star ratings", message: "Mark the photo as a favorite in Photos instead.")
             return

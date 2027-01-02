@@ -45,7 +45,9 @@ nonisolated final class ImagePipeline: @unchecked Sendable {
             }
             if let existing = inFlight[key] { return (nil, existing) }
             let t = Task.detached(priority: priority) { () throws -> DecodedImage in
-                try ImageDecoder.decode(url: url, page: page, allowHDR: hdr)
+                // (A neighbor got ready ahead isn't worth a download from iCloud.)
+                if PhotosCatalog.isItem(url) { try await PhotosLibrary.shared.ensureFile(url, network: priority != .utility) }
+                return try ImageDecoder.decode(url: url, page: page, allowHDR: hdr)
             }
             inFlight[key] = t
             return (nil, t)
@@ -187,9 +189,7 @@ nonisolated final class ThumbnailCache: @unchecked Sendable {
             return hit
         }
         let size = tier.rawValue
-        let image = await Task.detached(priority: .userInitiated) {
-            ImageDecoder.thumbnail(url: url, maxPixelSize: size)
-        }.value
+        let image = await PhotosCatalog.thumbnail(for: url, maxPixelSize: size)
         await limiter.release()
         if let image {
             cache.setObject(Box(image), forKey: key(url, tier), cost: image.bytesPerRow * image.height)

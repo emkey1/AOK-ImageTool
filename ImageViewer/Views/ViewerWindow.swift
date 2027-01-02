@@ -279,7 +279,9 @@ struct CanvasBadges: View {
                     LiveBadge()
                 }
                 Group {
-                if let item = model.currentItem, item.flag != .none {
+                if let item = model.currentItem, item.flag == .pick, PhotosCatalog.isItem(item.url) {
+                    Badge(text: "Favorite", systemImage: "heart.fill", tint: .pink)
+                } else if let item = model.currentItem, item.flag != .none {
                     Badge(text: item.flag == .pick ? "Pick" : "Reject",
                           systemImage: item.flag == .pick ? "flag.fill" : "xmark.circle.fill",
                           tint: item.flag == .pick ? .green : .red)

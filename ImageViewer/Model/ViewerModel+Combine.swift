@@ -14,13 +14,16 @@ extension ViewerModel {
     /// foreground; the sheet makes it the background instead when it has no subject).
     func beginCombine(_ urls: [URL]? = nil) {
         let urls = urls ?? actionTargets
-        combineRequest = urls.count >= 2 ? CombineRequest(background: urls[0], foreground: urls[1])
-                                         : CombineRequest(background: nil, foreground: urls.first)
+        withFiles(Array(urls.prefix(2))) { [weak self] in
+            self?.combineRequest = urls.count >= 2 ? CombineRequest(background: urls[0], foreground: urls[1])
+                                                   : CombineRequest(background: nil, foreground: urls.first)
+        }
     }
 
     /// A picture as it shows here (its edits, if it has any, applied), full size, for Combine; whether it has
     /// transparency for a subject (a cutout, or see-through areas in the file).
     func combinePicture(_ url: URL) async throws -> (decoded: DecodedImage, picture: CGImage, transparent: Bool) {
+        try await PhotosLibrary.shared.ensureFile(url)
         let e = edits[url] ?? .identity
         let hdr = false
         return try await Task.detached(priority: .userInitiated) {

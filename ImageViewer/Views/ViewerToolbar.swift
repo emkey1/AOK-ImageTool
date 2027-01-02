@@ -64,6 +64,7 @@ struct ViewerToolbar: ToolbarContent {
             }
             .help("Rotate left (⌘R). Option-click to rotate right (⌥⌘R).")
             .disabled(!model.canEdit)
+            .id("rotate\(model.toolbarRevision)")
 
             // (Not over another tool: it would be put away with what was done in it. See `canToggleCrop`.)
             Button {
@@ -73,6 +74,7 @@ struct ViewerToolbar: ToolbarContent {
             }
             .help(model.decoded != nil && !model.canToggleCrop ? "Crop & straighten: click Done or Cancel in the open tool first" : "Crop & straighten (C)")
             .disabled(!model.canToggleCrop)
+            .id("crop\(model.toolbarRevision)")
 
             Menu {
                 Picker("Show", selection: Binding(get: { model.flagFilter }, set: { model.flagFilter = $0 })) {
@@ -102,10 +104,17 @@ struct ViewerToolbar: ToolbarContent {
                     .help("Analyzing images with Apple Intelligence…")
             }
 
-            ShareLink(items: model.actionTargets) {
-                Label("Share", systemImage: "square.and.arrow.up")
+            if model.libraryPlace != nil {
+                ShareLink(items: model.actionTargets.map(SharedPicture.init), preview: { SharePreview($0.url.lastPathComponent) }) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .disabled(model.actionTargets.isEmpty)
+            } else {
+                ShareLink(items: model.actionTargets) {
+                    Label("Share", systemImage: "square.and.arrow.up")
+                }
+                .disabled(model.actionTargets.isEmpty)
             }
-            .disabled(model.actionTargets.isEmpty)
         }
 
         ToolbarItemGroup(placement: .primaryAction) {

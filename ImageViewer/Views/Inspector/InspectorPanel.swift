@@ -63,7 +63,7 @@ struct InfoPanel: View {
                     HistogramView(image: model.showInspector && model.display?.isPlaceholder == false ? model.display?.image : nil,
                                   key: model.showInspector ? model.display?.contentKey ?? 0 : 0, showing: model.showInspector)
 
-                    if !PhotosRoundTrip.isFromPhotos(item.url) {
+                    if !PhotosRoundTrip.isFromPhotos(item.url) || (PhotosCatalog.isItem(item.url) && ViewerModel.libraryHasRatings) {
                         HStack {
                             Text("Rating").foregroundStyle(.secondary)
                             Spacer()
@@ -184,11 +184,15 @@ struct FolderStats: View {
         let rated = all.filter { ($0.rating ?? 0) > 0 }.count
         let size = all.reduce(Int64(0)) { $0 + $1.fileSize }
         PanelSection(title: "Folder", systemImage: "folder") {
-            Text("\(all.count) images · \(MetadataFormatting.fileSize(size))")
+            Text("\(all.count) images" + (model.libraryPlace == nil ? " · \(MetadataFormatting.fileSize(size))" : ""))
                 .font(.callout)
             HStack(spacing: 14) {
-                Label("\(picks) picks", systemImage: "flag.fill").foregroundStyle(.green)
-                Label("\(rejects) rejects", systemImage: "xmark.circle.fill").foregroundStyle(.red)
+                if model.libraryPlace == nil {
+                    Label("\(picks) picks", systemImage: "flag.fill").foregroundStyle(.green)
+                    Label("\(rejects) rejects", systemImage: "xmark.circle.fill").foregroundStyle(.red)
+                } else {
+                    Label("\(picks) favorites", systemImage: "heart.fill").foregroundStyle(.pink)
+                }
                 Label("\(rated) rated", systemImage: "star.fill").foregroundStyle(.yellow)
             }
             .font(.callout)

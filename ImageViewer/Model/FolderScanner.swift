@@ -81,7 +81,13 @@ nonisolated enum FolderScanner {
         var sorted: [ImageItem]
         switch key {
         case .name:
-            sorted = items.sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
+            // (A photo in the library is in a folder of its own, named by Photos' identifier.)
+            sorted = items.contains(where: { PhotosCatalog.isItem($0.url) })
+                ? items.sorted { a, b in
+                    let order = a.name.localizedStandardCompare(b.name)
+                    return order == .orderedSame ? (a.creationDate ?? .distantPast) < (b.creationDate ?? .distantPast) : order == .orderedAscending
+                }
+                : items.sorted { $0.url.path.localizedStandardCompare($1.url.path) == .orderedAscending }
         case .dateModified:
             sorted = items.sorted { ($0.modificationDate ?? .distantPast, $0.name) < ($1.modificationDate ?? .distantPast, $1.name) }
         case .dateCreated:

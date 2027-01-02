@@ -111,8 +111,8 @@ nonisolated enum MetadataFormatting {
         var file: [MetadataRow] = [
             MetadataRow(label: "Name", value: item.name),
             MetadataRow(label: "Kind", value: item.kindDescription),
-            MetadataRow(label: "Size", value: fileSize(item.fileSize)),
         ]
+        if item.fileSize > 0 || !PhotosCatalog.isItem(item.url) { file.append(MetadataRow(label: "Size", value: fileSize(item.fileSize))) }
         if let d = decoded {
             file.append(MetadataRow(label: "Dimensions", value: dimensions(d.pixelSize) + "  (" + megapixels(d.pixelSize) + ")"))
             if d.pageCount > 1 { file.append(MetadataRow(label: "Pages", value: "\(d.pageCount)")) }

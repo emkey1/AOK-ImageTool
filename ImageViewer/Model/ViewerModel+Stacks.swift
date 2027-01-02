@@ -12,7 +12,8 @@ extension ViewerModel {
     /// `list` (sorted and filtered) with each closed stack down to the copy it shows. Each stack takes the
     /// place of its first member in `list`. `keep` (the image to stay on) is shown even if its stack is closed.
     func stacked(_ list: [ImageItem], keeping keep: URL?) -> StackedList {
-        guard stacksEnabled else { return StackedList(items: list) }
+        // (Nothing in the Photos library says what was made from what.)
+        guard stacksEnabled, libraryPlace == nil else { return StackedList(items: list) }
         let found = ImageStacks.stacks(list)
         guard !found.isEmpty else { return StackedList(items: list) }
         var result = StackedList(items: [])

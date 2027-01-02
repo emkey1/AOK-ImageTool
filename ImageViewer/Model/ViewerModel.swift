@@ -120,6 +120,8 @@ final class ViewerModel {
             if viewMode == .grid, activeTool != nil { activeTool = nil }   // tools work in the viewer
             if viewMode == .grid, pictureOnly { endPictureOnly(restoringView: false) }   // and the grid isn't one picture
             if viewMode == .grid { putEyedroppersAway() }   // nor a picture to click a color in
+            // (A photo in the library isn't downloaded for the grid: now it's wanted.)
+            if viewMode == .viewer, oldValue == .grid, decoded == nil, let url = currentURL, PhotosCatalog.isItem(url) { loadCurrent() }
         }
     }
     var showInspector = false {
@@ -329,6 +331,16 @@ final class ViewerModel {
     @ObservationIgnored weak var canvas: CanvasController?
     @ObservationIgnored private(set) weak var window: NSWindow?
     @ObservationIgnored private lazy var watcher = FolderWatcher { [weak self] in self?.rescan() }
+    /// The same for the Photos library opened as a folder (ViewerModel+Library.swift).
+    @ObservationIgnored private lazy var photosWatcher = PhotosWatcher { [weak self] in self?.libraryDidChange() }
+    /// Goes up when the app comes to the front: the toolbar's Rotate and Crop are then made anew. (A picture loaded again
+    /// while the app was in the background, changed in Photos or by another app, grayed them, and macOS 15 left them
+    /// gray for good.)
+    var toolbarRevision = 0
+    /// Goes up when the library changes, for its albums in the sidebar.
+    var libraryRevision = 0
+    /// Photos of the library whose saved edits this window has.
+    @ObservationIgnored var libraryEditsTaken: Set<URL> = []
     @ObservationIgnored private var scanTask: Task<Void, Never>?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
     @ObservationIgnored private var fullRenderTask: Task<Void, Never>?
@@ -408,7 +420,7 @@ final class ViewerModel {
         } else if let d = decoded, d.url == currentURL {
             parts.append(MetadataFormatting.dimensions(d.pixelSize))
         }
-        if let item = currentItem { parts.append(MetadataFormatting.fileSize(item.fileSize)) }
+        if let item = currentItem, item.fileSize > 0 || !PhotosCatalog.isItem(item.url) { parts.append(MetadataFormatting.fileSize(item.fileSize)) }
         if viewMode == .viewer, display != nil { parts.append("\(Int(zoomPercent.rounded()))%") }
         if let url = currentURL, edits[url] != nil { parts.append("Edited") }
         return parts.joined(separator: "  ·  ")
@@ -463,6 +475,10 @@ final class ViewerModel {
             nc.addObserver(forName: NSWindow.willCloseNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated { self?.windowWillClose() }
             },
+            // Back from another app: see `toolbarRevision`.
+            nc.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
+                MainActor.assumeIsolated { self?.toolbarRevision += 1 }
+            },
             // Keys let go of in another window or app: the toolbar turns left again, the edits come back.
             nc.addObserver(forName: NSWindow.didResignKeyNotification, object: window, queue: .main) { [weak self] _ in
                 MainActor.assumeIsolated {
@@ -483,6 +499,7 @@ final class ViewerModel {
         removeKeyMonitor()
         stopSlideshow()
         watcher.stop()
+        photosWatcher.stop()
         scanTask?.cancel()
         loadTask?.cancel()
         intelligence.cancelAll()
@@ -535,7 +552,9 @@ final class ViewerModel {
                 openEditWithFile(first)
                 return
             }
-            if FolderScanner.isDirectory(first) {
+            if PhotosCatalog.isFolder(first) {
+                openPhotosLibrary(first)
+            } else if FolderScanner.isDirectory(first) {
                 openFolder(first, selecting: LastViewed.file(in: first))
             } else {
                 openFolder(first.deletingLastPathComponent(), selecting: first)
@@ -576,7 +595,7 @@ final class ViewerModel {
 
     /// Where this window is, for macOS to keep with it: nil for photos from Photos (their files don't last).
     var place: WindowPlace? {
-        guard let folderURL, !PhotosRoundTrip.isFromPhotos(folderURL.appendingPathComponent("x")) else { return nil }
+        guard let folderURL, libraryPlace != nil || !PhotosRoundTrip.isFromPhotos(folderURL.appendingPathComponent("x")) else { return nil }
         return WindowPlace(folder: folderURL.path, image: currentURL?.path,
                            files: restrictedTo.map { $0.map(\.path).sorted().joined(separator: "\n") })
     }
@@ -588,6 +607,9 @@ final class ViewerModel {
         }
         let fm = FileManager.default
         let folder = URL(fileURLWithPath: place.folder, isDirectory: true)
+        if folderURL == nil, PhotosCatalog.isFolder(folder) {
+            return openPhotosLibrary(folder, selecting: place.image.map { URL(fileURLWithPath: $0) })
+        }
         guard folderURL == nil, FolderScanner.isDirectory(folder) else { return }
         let image = place.image.map { URL(fileURLWithPath: $0) }.flatMap { fm.fileExists(atPath: $0.path) ? $0 : nil }
         guard let files = place.files else { return openFolder(folder, selecting: image ?? LastViewed.file(in: folder)) }
@@ -604,7 +626,7 @@ final class ViewerModel {
         expandedStacks = []
         stackFront = StackFronts.load(in: folder)
         if !PhotosRoundTrip.isFromPhotos(folder) { RecentFolders.add(folder) }
-        watcher.watch(folderURL, subfolders: includeSubfolders, hidden: Prefs.showHiddenFiles)
+        watchFolder()
         if !searchText.isEmpty { searchText = "" }
         flagFilter = .all
         intelligence.folderDidChange(folder)
@@ -686,6 +708,24 @@ final class ViewerModel {
         if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }
     }
 
+    private func watchFolder() {
+        if libraryPlace != nil {
+            watcher.stop()
+            photosWatcher.start()
+        } else {
+            photosWatcher.stop()
+            watcher.watch(folderURL, subfolders: includeSubfolders, hidden: Prefs.showHiddenFiles)
+        }
+    }
+
+    /// Edits that came with a photo from the library (or went with it), which aren't a change made here.
+    func takeEdits(_ e: EditState?, for url: URL) {
+        guard edits[url] != e else { return }
+        edits[url] = e
+        if url == currentURL { refreshDisplay() }
+        window?.isDocumentEdited = hasUnsavedEdits
+    }
+
     func rescan(selecting: URL? = nil) {
         guard let folder = folderURL else { return }
         scanTask?.cancel()
@@ -693,19 +733,22 @@ final class ViewerModel {
         let recursive = includeSubfolders
         let hidden = Prefs.showHiddenFiles
         let restricted = restrictedTo
+        let library = libraryPlace
         // (Subfolders or hidden files just turned on or off: watched, or not, from now.)
-        watcher.watch(folder, subfolders: recursive, hidden: hidden)
+        watchFolder()
         scanTask = Task {
             let started = ContinuousClock.now
             let scanned = await Task.detached(priority: .userInitiated) { () -> [ImageItem] in
                 // Chosen files: just those (no need to read the folder, which may not even be allowed).
                 if let restricted { return restricted.compactMap(FolderScanner.item(for:)) }
+                if let library { return PhotosCatalog.shared.items(in: library, recursive: recursive) }
                 return (try? FolderScanner.scan(folder: folder, recursive: recursive, showHidden: hidden)) ?? []
             }.value
             guard !Task.isCancelled, folder == folderURL else { return }
             isScanning = false
             // A folder that takes a while to read is read again, for changes in it, a tenth of the time at most.
             watcher.spacing = min(.seconds(60), (ContinuousClock.now - started) * 10)
+            photosWatcher.spacing = watcher.spacing
             var dates: [URL: Date] = [:]
             var previousModified: [URL: Date] = [:]
             var ratings: [URL: Double] = [:]
@@ -720,6 +763,12 @@ final class ViewerModel {
             var currentChanged = false
             for item in scanned {
                 if let old = previousModified[item.url], old != item.modificationDate {
+                    // (Any change to a photo in the library is one to its date, a favorite too: `dropChangedFiles`
+                    // knows which were to the picture.)
+                    if library != nil {
+                        ThumbnailCache.shared.invalidate(item.url)
+                        continue
+                    }
                     ImagePipeline.shared.invalidate(item.url)
                     ThumbnailCache.shared.invalidate(item.url)
                     EditRenderer.shared.forget(item.url)
@@ -729,6 +778,7 @@ final class ViewerModel {
             if currentChanged { decoded = nil }
             allItems = scanned.map { item in
                 var item = item
+                if library != nil { return item }   // (it came with everything)
                 item.dateTaken = dates[item.url]
                 // (A file changed elsewhere is read again.)
                 if previousModified[item.url] == item.modificationDate {
@@ -739,6 +789,7 @@ final class ViewerModel {
             }
             // (The image now on screen: the user may have moved on while the folder was scanned.)
             applySortAndFilter(selecting: selecting ?? currentURL)
+            if library != nil { takeLibraryEdits() }
             if sortKey == .dateTaken { loadDatesTaken() }
             if sortKey == .dimensions { loadPixelCounts() }
             loadRatings()
@@ -797,7 +848,7 @@ final class ViewerModel {
     }
 
     private func loadDatesTaken() {
-        let missing = allItems.filter { $0.dateTaken == nil }.map(\.url)
+        let missing = allItems.filter { $0.dateTaken == nil && !PhotosCatalog.isItem($0.url) }.map(\.url)
         guard !missing.isEmpty else { return }
         Task {
             let dates = await Task.detached(priority: .utility) { () -> [URL: Date] in
@@ -816,7 +867,7 @@ final class ViewerModel {
 
     /// The sizes in pixels of the images not read yet, from their headers (in the background).
     private func loadPixelCounts() {
-        let missing = allItems.filter { $0.pixelCount == nil }.map(\.url)
+        let missing = allItems.filter { $0.pixelCount == nil && !PhotosCatalog.isItem($0.url) }.map(\.url)
         guard !missing.isEmpty else { return }
         Task {
             let counts = await Task.detached(priority: .utility) { () -> [URL: Int] in
@@ -835,7 +886,7 @@ final class ViewerModel {
 
     /// The star ratings of the images not read yet, from their XMP (in the background).
     private func loadRatings() {
-        let missing = allItems.filter { $0.rating == nil }.map(\.url)
+        let missing = allItems.filter { $0.rating == nil && !PhotosCatalog.isItem($0.url) }.map(\.url)
         guard !missing.isEmpty else { return }
         Task {
             let ratings = await Task.detached(priority: .utility) { () -> [URL: Double] in
@@ -985,6 +1036,7 @@ final class ViewerModel {
         isLoading = true
         decoded = nil
         let thumbnail = ThumbnailCache.shared.bestCached(url)
+        if PhotosCatalog.isItem(url) { return loadLibraryPhoto(url, page: page, hdr: hdr, thumbnail: thumbnail, rapid: rapid) }
         loadTask = Task {
             let header = await Task.detached(priority: .userInitiated) { ImageDecoder.header(url: url) }.value
             guard !Task.isCancelled else { return }
@@ -1015,6 +1067,56 @@ final class ViewerModel {
         }
     }
 
+    /// A photo in the library: Photos' picture of it first, then its file, downloaded from iCloud if it's only there
+    /// (not for the grid, which has no use for it).
+    private func loadLibraryPhoto(_ url: URL, page: Int, hdr: Bool, thumbnail: CGImage?, rapid: Bool) {
+        let looking = viewMode == .viewer
+        loadTask = Task {
+            var shown = thumbnail
+            if shown == nil { shown = await ThumbnailCache.shared.thumbnail(for: url, tier: .large) }
+            guard !Task.isCancelled else { return }
+            if let shown, let size = PhotosCatalog.shared.pixelSize(of: url) { showPlaceholder(shown, url: url, size: size) }
+            if rapid {
+                try? await Task.sleep(for: .milliseconds(90))
+                guard !Task.isCancelled else { return }
+            }
+            let notice = DownloadNotice()
+            let downloading: @Sendable () -> Void = { [weak self] in
+                let model = self
+                Task { @MainActor in
+                    guard let model, model.currentURL == url, model.isLoading, !notice.shown else { return }
+                    notice.shown = true
+                    model.showToast("Downloading the original from iCloud…", systemImage: "icloud.and.arrow.down")
+                }
+            }
+            do {
+                try await PhotosLibrary.shared.ensureFile(url, network: looking, downloading: downloading)
+                guard !Task.isCancelled else { return }
+                let image: DecodedImage
+                do {
+                    image = try await ImagePipeline.shared.image(for: url, page: page, hdr: hdr)
+                } catch PhotosLibrary.Failure.inCloud {
+                    // (It was being got ready ahead, without a download, just then.)
+                    image = try await ImagePipeline.shared.image(for: url, page: page, hdr: hdr)
+                }
+                guard !Task.isCancelled, currentURL == url else { return }
+                isLoading = false
+                if notice.shown { dismissToast() }
+                setDecoded(image)
+                PhotosLibrary.shared.trimFiles()
+            } catch {
+                guard !Task.isCancelled, currentURL == url else { return }
+                isLoading = false
+                guard looking else { return }
+                if notice.shown { dismissToast() }
+                display = nil
+                loadError = error.localizedDescription
+            }
+        }
+    }
+
+    private final class DownloadNotice { var shown = false }
+
     private func showPlaceholder(_ image: CGImage, url: URL, size: CGSize) {
         guard currentURL == url else { return }
         displayRevision += 1
@@ -1040,7 +1142,7 @@ final class ViewerModel {
     }
 
     private func schedulePrefetch() {
-        guard let i = currentIndex, items.count > 1 else { return }
+        guard let i = currentIndex, items.count > 1, viewMode == .viewer || !PhotosCatalog.isItem(items[i].url) else { return }
         let dir = navigationDirection
         var urls: [URL] = []
         for offset in [dir, 2 * dir, -dir] {

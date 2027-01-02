@@ -21,10 +21,12 @@ final class PhotosLibrary {
         let isLive: Bool
         /// The edit as it is in Photos (the settings last saved), if it was made here.
         var savedEdits: EditState?
+        /// When its picture was last changed in Photos, as the file was made or saved (see `dropChangedFiles`).
+        var version: Date? = nil
     }
 
     enum Failure: LocalizedError {
-        case notAllowed, notFound(String), unreadable, saveFailed
+        case notAllowed, notFound(String), unreadable, saveFailed, inCloud
 
         var errorDescription: String? {
             switch self {
@@ -33,6 +35,7 @@ final class PhotosLibrary {
             case .notFound(let name): "“\(name)” isn't in the Photos library any more."
             case .unreadable: "Photos couldn't provide the photo."
             case .saveFailed: "Photos didn't accept the edit."
+            case .inCloud: "The original is in iCloud, and isn't on this Mac yet."
             }
         }
     }
@@ -41,7 +44,8 @@ final class PhotosLibrary {
 
     /// Where working files live (in the caches: it's all in Photos).
     nonisolated static var folder: URL {
-        FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
+        if AppStorageLocation.isIsolated { return AppStorageLocation.support.appendingPathComponent("From Photos") }
+        return FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0]
             .appendingPathComponent(LegacyMigration.newID).appendingPathComponent("From Photos")
     }
 
@@ -65,6 +69,7 @@ final class PhotosLibrary {
 
     /// Asks for access to the library, once.
     static func requestAccess() async throws {
+        if PhotosCatalog.shared.isStandIn { return }
         let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
         guard status == .authorized || status == .limited else { throw Failure.notAllowed }
     }
@@ -91,38 +96,179 @@ final class PhotosLibrary {
         for (i, id) in assetIDs.enumerated() {
             progress(i, assetIDs.count)
             guard let asset = byID[id] else { continue }
-            let input = try await Self.editingInput(for: asset)
-            guard let source = input.fullSizeImageURL else { throw Failure.unreadable }
-            let name = PHAssetResource.assetResources(for: asset).first?.originalFilename ?? source.lastPathComponent
-            let stem = (name as NSString).deletingPathExtension
-            let file = ImageWriter.uniqueURL(in: session, baseName: stem.isEmpty ? "Photo" : stem, ext: source.pathExtension)
-            try Self.copy(source, to: file, orientation: input.fullSizeImageOrientation)
-            let saved = Self.edits(from: input.adjustmentData)
-            let url = file.standardizedFileURL
-            let isLive = asset.mediaSubtypes.contains(.photoLive)
-            if isLive {
-                // Its motion beside it, to play and to choose a key photo from: as it was taken when the still is
-                // (the edit made here comes as its settings), else as it looks now. (Without it, it's a still here.)
-                let resources = PHAssetResource.assetResources(for: asset)
-                let video = saved != nil
-                    ? resources.first { $0.type == .pairedVideo }
-                    : resources.first { $0.type == .fullSizePairedVideo } ?? resources.first { $0.type == .pairedVideo }
-                if let video {
-                    var ext = (video.originalFilename as NSString).pathExtension
-                    if ext.isEmpty { ext = "MOV" }
-                    let movie = file.deletingPathExtension().appendingPathExtension(ext)
-                    let options = PHAssetResourceRequestOptions()
-                    options.isNetworkAccessAllowed = true
-                    if (try? await PHAssetResourceManager.default().writeData(for: video, toFile: movie, options: options)) != nil {
-                        LiveFiles.shared.trust(still: url, movie: movie)
-                    }
-                }
+            let made = try await Self.makeFile(for: asset) { source in
+                let name = PHAssetResource.assetResources(for: asset).first?.originalFilename ?? source.lastPathComponent
+                let stem = (name as NSString).deletingPathExtension
+                return ImageWriter.uniqueURL(in: session, baseName: stem.isEmpty ? "Photo" : stem, ext: source.pathExtension)
             }
-            photos[url] = Photo(assetID: id, isLive: isLive, savedEdits: saved)
+            let url = made.file, saved = made.edits
+            photos[url] = Photo(assetID: id, isLive: made.isLive, savedEdits: saved, version: made.version)
             if let saved { edits[url] = saved }
             files.append(url)
         }
         return Opened(folder: session.standardizedFileURL, files: files, edits: edits)
+    }
+
+    /// A photo's file here.
+    nonisolated struct Made: Sendable {
+        let file: URL
+        let isLive: Bool
+        /// The settings of an edit made here before.
+        let edits: EditState?
+        let version: Date?
+    }
+
+    /// Makes a photo's working file, where `place` puts it (given the file Photos has), and a Live Photo's motion beside
+    /// it. A photo last edited here comes as its original with that edit's settings; any other, as it looks now.
+    @concurrent
+    nonisolated static func makeFile(for asset: PHAsset, network: Bool = true, downloading: (@Sendable () -> Void)? = nil,
+                                     at place: @Sendable (URL) -> URL) async throws -> Made {
+        let input = try await editingInput(for: asset, network: network, downloading: downloading)
+        guard let source = input.fullSizeImageURL else { throw Failure.unreadable }
+        let file = place(source)
+        try copy(source, to: file, orientation: input.fullSizeImageOrientation)
+        let saved = edits(from: input.adjustmentData)
+        let url = file.standardizedFileURL
+        let isLive = asset.mediaSubtypes.contains(.photoLive)
+        if isLive {
+            // Its motion beside it, to play and to choose a key photo from: as it was taken when the still is
+            // (the edit made here comes as its settings), else as it looks now. (Without it, it's a still here.)
+            let resources = PHAssetResource.assetResources(for: asset)
+            let video = saved != nil
+                ? resources.first { $0.type == .pairedVideo }
+                : resources.first { $0.type == .fullSizePairedVideo } ?? resources.first { $0.type == .pairedVideo }
+            if let video {
+                var ext = (video.originalFilename as NSString).pathExtension
+                if ext.isEmpty { ext = "MOV" }
+                let movie = file.deletingPathExtension().appendingPathExtension(ext)
+                let options = PHAssetResourceRequestOptions()
+                options.isNetworkAccessAllowed = network
+                if (try? await PHAssetResourceManager.default().writeData(for: video, toFile: movie, options: options)) != nil {
+                    LiveFiles.shared.trust(still: url, movie: movie)
+                } else if !network {
+                    // (Its motion is in iCloud: the photo waits for it, like one that's there itself.)
+                    try? FileManager.default.removeItem(at: file)
+                    throw Failure.inCloud
+                }
+            }
+        }
+        return Made(file: url, isLive: isLive, edits: saved, version: asset.adjustmentTimestamp)
+    }
+
+    // MARK: The library as a folder (see `PhotosCatalog`)
+
+    private var making: [URL: (task: Task<Void, Error>, network: Bool)] = [:]
+
+    /// The library's photos that have files, the oldest first, and those not to let go of (handed to other apps).
+    private(set) var libraryFiles: [URL] = []
+    private var pinned: Set<URL> = []
+
+    /// Whether a photo of the library opened as a folder has its file yet. (The system may empty the caches.)
+    func hasFile(_ url: URL) -> Bool { photos[url] != nil && FileManager.default.fileExists(atPath: url.path) }
+
+    func pin(_ urls: [URL]) { pinned.formUnion(urls) }
+
+    private func letGo(of url: URL) {
+        for model in ViewerRegistry.shared.all { model.forgetLibraryEdits(url) }
+        photos[url] = nil
+        libraryFiles.removeAll { $0 == url }
+        LiveFiles.shared.forget(url)
+        ImagePipeline.shared.invalidate(url)
+        EditRenderer.shared.forget(url)
+        MaskStore.shared.forget(url)
+    }
+
+    /// Files are kept for the last photos looked at: browsing a library through would fill the disk with the rest. (One
+    /// that's let go of is made again when it's next needed.) Not one that's showing, edited, or given to another app.
+    func trimFiles(to most: Int = 200) {
+        guard libraryFiles.count > most else { return }
+        let models = ViewerRegistry.shared.all
+        let old = libraryFiles.dropLast(most / 2).filter { url in
+            !pinned.contains(url) && photos[url]?.savedEdits == nil
+                && !models.contains { $0.currentURL == url || $0.edits[url] != nil || $0.savingURLs.contains(url) || $0.selection.contains(url) }
+        }
+        for url in old {
+            letGo(of: url)
+            // (Now, not in the background: one could be made again meanwhile.)
+            try? FileManager.default.removeItem(at: url.deletingLastPathComponent())
+        }
+    }
+
+    /// A file of a picture to give to another app: a photo in the library as it looks in Photos, with the extension
+    /// of what it is (one edited in Photos is a JPEG or HEIC, whatever its name says); anything else, itself.
+    func sharedFile(for url: URL) async throws -> URL {
+        guard let id = PhotosCatalog.assetID(of: url) else { return url }
+        pin([url])
+        try await ensureFile(url)
+        let type = ImageDecoder.contentType(of: url)
+        if photo(for: url)?.savedEdits == nil, type == nil || type == UTType(filenameExtension: url.pathExtension) { return url }
+        let folder = url.deletingLastPathComponent().appendingPathComponent("Shared", isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        return try await PhotosCatalog.shared.reader.writeCurrent(id, as: folder.appendingPathComponent(url.lastPathComponent))
+    }
+
+    /// Makes the file of a photo in the library opened as a folder, if it hasn't one yet (anything else has its file:
+    /// nothing to do). An edit made here before arrives with it, in every window that lists the photo. Without
+    /// `network`, it fails for a photo whose original is only in iCloud.
+    func ensureFile(_ url: URL, network: Bool = true, downloading: (@Sendable () -> Void)? = nil) async throws {
+        let url = url.standardizedFileURL
+        guard let id = PhotosCatalog.assetID(of: url), !hasFile(url) else { return }
+        if let running = making[url] {
+            do {
+                return try await running.task.value
+            } catch {
+                if running.network || !network { throw error }
+            }
+            // (That one wasn't to download it; this may.)
+            return try await ensureFile(url, network: network, downloading: downloading)
+        }
+        let task = Task {
+            defer { making[url] = nil }
+            let folder = url.deletingLastPathComponent()
+            // (What a failed attempt left, if anything.)
+            try? FileManager.default.removeItem(at: folder)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let made = try await PhotosCatalog.shared.reader.makeFile(id, at: url, network: network, downloading: downloading)
+            photos[url] = Photo(assetID: id, isLive: made.isLive, savedEdits: made.edits, version: made.version)
+            libraryFiles.removeAll { $0 == url }
+            libraryFiles.append(url)
+            let size = PhotosCatalog.shared.noteSize(of: url)
+            for model in ViewerRegistry.shared.all {
+                model.updateItem(url) { $0.fileSize = size }
+                model.takeLibraryEdits()
+            }
+        }
+        making[url] = (task, network)
+        try await task.value
+    }
+
+    /// Lets go of the files of photos that were edited somewhere else since (in Photos, or on another device), so that
+    /// they're read again. One with unsaved changes here is left as it is, until it's saved or reverted.
+    func dropChangedFiles() async -> Set<URL> {
+        let known = photos.filter { PhotosCatalog.isItem($0.key) }
+        guard !known.isEmpty else { return [] }
+        let ids = known.values.map(\.assetID)
+        let versions = await Task.detached { PhotosCatalog.shared.reader.versions(of: ids) }.value
+        var dropped: Set<URL> = []
+        for (url, photo) in known {
+            let models = ViewerRegistry.shared.all
+            guard let version = versions[photo.assetID], let now = photos[url], version != now.version, version != photo.version,
+                  !models.contains(where: { $0.savingURLs.contains(url) || $0.isUnsaved(url) || ($0.activeTool != nil && $0.currentURL == url) })
+            else { continue }
+            letGo(of: url)
+            ThumbnailCache.shared.invalidate(url)
+            for model in models where model.currentURL == url { model.reloadCurrent() }
+            dropped.insert(url)
+        }
+        return dropped
+    }
+
+    /// After a save: how the photo now stands in Photos, which isn't a change made elsewhere.
+    private func noteVersion(_ url: URL) async {
+        guard let id = photo(for: url)?.assetID else { return }
+        let version = await Task.detached { PhotosCatalog.shared.reader.versions(of: [id]) }.value[id]
+        photos[url.standardizedFileURL]?.version = version ?? nil
+        ThumbnailCache.shared.invalidate(url)
     }
 
     // MARK: Importing
@@ -182,9 +328,11 @@ final class PhotosLibrary {
         return made
     }
 
-    private static func editingInput(for asset: PHAsset) async throws -> PHContentEditingInput {
+    private nonisolated static func editingInput(for asset: PHAsset, network: Bool = true,
+                                     downloading: (@Sendable () -> Void)? = nil) async throws -> PHContentEditingInput {
         let options = PHContentEditingInputRequestOptions()
-        options.isNetworkAccessAllowed = true
+        options.isNetworkAccessAllowed = network
+        if let downloading { options.progressHandler = { progress, _ in if progress < 1 { downloading() } } }
         // (Only when the files the edit refers to are still here, e.g. not on another Mac: else Photos hands over
         // the photo as it looks now, to edit further.)
         options.canHandleAdjustmentData = { edits(from: $0)?.referencedFilesExist == true }
@@ -192,6 +340,8 @@ final class PhotosLibrary {
             asset.requestContentEditingInput(with: options) { input, info in
                 if let input {
                     continuation.resume(returning: input)
+                } else if !network, info[PHContentEditingInputResultIsInCloudKey] as? Bool == true {
+                    continuation.resume(throwing: Failure.inCloud)
                 } else {
                     continuation.resume(throwing: (info[PHContentEditingInputErrorKey] as? Error) ?? Failure.unreadable)
                 }
@@ -200,7 +350,7 @@ final class PhotosLibrary {
     }
 
     /// Copies Photos' file, making sure it carries the orientation Photos says it has (it isn't always in the file).
-    private static func copy(_ source: URL, to file: URL, orientation: Int32) throws {
+    private nonisolated static func copy(_ source: URL, to file: URL, orientation: Int32) throws {
         guard let src = CGImageSourceCreateWithURL(source as CFURL, nil), let type = CGImageSourceGetType(src) else {
             try FileManager.default.copyItem(at: source, to: file)
             return
@@ -254,6 +404,7 @@ final class PhotosLibrary {
             PHAssetChangeRequest(for: asset).contentEditingOutput = output
         }
         photos[url.standardizedFileURL]?.savedEdits = edits
+        await noteVersion(url)
         Self.keepFiles(of: edits)
     }
 
@@ -280,6 +431,7 @@ final class PhotosLibrary {
             PHAssetChangeRequest(for: asset).revertAssetContentToOriginal()
         }
         photos[url.standardizedFileURL]?.savedEdits = nil
+        await noteVersion(url)
     }
 
     /// Every frame of the Live Photo (and its still) through the edits that hold for every frame.

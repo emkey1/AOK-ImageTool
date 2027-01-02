@@ -37,9 +37,15 @@ struct ThumbnailView: View {
 
 struct FlagBadge: View {
     let flag: Flag
+    /// A favorite in the Photos library, which a pick is there.
+    var isFavorite = false
 
     var body: some View {
         switch flag {
+        case .pick where isFavorite:
+            Image(systemName: "heart.circle.fill")
+                .symbolRenderingMode(.palette)
+                .foregroundStyle(.white, .pink)
         case .pick:
             Image(systemName: "flag.circle.fill")
                 .symbolRenderingMode(.palette)
@@ -119,7 +125,7 @@ struct FilmstripView: View {
                 if model.stackOf[item.url] != nil { model.toggleStack(item.url) }
             })
             .contextMenu { ItemContextMenu(item: item) }
-            .onDrag { NSItemProvider(object: item.url as NSURL) }
+            .onDrag { SharedPicture.provider(for: item.url) }
     }
 }
 
@@ -180,7 +186,7 @@ struct FilmstripCell: View {
             .frame(width: 64, height: 64)
             .clipShape(RoundedRectangle(cornerRadius: 5))
             .overlay(alignment: .topLeading) {
-                FlagBadge(flag: item.flag).font(.system(size: 13)).padding(2)
+                FlagBadge(flag: item.flag, isFavorite: item.flag == .pick && PhotosCatalog.isItem(item.url)).font(.system(size: 13)).padding(2)
             }
             .overlay(alignment: .bottomLeading) {
                 if let rating = item.rating, rating > 0 {
@@ -268,7 +274,7 @@ struct GridCell: View {
             ThumbnailView(item: item, tier: size > 150 ? .large : .small)
                 .frame(width: size, height: size)
                 .overlay(alignment: .topLeading) {
-                    FlagBadge(flag: item.flag).font(.title3).padding(4)
+                    FlagBadge(flag: item.flag, isFavorite: item.flag == .pick && PhotosCatalog.isItem(item.url)).font(.title3).padding(4)
                 }
                 .overlay(alignment: .topTrailing) {
                     if model.sortKey == .quality, let score {
@@ -322,7 +328,7 @@ struct GridCell: View {
             }
         })
         .contextMenu { ItemContextMenu(item: item) }
-        .onDrag { NSItemProvider(object: item.url as NSURL) }
+        .onDrag { SharedPicture.provider(for: item.url) }
         .help(item.name)
     }
 }
@@ -332,6 +338,8 @@ struct ItemContextMenu: View {
     let item: ImageItem
 
     private var targets: [URL] { model.contextTargets(for: item.url) }
+    /// A photo in the Photos library opened as a folder.
+    private var inLibrary: Bool { PhotosCatalog.isItem(item.url) }
 
     var body: some View {
         Button("Open") {
@@ -341,11 +349,10 @@ struct ItemContextMenu: View {
         if let stack = model.stackBadge(for: item.url) {
             Button(stack.expanded ? "Close Stack" : "Show All \(stack.count) Images in Stack") { model.toggleStack(item.url) }
         }
-        Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(targets) }
-        Button("Copy") {
-            NSPasteboard.general.clearContents()
-            NSPasteboard.general.writeObjects(targets.map { $0 as NSURL })
+        if !inLibrary {
+            Button("Show in Finder") { NSWorkspace.shared.activateFileViewerSelecting(targets) }
         }
+        Button("Copy") { model.copyFiles(targets) }
         Divider()
         if targets.count == 2 {
             Button("Combine These Pictures…") { model.beginCombine(targets) }
@@ -366,15 +373,22 @@ struct ItemContextMenu: View {
             .disabled(model.objectSession != nil)
         }
         Divider()
-        Button("Pick") { model.setFlag(.pick, for: targets) }
-        Button("Reject") { model.setFlag(.reject, for: targets) }
-        Button("Unflag") { model.setFlag(.none, for: targets) }
-        Menu("Rating") {
-            ForEach([5.0, 4.5, 4, 3.5, 3, 2.5, 2, 1.5, 1, 0.5], id: \.self) { stars in
-                Button(starsText(stars)) { model.setRating(stars, for: targets) }
+        if inLibrary {
+            Button("Add to Favorites") { model.setFlag(.pick, for: targets) }
+            Button("Remove from Favorites") { model.setFlag(.none, for: targets) }
+        } else {
+            Button("Pick") { model.setFlag(.pick, for: targets) }
+            Button("Reject") { model.setFlag(.reject, for: targets) }
+            Button("Unflag") { model.setFlag(.none, for: targets) }
+        }
+        if !inLibrary || ViewerModel.libraryHasRatings {
+            Menu("Rating") {
+                ForEach(inLibrary ? [5.0, 4, 3, 2, 1] : [5.0, 4.5, 4, 3.5, 3, 2.5, 2, 1.5, 1, 0.5], id: \.self) { stars in
+                    Button(starsText(stars)) { model.setRating(stars, for: targets) }
+                }
+                Divider()
+                Button("None") { model.setRating(0, for: targets) }
             }
-            Divider()
-            Button("None") { model.setRating(0, for: targets) }
         }
         Divider()
         Button("Export…") { model.exportRequest = ExportRequest(urls: targets) }
@@ -382,8 +396,10 @@ struct ItemContextMenu: View {
             model.select(item.url)
             model.intelligence.showSimilar()
         }
-        Divider()
-        Button("Move to Trash", role: .destructive) { model.moveToTrash(targets) }
+        if !inLibrary {
+            Divider()
+            Button("Move to Trash", role: .destructive) { model.moveToTrash(targets) }
+        }
     }
 }
 

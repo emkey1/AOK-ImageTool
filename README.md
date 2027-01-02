@@ -34,8 +34,9 @@ Apple's on-device intelligence, on files or on your Photos library. Your picture
   together, and they stay a pair Photos recognizes (edits made for one picture, such as removed objects, make it a
   still: you're asked). Choose a new key photo from the motion, as in Photos. Rename,
   Move, Copy and Trash take the movie along.
-- **Your Photos library too.** Open photos from Photos (Live Photos stay live), edit them here, and Save sends the edit
-  back as a Photos edit you can revert, synced by iCloud Photos. Or use Photos' Image ▸ Edit With, or import photos
+- **Your Photos library too.** Open the whole library like a folder (⇧⌘L), its albums as folders in the sidebar, or
+  pick photos to open (Live Photos stay live). Edit them here, and Save sends the edit back as a Photos edit you can
+  revert, synced by iCloud Photos. Or use Photos' Image ▸ Edit With, or import photos
   into a folder as ordinary files (a Live Photo as its still and its movie).
 - **Extend a photo** past its edges, to 16:9 or any frame: continue its own texture, or **Generate** new content with
   an image model that runs on your Mac. Mark a sample area to choose what the new area is made of.

@@ -20,7 +20,8 @@ nonisolated struct ImageItem: Identifiable, Hashable, Sendable {
     let url: URL
     var name: String
     let contentType: UTType?
-    let fileSize: Int64
+    /// (0 for a photo in the Photos library until its file is made: Photos doesn't say.)
+    var fileSize: Int64
     let creationDate: Date?
     var modificationDate: Date?
     var flag: Flag

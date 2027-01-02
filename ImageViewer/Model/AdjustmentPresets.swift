@@ -129,6 +129,10 @@ extension ViewerModel {
         guard objectSession == nil else { return }
         let urls = targets ?? actionTargets
         guard !urls.isEmpty else { return }
+        // (A photo in the library may have an edit made here before, which comes with its file.)
+        if urls.contains(where: { PhotosCatalog.isItem($0) && !PhotosLibrary.shared.hasFile($0) }) {
+            return withFiles(urls) { [weak self] in self?.applyPreset(preset, to: urls) }
+        }
         let changed = putAdjustments(preset.edits, on: urls, undoName: "Preset “\(preset.name)”")
         if changed == 0 {
             showToast(urls.count == 1 ? "It already has this preset" : "They already have this preset", systemImage: "checkmark.circle")

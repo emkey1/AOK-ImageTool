@@ -78,7 +78,11 @@ nonisolated enum ImageDecoder {
     private static let multiSizeTypes: Set<String> = ["com.microsoft.ico", "com.apple.icns", "com.microsoft.cur"]
 
     static func contentType(of url: URL) -> UTType? {
-        (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: url.pathExtension)
+        // (A photo edited in Photos has its original's name, whatever the edited version is.)
+        if PhotosCatalog.isItem(url), let src = CGImageSourceCreateWithURL(url as CFURL, nil), let type = CGImageSourceGetType(src) {
+            return UTType(type as String)
+        }
+        return         (try? url.resourceValues(forKeys: [.contentTypeKey]))?.contentType ?? UTType(filenameExtension: url.pathExtension)
     }
 
     // MARK: - Header

@@ -34,6 +34,9 @@ struct ViewerCommands: Commands {
             Button("New Folder…") { viewer?.beginNewFolder() }
                 .keyboardShortcut("n", modifiers: [.command, .option])
                 .disabled(viewer == nil)
+            Button("Open Photos Library") { viewer?.openPhotosLibrary() }
+                .keyboardShortcut("l", modifiers: [.command, .shift])
+                .disabled(viewer == nil)
             Button("Open from Photos…") { viewer?.openFromPhotos() }
                 .keyboardShortcut("o", modifiers: [.command, .shift])
                 .disabled(viewer == nil)
@@ -58,7 +61,7 @@ struct ViewerCommands: Commands {
         CommandGroup(replacing: .saveItem) {
             Button("Save") { viewer?.save() }
                 .keyboardShortcut("s")
-                .disabled(!hasEdits)
+                .disabled(!(viewer?.canSave ?? false))
             Button("Export…") { viewer?.requestExport() }
                 .keyboardShortcut("e", modifiers: [.command, .shift])
                 .disabled(!hasImage)
