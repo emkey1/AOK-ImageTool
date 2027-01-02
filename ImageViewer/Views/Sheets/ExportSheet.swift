@@ -116,7 +116,7 @@ struct ExportSheet: View {
         .frame(width: 500)
         .onAppear {
             if let first = request.urls.first {
-                name = first.deletingPathExtension().lastPathComponent + (model.edits[first] != nil ? " (Edited)" : "")
+                name = first.named.deletingPathExtension().lastPathComponent + (model.edits[first] != nil ? " (Edited)" : "")
                 if model.edits[first]?.hasTransparency == true, !format.supportsAlpha { formatRaw = ExportFormat.png.rawValue }
             }
         }
@@ -180,7 +180,7 @@ struct RenameSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Rename “\(item.name)”")
+            Text("Rename “\(item.shownName)”")
                 .font(.headline)
                 .lineLimit(1).truncationMode(.middle)
             HStack(spacing: 4) {
@@ -211,7 +211,7 @@ struct RenameSheet: View {
         }
         .padding(20)
         .frame(width: 440)
-        .onAppear { name = item.url.deletingPathExtension().lastPathComponent }
+        .onAppear { name = item.url.named.deletingPathExtension().lastPathComponent }
     }
 
     private func rename() {
@@ -394,7 +394,7 @@ struct DuplicatesSheet: View {
                 model.viewMode = .viewer
                 dismiss()
             }
-            Text(url.lastPathComponent)
+            Text(url.named.lastPathComponent)
                 .font(.caption2)
                 .lineLimit(1).truncationMode(.middle)
                 .frame(width: 140)

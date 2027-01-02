@@ -632,7 +632,7 @@ struct ObjectSelectEditor: View {
         guard let mask = selection?.image, let d = model.decoded else { return }
         let panel = NSSavePanel()
         panel.allowedContentTypes = [.png]
-        panel.nameFieldStringValue = d.url.deletingPathExtension().lastPathComponent + " (Object).png"
+        panel.nameFieldStringValue = d.url.named.deletingPathExtension().lastPathComponent + " (Object).png"
         panel.directoryURL = d.url.deletingLastPathComponent()
         let handler: (NSApplication.ModalResponse) -> Void = { response in
             guard response == .OK, let url = panel.url else { return }
@@ -643,7 +643,7 @@ struct ObjectSelectEditor: View {
                     if url.deletingLastPathComponent().standardizedFileURL == model.folderURL, let item = FolderScanner.item(for: url) {
                         model.insertItem(item, select: false)
                     }
-                    model.showToast("Saved \(url.lastPathComponent)", systemImage: "checkmark.circle")
+                    model.showToast("Saved \(url.named.lastPathComponent)", systemImage: "checkmark.circle")
                 } catch {
                     message = error.localizedDescription
                 }

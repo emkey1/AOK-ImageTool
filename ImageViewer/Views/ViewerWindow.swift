@@ -391,7 +391,7 @@ struct SimilarityBanner: View {
     var body: some View {
         HStack {
             Image(systemName: "sparkles.rectangle.stack")
-            Text("Images similar to **\(reference.lastPathComponent)**")
+            Text("Images similar to **\(reference.named.lastPathComponent)**")
             Spacer()
             Button("Show All") { model.intelligence.clearSimilar() }
         }

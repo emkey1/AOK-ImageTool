@@ -201,10 +201,16 @@ final class PhotosLibrary {
         pin([url])
         try await ensureFile(url)
         let type = ImageDecoder.contentType(of: url)
-        if photo(for: url)?.savedEdits == nil, type == nil || type == UTType(filenameExtension: url.pathExtension) { return url }
+        _ = await PhotosCatalog.shared.readName(url)
         let folder = url.deletingLastPathComponent().appendingPathComponent("Shared", isDirectory: true)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        return try await PhotosCatalog.shared.reader.writeCurrent(id, as: folder.appendingPathComponent(url.lastPathComponent))
+        let named = folder.appendingPathComponent(url.named.lastPathComponent)
+        guard photo(for: url)?.savedEdits == nil, type == nil || type == UTType(filenameExtension: named.pathExtension) else {
+            return try await PhotosCatalog.shared.reader.writeCurrent(id, as: named)
+        }
+        try? FileManager.default.removeItem(at: named)
+        try FileManager.default.copyItem(at: url, to: named)
+        return named
     }
 
     /// Makes the file of a photo in the library opened as a folder, if it hasn't one yet (anything else has its file:
@@ -228,8 +234,10 @@ final class PhotosLibrary {
             // (What a failed attempt left, if anything.)
             try? FileManager.default.removeItem(at: folder)
             try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            async let name = PhotosCatalog.shared.readName(url)   // (what's done with the file goes by it)
             let made = try await PhotosCatalog.shared.reader.makeFile(id, at: url, network: network, downloading: downloading)
             photos[url] = Photo(assetID: id, isLive: made.isLive, savedEdits: made.edits, version: made.version)
+            _ = await name
             libraryFiles.removeAll { $0 == url }
             libraryFiles.append(url)
             let size = PhotosCatalog.shared.noteSize(of: url)
@@ -380,7 +388,7 @@ final class PhotosLibrary {
     func save(_ url: URL, decoded: DecodedImage, edits: EditState, keepLive: Bool) async throws {
         guard let photo = photo(for: url) else { return }
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [photo.assetID], options: nil).firstObject else {
-            throw Failure.notFound(url.lastPathComponent)
+            throw Failure.notFound(url.named.lastPathComponent)
         }
         let input = try await Self.editingInput(for: asset)
         let output = PHContentEditingOutput(contentEditingInput: input)
@@ -425,7 +433,7 @@ final class PhotosLibrary {
     func revertToOriginal(_ url: URL) async throws {
         guard let photo = photo(for: url) else { return }
         guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [photo.assetID], options: nil).firstObject else {
-            throw Failure.notFound(url.lastPathComponent)
+            throw Failure.notFound(url.named.lastPathComponent)
         }
         try await PHPhotoLibrary.shared().performChanges {
             PHAssetChangeRequest(for: asset).revertAssetContentToOriginal()

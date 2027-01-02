@@ -70,7 +70,7 @@ extension ViewerModel {
             do {
                 setBackground(.image(path: try BackdropStore.importPicture(url), frame: currentEdits.backdropFrame), actionName: "Background Picture")
             } catch {
-                showError("Couldn't use “\(url.lastPathComponent)” as a background", error)
+                showError("Couldn't use “\(url.named.lastPathComponent)” as a background", error)
             }
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }

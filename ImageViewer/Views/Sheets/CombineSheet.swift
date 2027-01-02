@@ -111,7 +111,7 @@ struct CombineSheet: View {
             .clipShape(RoundedRectangle(cornerRadius: 5))
             VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.caption).foregroundStyle(.secondary)
-                Text(picture?.url.lastPathComponent ?? "None").lineLimit(1).truncationMode(.middle)
+                Text(picture?.url.named.lastPathComponent ?? "None").lineLimit(1).truncationMode(.middle)
             }
             Spacer(minLength: 4)
             Button("Choose…") { choosing = role }
@@ -136,7 +136,7 @@ struct CombineSheet: View {
                             .clipShape(RoundedRectangle(cornerRadius: 5))
                             .contentShape(Rectangle())
                             .onTapGesture { pick(item.url, as: role) }
-                            .help(item.name)
+                            .help(item.shownName)
                     }
                 }
             }
@@ -172,12 +172,12 @@ struct CombineSheet: View {
         } else if background == nil, subject == nil, let foreground {
             self.foreground = nil
             self.background = foreground
-            error = "“\(foreground.url.lastPathComponent)” has no subject to lift: it's the background. Choose the foreground."
+            error = "“\(foreground.url.named.lastPathComponent)” has no subject to lift: it's the background. Choose the foreground."
         }
     }
 
     private func load(_ url: URL, as role: Role, findSubject: Bool = true) async {
-        working = "Opening “\(url.lastPathComponent)”…"
+        working = "Opening “\(url.named.lastPathComponent)”…"
         defer { working = nil }
         do {
             let (decoded, full, transparent) = try await model.combinePicture(url)
@@ -194,14 +194,14 @@ struct CombineSheet: View {
                 if findSubject { await liftSubject() }
             }
         } catch {
-            self.error = "Couldn't open “\(url.lastPathComponent)”: \(error.localizedDescription)"
+            self.error = "Couldn't open “\(url.named.lastPathComponent)”: \(error.localizedDescription)"
         }
     }
 
     /// The foreground's subject, at full size and preview size.
     private func liftSubject() async {
         guard let foreground else { return }
-        working = "Finding the subject in “\(foreground.url.lastPathComponent)”…"
+        working = "Finding the subject in “\(foreground.url.named.lastPathComponent)”…"
         defer { working = nil }
         do {
             let lifted = try await Combine.subject(of: foreground.full, transparent: foreground.transparent)
@@ -218,7 +218,7 @@ struct CombineSheet: View {
             subjectPreview = nil
             lifted = nil
             liftedPreview = nil
-            self.error = "No subject found in “\(foreground.url.lastPathComponent)”. Choose another foreground, or Swap."
+            self.error = "No subject found in “\(foreground.url.named.lastPathComponent)”. Choose another foreground, or Swap."
         }
     }
 

@@ -50,6 +50,6 @@ extension ViewerModel {
         } else {
             open([url])
         }
-        showToast("Saved “\(url.lastPathComponent)”", systemImage: "wand.and.stars")
+        showToast("Saved “\(url.named.lastPathComponent)”", systemImage: "wand.and.stars")
     }
 }

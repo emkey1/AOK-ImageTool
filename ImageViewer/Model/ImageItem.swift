@@ -37,6 +37,9 @@ nonisolated struct ImageItem: Identifiable, Hashable, Sendable {
 
     var id: URL { url }
 
+    /// Its name to show. (`name` is empty for a photo in the Photos library until it's been read: see `PhotosCatalog`.)
+    var shownName: String { name.isEmpty ? url.named.lastPathComponent : name }
+
     var kindDescription: String {
         contentType?.localizedDescription ?? url.pathExtension.uppercased()
     }

@@ -67,7 +67,7 @@ struct ObjectAdjustBar: View {
     }
 
     private var doneHelp: String {
-        let name = model.currentURL.map { $0.deletingPathExtension().lastPathComponent } ?? "the picture"
+        let name = model.currentURL.map { $0.named.deletingPathExtension().lastPathComponent } ?? "the picture"
         return Prefs.makesCopy(.adjustObjects)
             ? "Save “\(name) (Adjusted)”, stacked on the original, which stays as it was"
             : "Keep the adjustments as an edit of the picture (Settings ▸ Editing ▸ Copies)"

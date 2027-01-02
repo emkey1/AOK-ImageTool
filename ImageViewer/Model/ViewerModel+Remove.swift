@@ -63,9 +63,9 @@ extension ViewerModel {
         result.removals = (previous.removals ?? []) + removals
         if Prefs.makesCopy(operation) {
             let kind = changed ? "changed" : "retouched"
-            let failure = shadows ? "Couldn't save a copy of “\(url.lastPathComponent)” without its shadows"
-                        : reflections ? "Couldn't save a copy of “\(url.lastPathComponent)” without its reflections"
-                                      : "Couldn't save a \(kind) copy of “\(url.lastPathComponent)”"
+            let failure = shadows ? "Couldn't save a copy of “\(url.named.lastPathComponent)” without its shadows"
+                        : reflections ? "Couldn't save a copy of “\(url.named.lastPathComponent)” without its reflections"
+                                      : "Couldn't save a \(kind) copy of “\(url.named.lastPathComponent)”"
             let save: (EditState) -> Void = { [weak self] e in
                 self?.saveCopy(of: url, decoded: d, edits: e, label: changed ? "Changed" : shadows ? "Shadows Removed" : reflections ? "Reflections Removed" : "Retouched", undoName: operation.title, defaultFormat: .heic,
                                working: shadows ? "Saving the copy without shadows…" : reflections ? "Saving the copy without reflections…"

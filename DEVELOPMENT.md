@@ -1633,15 +1633,26 @@ there, as left, top, width and height; `wait` leaves Fill chosen with nothing fi
 Open from Photos are in (`PhotosLibrary.folder`), so all that's done for those (Save to Photos, no renaming, copies
 added to Photos) holds here. The URL of a photo is no file until something needs one.
 
-- **Listing** makes `ImageItem`s from PHAssets alone: name (with the list on macOS 27; before, one at a time from
-  PHAssetResource), dates, size in pixels, favorite (as a pick), stars (macOS 27). Thumbnails come from PHImageManager,
-  without the network.
+- **Listing** makes `ImageItem`s from PHAssets alone: dates, size in pixels, type (macOS 26), favorite (as a pick),
+  stars (macOS 27). Thumbnails come from PHImageManager, without the network: what it has ready first, then a better one.
+  A listing the same as the last changes nothing in the window.
+- **Names aren't listed.** Photos gives a name only with a call to its service for each photo, `extendedMetadata` on
+  macOS 27 included (prefetched or not): minutes for a big library, and again at every change in it. So an item's `name`
+  is empty until it's read: for a photo that's shown (`PhotosCatalog.readName`), and for all of them only to sort by name
+  or search (`loadLibraryNames`); names read are kept in the caches (Photos Names.plist). Take a picture's name from
+  `url.named` or `item.shownName`, never from the URL itself, which ends in `Photo.heic`.
+- **It opens on the newest photo** (`newest(in:)`), at the far end of the grid when the oldest come first. SwiftUI's lazy
+  grid takes longer the further down it is, so the grid and the filmstrip are `TileScroll`, which works out where tiles go.
+  `-debugScene library -debugLibrary 100000` opens and scrolls a made-up library in a window and prints how long the
+  window was held up.
 - **Files** are made by `PhotosLibrary.ensureFile`. Everything that reads a picture's file must go through it first:
   `ImagePipeline` does, and so do export, Save All, Stitch and Combine; what acts on several pictures at once uses
   `withFiles`, and what hands a file to another app `sharedFile`. An edit made here before arrives with the file
   (`takeLibraryEdits`), so edits are never put on a photo that has no file yet.
 - **iCloud:** only the viewer and explicit actions download. Neighbors got ready ahead and the grid ask with
   `network: false` and get `Failure.inCloud`.
+- **Unsaved edits** (`unsavedURLs`) are those in the folder showing, and those to photos from Photos wherever they are,
+  which quitting would lose. A window keeps the edits of folders it has left, but they aren't its to save or discard.
 - **Changes:** any change in the library lists it again. `dropChangedFiles` compares `adjustmentTimestamp` to find the
   photos whose picture changed, and leaves those with unsaved edits here alone.
 - **Disk:** past 200 files, `trimFiles` lets go of the older half, except what's showing, edited or handed on.

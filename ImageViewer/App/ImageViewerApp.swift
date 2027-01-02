@@ -71,7 +71,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if fromPhotos == 0, !Prefs.remindOfKeptEdits { return .terminateNow }
         let alert = NSAlert()
         alert.messageText = "You have unsaved edits to \(count) image\(count == 1 ? "" : "s")."
-        let names = unsaved.prefix(4).map { "“\($0.lastPathComponent)”" }.joined(separator: ", ") + (count > 4 ? ", and \(count - 4) more" : "")
+        let names = unsaved.prefix(4).map { "“\($0.named.lastPathComponent)”" }.joined(separator: ", ") + (count > 4 ? ", and \(count - 4) more" : "")
         let what = fromPhotos == 0
             ? "They're kept, and come back the next time you open their folder."
             : fromPhotos == count
@@ -92,11 +92,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return .terminateNow
         case .alertSecondButtonReturn:
             // The window with the most of them, showing just its edited images.
-            if let viewer = viewers.max(by: { $0.unsavedURLs.count < $1.unsavedURLs.count }) {
-                viewer.flagFilter = .edited
-                viewer.viewMode = .grid
-                viewer.window?.makeKeyAndOrderFront(nil)
-            }
+            viewers.max { $0.unsavedURLs.count < $1.unsavedURLs.count }?.showUnsaved()
             return .terminateCancel
         default:
             return .terminateCancel

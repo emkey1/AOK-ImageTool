@@ -34,7 +34,7 @@ extension ViewerModel {
                         fileRewritten(url, modified: modified)
                     }
                 } catch {
-                    failures.append("“\(url.lastPathComponent)”: \(error.localizedDescription)")
+                    failures.append("“\(url.named.lastPathComponent)”: \(error.localizedDescription)")
                     showRating(before[url] ?? 0, for: [url])
                 }
             }

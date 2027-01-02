@@ -94,7 +94,7 @@ struct IntelligencePanel: View {
                     }
                     .controlSize(.small)
                     if !d.fileName.isEmpty, let item = model.currentItem,
-                       item.url.deletingPathExtension().lastPathComponent != d.fileName {
+                       item.url.named.deletingPathExtension().lastPathComponent != d.fileName {
                         Button {
                             ai.renameToSuggestion()
                         } label: {

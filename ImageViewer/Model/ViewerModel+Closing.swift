@@ -45,7 +45,7 @@ extension ViewerModel {
 
         let alert = NSAlert()
         alert.messageText = urls.count == 1
-            ? "Do you want to save the changes to “\(urls[0].lastPathComponent)”?"
+            ? "Do you want to save the changes to “\(urls[0].named.lastPathComponent)”?"
             : "Do you want to save the changes to \(urls.count) images?"
         let saving = switch (urls.count == 1, Prefs.trashOriginalOnSave) {
         case (true, true): "Saving replaces the file and moves the original to the Trash."

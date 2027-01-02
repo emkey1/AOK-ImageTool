@@ -149,7 +149,20 @@ extension ViewerModel {
         } else {
             for item in allItems where PhotosLibrary.shared.photo(for: item.url)?.savedEdits != nil { urls.insert(item.url) }
         }
-        return urls.filter(isUnsaved).sorted { $0.path < $1.path }
+        // (Edits to files of a folder this window was on before are kept, and come back with it: they aren't this
+        // window's to warn about, save or discard. Those to a photo from Photos would be lost, wherever it is.)
+        return urls.filter { (PhotosRoundTrip.isFromPhotos($0) || belongsHere($0)) && isUnsaved($0) }.sorted { $0.path < $1.path }
+    }
+
+    /// Lists the unsaved edits: here, or where the photos from Photos are whose edits would be lost.
+    func showUnsaved() {
+        let listed = Set(allItems.map(\.url))
+        if let away = unsavedURLs.first(where: { PhotosRoundTrip.isFromPhotos($0) && !listed.contains($0) }) {
+            openFolder(PhotosCatalog.isItem(away) ? PhotosCatalog.root : away.deletingLastPathComponent(), selecting: away)
+        }
+        flagFilter = .edited
+        viewMode = .grid
+        window?.makeKeyAndOrderFront(nil)
     }
 
     // MARK: Saving to Photos
@@ -192,7 +205,7 @@ extension ViewerModel {
                           systemImage: "photo.on.rectangle")
             } catch {
                 dismissToast()
-                showError("Couldn't save “\(url.lastPathComponent)” to Photos", error)
+                showError("Couldn't save “\(url.named.lastPathComponent)” to Photos", error)
             }
         }
     }

@@ -37,7 +37,7 @@ extension ViewerModel {
                 if let trashed = try Trash.move(url) { moved.append((url, trashed)) }
                 stills.append(url)
             } catch {
-                showError("Couldn't move “\(url.lastPathComponent)” to the Trash", error)
+                showError("Couldn't move “\(url.named.lastPathComponent)” to the Trash", error)
                 continue
             }
             if let movie, let t = try? Trash.move(movie) { moved.append((movie, t)) }
@@ -169,7 +169,7 @@ extension ViewerModel {
                 try u.setResourceValues(values)
                 updateItem(url) { $0.flag = flag }
             } catch {
-                showError("Couldn't flag “\(url.lastPathComponent)”", error)
+                showError("Couldn't flag “\(url.named.lastPathComponent)”", error)
                 return
             }
         }
@@ -246,7 +246,7 @@ extension ViewerModel {
             }
             undoManager?.registerUndo(withTarget: self) { model in
                 if let current = model.allItems.first(where: { $0.url == newURL }) {
-                    model.rename(current, to: item.url.deletingPathExtension().lastPathComponent)
+                    model.rename(current, to: item.url.named.deletingPathExtension().lastPathComponent)
                 }
             }
             undoManager?.setActionName("Rename")
@@ -286,13 +286,13 @@ extension ViewerModel {
         let fm = FileManager.default
         for url in urls {
             let movie = LiveFiles.shared.looksLive(url) ? LivePhoto.companion(of: url) : nil
-            let target = ImageWriter.uniqueURL(in: dest, baseName: url.deletingPathExtension().lastPathComponent, ext: url.pathExtension,
+            let target = ImageWriter.uniqueURL(in: dest, baseName: url.named.deletingPathExtension().lastPathComponent, ext: url.pathExtension,
                                                alsoFree: movie.map { [$0.pathExtension] } ?? [])
             do {
                 if copy { try fm.copyItem(at: url, to: target) } else { try fm.moveItem(at: url, to: target) }
                 done.append(url)
             } catch {
-                showError("Couldn't \(copy ? "copy" : "move") “\(url.lastPathComponent)”", error)
+                showError("Couldn't \(copy ? "copy" : "move") “\(url.named.lastPathComponent)”", error)
                 continue
             }
             if let movie {
@@ -476,7 +476,7 @@ extension ViewerModel {
             view.image = NSImage(cgImage: image, size: view.frame.size)
             view.imageScaling = .scaleProportionallyUpOrDown
             let op = NSPrintOperation(view: view, printInfo: info)
-            op.jobTitle = currentItem?.name ?? "Image"
+            op.jobTitle = currentItem?.shownName ?? "Image"
             if let window { op.runModal(for: window, delegate: nil, didRun: nil, contextInfo: nil) } else { op.run() }
         }
     }

@@ -2,8 +2,9 @@
 
 ## Unreleased
 
-- **Your whole Photos library, opened like a folder.** File ▸ Open Photos Library (⇧⌘L), Photos Library in the sidebar or the button on the welcome screen shows every photo in the grid, with your albums as folders in the sidebar. Browse, sort, search, edit and export as in any folder; Save sends the edit to Photos, where Revert to Original undoes it. Nothing is copied or downloaded until you open a photo. P makes a photo a favorite in Photos, and on macOS 27 the number keys set Photos' own stars. Opening folders, Open from Photos, Import from Photos and Edit With work as before.
-- **Large folders open and sort faster:** the check for copies made by the app no longer looks closely at every file's name.
+- **Your whole Photos library, opened like a folder.** File ▸ Open Photos Library (⇧⌘L), Photos Library in the sidebar or the button on the welcome screen shows every photo in the grid, with your albums as folders in the sidebar. It opens on your newest photo. Browse, sort, search, edit and export as in any folder; Save sends the edit to Photos, where Revert to Original undoes it. Nothing is copied or downloaded until you open a photo. P makes a photo a favorite in Photos, and on macOS 27 the number keys set Photos' own stars. Opening folders, Open from Photos, Import from Photos and Edit With work as before.
+- **Large folders open, sort and scroll faster:** the grid and the filmstrip draw only what's in view, however many pictures come before it, and the check for copies made by the app no longer looks closely at every file's name.
+- **Fixed: a window counted unsaved edits of folders it had left.** Quitting could warn of hundreds of edited images when one was. Worse, Save All or Discard when closing the window, and File ▸ Revert All Edited Images, went for all of them. They now go by the folder showing; the others' edits are kept, and come back with their folder, as before. Edits to photos from Photos, which quitting would lose, still count wherever they are, and Show Them goes to them.
 - **Fixed: a photo from Photos can be put back to its original from here.** After File ▸ Revert to Original, Save stayed gray, so the revert never reached Photos.
 - **Fixed: Rotate and Crop in the toolbar could stay gray** on macOS 15 after the picture was changed by another app while AOK-ImageTool was in the background.
 

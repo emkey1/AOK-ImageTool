@@ -48,7 +48,7 @@ extension ViewerModel {
                 guard !Task.isCancelled, livePlayback == .preparing(url) else { return }
                 guard let movie else {
                     livePlayback = .idle
-                    return showToast("“\(url.lastPathComponent)” isn't a Live Photo any more: its motion is gone", systemImage: "livephoto.slash")
+                    return showToast("“\(url.named.lastPathComponent)” isn't a Live Photo any more: its motion is gone", systemImage: "livephoto.slash")
                 }
                 livePlayback = .playing(url)
                 canvas?.playMotion(movie, in: shown) { [weak self] in

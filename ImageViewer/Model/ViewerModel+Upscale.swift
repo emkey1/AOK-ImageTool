@@ -41,8 +41,8 @@ extension ViewerModel {
     private func saveUpscaled(url: URL, decoded d: DecodedImage, edits e: EditState, scale: Int) {
         saveCopy(of: url, decoded: d, edits: e, label: "\(scale)×", undoName: "Upscale", defaultFormat: .png,
                  working: "Upscaling…", systemImage: "arrow.up.left.and.arrow.down.right",
-                 failure: "Couldn't upscale “\(url.lastPathComponent)”",
-                 operation: .upscale, replaced: "Upscaled “\(url.lastPathComponent)” \(scale)×") {
+                 failure: "Couldn't upscale “\(url.named.lastPathComponent)”",
+                 operation: .upscale, replaced: "Upscaled “\(url.named.lastPathComponent)” \(scale)×") {
             try await SuperResolution.upscale($0, scale: CGFloat(scale))
         }
     }
@@ -76,7 +76,7 @@ extension ViewerModel {
     private func saveUpscaledAnimation(url: URL, decoded d: DecodedImage, animation: Animation, edits: EditState, scale: Int) {
         let e = Self.frameEdits(edits)
         let container = Prefs.upscaledAnimationFormat
-        let dest = ImageWriter.uniqueURL(in: copyFolder(for: url), baseName: url.deletingPathExtension().lastPathComponent + " (\(scale)×)",
+        let dest = ImageWriter.uniqueURL(in: copyFolder(for: url), baseName: url.named.deletingPathExtension().lastPathComponent + " (\(scale)×)",
                                          ext: container.fileExtension)
         let first = animation.frame(0)
         let size = first.map { image -> CGSize in
@@ -125,7 +125,7 @@ extension ViewerModel {
             } catch {
                 if made.isSet { try? FileManager.default.removeItem(at: dest) }
                 dismissToast()
-                showError("Couldn't upscale “\(url.lastPathComponent)”", error)
+                showError("Couldn't upscale “\(url.named.lastPathComponent)”", error)
             }
         }
     }

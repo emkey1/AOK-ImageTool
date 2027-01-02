@@ -373,6 +373,8 @@ nonisolated enum DebugHooks {
         let parts = text.split(separator: ",").compactMap { Double($0) }
         return parts.count == 2 ? CGPoint(x: parts[0], y: parts[1]) : nil
     }
+    /// `-debugLibrary 100000`: how many photos `-debugScene library` makes up.
+    static let librarySize: Int = value(after: "-debugLibrary").flatMap { Int($0) } ?? 50_000
     /// `-debugKeys <folder>`: presses the keyboard shortcuts and checks what they did (`KeyTest`).
     static let keyTestFolder: String? = value(after: "-debugKeys")
     /// Any debug hook: such runs use isolated storage and don't save preferences.

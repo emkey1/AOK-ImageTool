@@ -122,6 +122,12 @@ enum DebugScenes {
                 model.beginStitch(StitchViews.writeSet(of: world.cgImage, into: views))
             }
         #endif
+        #if DEBUG
+        case "library":
+            // A made-up Photos library (`-debugLibrary 100000`), opened and scrolled through with the time it takes
+            // printed (to the error output).
+            Task { await SelfTest.libraryScrollTest(model) }
+        #endif
         case "adjust":
             model.updateEdits("Adjust") {
                 $0.exposure = 0.2

@@ -105,7 +105,7 @@ struct ViewerToolbar: ToolbarContent {
             }
 
             if model.libraryPlace != nil {
-                ShareLink(items: model.actionTargets.map(SharedPicture.init), preview: { SharePreview($0.url.lastPathComponent) }) {
+                ShareLink(items: model.actionTargets.map(SharedPicture.init), preview: { SharePreview($0.url.named.lastPathComponent) }) {
                     Label("Share", systemImage: "square.and.arrow.up")
                 }
                 .disabled(model.actionTargets.isEmpty)

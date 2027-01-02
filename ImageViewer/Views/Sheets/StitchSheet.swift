@@ -158,7 +158,7 @@ struct StitchSheet: View {
     private var note: String? {
         var parts: [String] = []
         if let layout {
-            let out = entries.indices.filter { $0 < layout.onto.count && layout.onto[$0] == nil }.map { "“\(entries[$0].url.lastPathComponent)”" }
+            let out = entries.indices.filter { $0 < layout.onto.count && layout.onto[$0] == nil }.map { "“\(entries[$0].url.named.lastPathComponent)”" }
             if out.count == 1 {
                 parts.append("\(out[0]) shows nothing the others do, and is left out.")
             } else if !out.isEmpty {
@@ -210,9 +210,9 @@ struct StitchSheet: View {
                             .buttonStyle(.plain)
                             .padding(2)
                             .disabled(working != nil)
-                            .help("Take “\(entry.url.lastPathComponent)” out")
+                            .help("Take “\(entry.url.named.lastPathComponent)” out")
                         }
-                        .help(left ? "“\(entry.url.lastPathComponent)” shows nothing the others do" : entry.url.lastPathComponent)
+                        .help(left ? "“\(entry.url.named.lastPathComponent)” shows nothing the others do" : entry.url.named.lastPathComponent)
                     }
                 }
             }
@@ -238,7 +238,7 @@ struct StitchSheet: View {
                             .opacity(chosen ? 0.35 : 1)
                             .contentShape(Rectangle())
                             .onTapGesture { if !chosen { add([item.url]) } }
-                            .help(item.name)
+                            .help(item.shownName)
                     }
                 }
             }
@@ -315,7 +315,7 @@ struct StitchSheet: View {
 
     private func open(_ urls: [URL]) async {
         for url in urls {
-            working = "Opening “\(url.lastPathComponent)”…"
+            working = "Opening “\(url.named.lastPathComponent)”…"
             let edits = model.edits[url] ?? .identity
             let space = entries.first?.picture.space
             do {
@@ -325,7 +325,7 @@ struct StitchSheet: View {
                 }.value
                 entries.append(Entry(url: url, decoded: opened.0, picture: opened.1, thumbnail: opened.2))
             } catch {
-                self.error = "Couldn't open “\(url.lastPathComponent)”: \(error.localizedDescription)"
+                self.error = "Couldn't open “\(url.named.lastPathComponent)”: \(error.localizedDescription)"
             }
         }
         working = nil

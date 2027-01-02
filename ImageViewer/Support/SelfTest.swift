@@ -4430,16 +4430,19 @@ enum SelfTest {
     }
 
     /// A made-up Photos library, for the checks of opening it as a folder: pictures from the test folder.
-    private nonisolated final class StandInLibrary: PhotosSource, @unchecked Sendable {
-        struct Photo { var record: PhotosCatalog.Record; var file: URL; var version: Date?; var edits: EditState?; var inCloud = false }
+    nonisolated final class StandInLibrary: PhotosSource, @unchecked Sendable {
+        struct Photo { var name: String; var record: PhotosCatalog.Record; var file: URL; var version: Date?; var edits: EditState?; var inCloud = false }
 
         private let lock = NSLock()
-        private var photos: [Photo] = []
+        private var photos: [Photo] = [] { didSet { places = nil } }
+        /// Where each is in `photos` (looked up for every thumbnail).
+        private var places: [String: Int]?
         private var albums: [String: (title: String, parent: String?, photos: [String])] = [:]
         private var changed: (@Sendable () -> Void)?
         private(set) var filesMade: [String] = []
         private(set) var downloads = 0
         private(set) var pictures = 0
+        private var made: [String: CGImage] = [:]
         var refusesChanges = false
 
         init(_ photos: [Photo], albums: [String: (title: String, parent: String?, photos: [String])]) {
@@ -4460,7 +4463,13 @@ enum SelfTest {
             changed?()
         }
 
-        func photo(_ id: String) -> Photo? { lock.withLock { photos.first { $0.record.id == id } } }
+        func photo(_ id: String) -> Photo? {
+            lock.withLock {
+                let known = places ?? Dictionary(photos.enumerated().map { ($1.record.id, $0) }, uniquingKeysWith: { a, _ in a })
+                places = known
+                return known[id].map { photos[$0] }
+            }
+        }
 
         func photos(in place: PhotosCatalog.Place, recursive: Bool) -> [PhotosCatalog.Record] {
             lock.withLock {
@@ -4497,9 +4506,26 @@ enum SelfTest {
             return lock.withLock { albums[id]?.parent.map(folder) }
         }
 
-        func picture(_ id: String, side: Int) async -> CGImage? {
-            guard let file = lock.withLock({ () -> URL? in pictures += 1; return photos.first { $0.record.id == id }?.file }) else { return nil }
-            return ImageDecoder.thumbnail(url: file, maxPixelSize: side)
+        private(set) var namesRead = 0
+
+        func names(of ids: [String]) -> [String: String] {
+            lock.withLock {
+                namesRead += ids.count
+            }
+            if ids.count < 100 { return Dictionary(ids.compactMap { id in photo(id).map { (id, $0.name) } }, uniquingKeysWith: { a, _ in a }) }
+            return lock.withLock {
+                let wanted = Set(ids)
+                return Dictionary(photos.filter { wanted.contains($0.record.id) }.map { ($0.record.id, $0.name) }, uniquingKeysWith: { a, _ in a })
+            }
+        }
+
+        func picture(_ id: String, side: Int, quick: Bool) async -> CGImage? {
+            guard let file = photo(id)?.file else { return nil }
+            let key = "\(side) \(file.path)"
+            if let made = lock.withLock({ () -> CGImage? in pictures += 1; return made[key] }) { return made }
+            let image = ImageDecoder.thumbnail(url: file, maxPixelSize: side)
+            lock.withLock { made[key] = image }
+            return image
         }
 
         func versions(of ids: [String]) -> [String: Date?] {
@@ -4559,7 +4585,7 @@ enum SelfTest {
         func size(_ url: URL) -> CGSize { ImageDecoder.header(url: url)?.pixelSize ?? .zero }
         let day = Date(timeIntervalSince1970: 1_750_000_000)
         func photo(_ n: Int, _ name: String, _ file: String) -> StandInLibrary.Photo {
-            .init(record: .init(id: "ID\(n)/L0/001", name: name, created: day + Double(n) * 86_400, modified: day + Double(n) * 86_400,
+            .init(name: name, record: .init(id: "ID\(n)/L0/001", type: UTType(filenameExtension: (name as NSString).pathExtension), created: day + Double(n) * 86_400, modified: day + Double(n) * 86_400,
                                 added: day + Double(10 - n) * 86_400, pixelSize: size(test(file))), file: test(file))
         }
         var saved = EditState()
@@ -4575,7 +4601,7 @@ enum SelfTest {
                                                    "a2": ("Birds", "list1", [id(4)]), "a3": ("Boats", "list1", [id(2)])])
         PhotosCatalog.shared.useForTesting(library)
         defer { PhotosCatalog.shared.useForTesting(nil) }
-        func url(_ n: Int) -> URL { PhotosCatalog.itemURL(id: id(n), name: all[n - 1].record.name) }
+        func url(_ n: Int) -> URL { PhotosCatalog.itemURL(id: id(n), type: all[n - 1].record.type) }
 
         // URLs there and back.
         let places: [PhotosCatalog.Place] = [.all, .smart(.raw), .album("X/Y/L0/040"), .list("Z/L0/020")]
@@ -4590,8 +4616,8 @@ enum SelfTest {
         model.sortKey = .name
         model.sortAscending = true
         model.viewMode = .grid
-        model.openPhotosLibrary()
-        _ = await settled(5) { model.items.count == 5 && !model.isLoading && model.decoded != nil }
+        model.openPhotosLibrary(selecting: url(2))
+        _ = await settled(5) { model.items.count == 5 && !model.isLoading && model.decoded != nil && model.items.allSatisfy { !$0.name.isEmpty } }
         check(model.items.map(\.name) == ["IMG_0002.HEIC", "IMG_0003.DNG", "IMG_0004.HEIC", "IMG_0005.HEIC", "IMG_0010.HEIC"]
               && model.libraryPlace == .all && model.viewMode == .grid,
               "the library opens as a folder of its photos, in order of their names (\(model.items.map(\.name)))")
@@ -4689,13 +4715,48 @@ enum SelfTest {
         try? await Task.sleep(for: .milliseconds(200))
         check(next && up && top && model.libraryPlace == .all, "Next Folder and Enclosing Folder go through the albums, and no further up than the library")
 
+        // A URL as it was remembered at first, with the photo's name in it.
+        let again = ViewerModel()
+        again.viewMode = .grid
+        again.openFolder(PhotosCatalog.root, selecting: url(3).deletingLastPathComponent().appendingPathComponent("IMG_0003.DNG"))
+        _ = await settled(5) { again.items.count > 1 && !again.isScanning }
+        check(again.currentURL == url(3), "a photo remembered with its name in its URL is found again")
+
+        // Edits to files of a folder the window was on before: kept for that folder, and nothing of the library's.
+        let mine = out.appendingPathComponent("left-folder")
+        try? fm.createDirectory(at: mine, withIntermediateDirectories: true)
+        try? fm.copyItem(at: test("Sailboat.heic"), to: mine.appendingPathComponent("Left.heic"))
+        let left = mine.appendingPathComponent("Left.heic").standardizedFileURL
+        let moved = ViewerModel()
+        moved.openFolder(mine, selecting: left)
+        _ = await settled(5) { moved.decoded?.url == left && !moved.isScanning }
+        moved.updateEdits("Exposure") { $0.exposure = 0.4 }
+        let counted = moved.unsavedURLs == [left]
+        moved.openPhotosLibrary(selecting: url(4))
+        _ = await settled(5) { moved.items.count > 1 && moved.decoded?.url == url(4) }
+        let quiet = !moved.unsavedURLs.contains(left)
+        moved.updateEdits("Rotate") { $0.quarterTurns = 1 }
+        let one = moved.unsavedURLs.contains(url(4)) && !moved.unsavedURLs.contains(left) && !moved.unsavedURLsOnlyHere.contains(left)
+        moved.openFolder(mine, selecting: nil)
+        _ = await settled(5) { moved.allItems.count == 1 && !moved.isScanning }
+        check(counted && quiet && one && moved.edits[left]?.exposure == 0.4 && moved.unsavedURLs == [left, url(4)].sorted { $0.path < $1.path },
+              "a window counts the edits of the folder it's on, and photos' that would be lost, not a folder's it has left (\(moved.unsavedURLs.map(\.lastPathComponent)))")
+        moved.showUnsaved()
+        _ = await settled(5) { moved.libraryPlace == .all && moved.allItems.count > 1 && !moved.isScanning }
+        check(moved.items.map(\.url) == [url(4)], "Show Them goes to the photo whose edit would be lost")
+        moved.select(url(4))
+        moved.updateEdits("Rotate") { $0 = .identity }
+        moved.flagFilter = .all
+        moved.select(url(2))
+        PendingEdits.shared.set(nil, for: left, modificationDate: nil)
+
         // Another window: the same edits. And files let go of, and made again.
         model.select(url(2))
         _ = await settled(3) { model.decoded?.url == url(2) }
         model.updateEdits("Exposure") { $0.exposure = 0.8 }
         let second = ViewerModel()
         second.viewMode = .grid
-        second.openFolder(PhotosCatalog.root, selecting: nil)
+        second.openFolder(PhotosCatalog.root, selecting: url(2))
         _ = await settled(3) { second.edits[url(2)] != nil }
         check(second.edits[url(2)]?.exposure == 0.8, "a second window on the library has the first one's unsaved edits")
         PhotosLibrary.shared.trimFiles(to: 0)
@@ -4706,7 +4767,7 @@ enum SelfTest {
         model.updateEdits("Exposure") { $0 = saved }
         let fresh = StandInLibrary([photo(6, "IMG_0006.HEIC", names[0]), { var p = photo(7, "IMG_0007.HEIC", names[1]); p.edits = { var e = EditState(); e.quarterTurns = 1; return e }(); return p }()], albums: [:])
         PhotosCatalog.shared.useForTesting(fresh)
-        let u7 = PhotosCatalog.itemURL(id: id(7), name: "IMG_0007.HEIC"), u6 = PhotosCatalog.itemURL(id: id(6), name: "IMG_0006.HEIC")
+        let u7 = PhotosCatalog.itemURL(id: id(7), type: .heic), u6 = PhotosCatalog.itemURL(id: id(6), type: .heic)
         let third = ViewerModel()
         third.sortKey = .name
         third.viewMode = .grid
@@ -4738,10 +4799,11 @@ enum SelfTest {
         let day = Date(timeIntervalSince1970: 1_750_000_000), picture = folder.appendingPathComponent("Red Fox.heic")
         defer { PhotosCatalog.shared.useForTesting(nil) }
         let many = (0..<50_000).map { n in
-            StandInLibrary.Photo(record: .init(id: "M\(n)/L0/001", name: "IMG_\(n).HEIC", created: day + Double(n * 7919 % 50_000), modified: day,
+            StandInLibrary.Photo(name: "IMG_\(n).HEIC", record: .init(id: "M\(n)/L0/001", type: .heic, created: day + Double(n * 7919 % 50_000), modified: day,
                                                added: nil, pixelSize: CGSize(width: 4032, height: 3024)), file: picture)
         }
-        PhotosCatalog.shared.useForTesting(StandInLibrary(many, albums: [:]))
+        let library = StandInLibrary(many, albums: [:])
+        PhotosCatalog.shared.useForTesting(library)
         let big = ViewerModel()
         big.sortKey = .dateAdded
         big.viewMode = .grid
@@ -4752,11 +4814,91 @@ enum SelfTest {
         started = Date()
         for _ in 0..<10 { _ = big.hasUnsavedEdits; _ = big.windowSubtitle }
         let asked = Date().timeIntervalSince(started) / 10
+        let latest = big.allItems.compactMap(\.creationDate).max()
+        check(library.namesRead <= 1 && big.currentItem?.creationDate == latest && big.currentIndex == (big.sortAscending ? 49_999 : 0),
+              "the library is listed without asking for every photo's name (\(library.namesRead) asked for), and opens on the newest")
         started = Date()
         big.sortKey = .name
+        _ = await settled(20) { big.items.first?.name == (big.sortAscending ? "IMG_0.HEIC" : "IMG_49999.HEIC") }
         let sorted = Date().timeIntervalSince(started)
+        check(big.items.allSatisfy { !$0.name.isEmpty } && library.namesRead <= 50_001, "sorting by name reads the names, about once each (\(library.namesRead))")
+        big.searchText = "4321"
+        _ = await settled(5) { big.items.count < 50_000 }
+        check(big.items.contains { $0.name == "IMG_4321.HEIC" } && big.items.count < 100, "and a photo is found by its name (\(big.items.count) found)")
+        big.searchText = ""
         check(listed < 4 && asked < 0.01 && sorted < 6, String(format: "50,000 photos list in %.2f s and sort by name in %.2f s; asking for unsaved edits takes %.2f ms", listed, sorted, asked * 1000))
         ViewerRegistry.shared.remove(big)
+    }
+
+    /// `-debugScene library`: a big made-up library in a real window, which the checks above have none of: how long
+    /// opening it holds the window up, and scrolling it (in the grid, and stepping through with its filmstrip).
+    static func libraryScrollTest(_ model: ViewerModel) async {
+        func say(_ s: String) { FileHandle.standardError.write(Data(("LIBRARY " + s + "\n").utf8)) }
+        guard let folder = model.folderURL, let window = model.window else { return say("no window") }
+        let n = DebugHooks.librarySize
+        let files = ["Red Fox.heic", "Sailboat.heic", "Hummingbird.heic", "Harbor Village.heic"].map(folder.appendingPathComponent)
+        let day = Date(timeIntervalSince1970: 1_500_000_000)
+        let many = (0..<n).map { i in
+            StandInLibrary.Photo(name: "IMG_\(i % 10_000).HEIC", record: .init(id: UUID().uuidString + "/L0/001", type: .heic, created: day + Double(i) * 600,
+                                               modified: day, added: day + Double(i) * 600, pixelSize: CGSize(width: 2048, height: 2048)),
+                                 file: files[i % files.count])
+        }
+        PhotosCatalog.shared.useForTesting(StandInLibrary(many, albums: [:]))
+        /// The longest the main thread was held up during `body`, and how many times it was for over 50 ms.
+        func stalls(_ name: String, _ body: () async -> Void) async {
+            var last = ContinuousClock.now, longest = Duration.zero, count = 0, total = Duration.zero
+            let start = last
+            let timer = Timer(timeInterval: 0.004, repeats: true) { _ in
+                MainActor.assumeIsolated {
+                    let now = ContinuousClock.now, gap = now - last
+                    last = now
+                    longest = max(longest, gap)
+                    if gap > .milliseconds(50) { count += 1; total += gap }
+                }
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            await body()
+            try? await Task.sleep(for: .milliseconds(20))
+            timer.invalidate()
+            say("\(name): \((ContinuousClock.now - start).formatted(.units(allowed: [.milliseconds]))), longest stall \(longest.formatted(.units(allowed: [.milliseconds]))), \(count) over 50 ms, \(total.formatted(.units(allowed: [.milliseconds]))) in all")
+        }
+        func find(_ view: NSView?) -> NSScrollView? {
+            guard let view else { return nil }
+            if let s = view as? NSScrollView, (s.documentView?.frame.height ?? 0) > s.frame.height * 3 { return s }
+            for v in view.subviews { if let s = find(v) { return s } }
+            return nil
+        }
+        model.sortKey = .dateAdded
+        model.sortAscending = true
+        model.gridThumbnailSize = 160
+        await stalls("opening \(n)") {
+            model.openPhotosLibrary()
+            for _ in 0..<3000 where model.items.count != n { try? await Task.sleep(for: .milliseconds(20)) }
+            try? await Task.sleep(for: .seconds(2))
+        }
+        say("opened at \((model.currentIndex ?? -1) + 1) of \(model.items.count)")
+        guard let scroll = find(window.contentView), let doc = scroll.documentView else { return say("no scroll view") }
+        say("showing from \(Int(scroll.contentView.bounds.minY)) of \(Int(doc.frame.height))")
+        func step(_ dy: CGFloat, _ times: Int) async {
+            for _ in 0..<times {
+                let b = scroll.contentView.bounds
+                scroll.contentView.scroll(to: CGPoint(x: b.minX, y: min(max(0, b.minY + dy), doc.frame.height - b.height)))
+                scroll.reflectScrolledClipView(scroll.contentView)
+                try? await Task.sleep(for: .milliseconds(16))
+            }
+        }
+        await stalls("scrolling up slowly") { await step(-60, 150) }
+        await stalls("scrolling up fast") { await step(-900, 150) }
+        await stalls("relisting") {
+            model.libraryDidChange()
+            try? await Task.sleep(for: .seconds(4))
+        }
+        model.viewMode = .viewer
+        try? await Task.sleep(for: .seconds(2))
+        await stalls("stepping through 20") {
+            for _ in 0..<20 { model.step(-1); try? await Task.sleep(for: .milliseconds(100)) }
+        }
+        say("done")
     }
 
     /// Pictures another app puts in the folder showing (dropped in with Finder, exported from Photos, downloaded)

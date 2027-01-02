@@ -28,10 +28,29 @@ struct ThumbnailView: View {
                 return
             }
             if image == nil { image = ThumbnailCache.shared.bestCached(item.url) }
+            // (Photos has a small one ready, which will do while it makes a better one.)
+            if image == nil, PhotosCatalog.isItem(item.url) {
+                image = await PhotosCatalog.shared.picture(of: item.url, side: tier.rawValue, quick: true)
+                if Task.isCancelled { return }
+            }
             if let loaded = await ThumbnailCache.shared.thumbnail(for: item.url, tier: tier) {
                 image = loaded
             }
         }
+    }
+}
+
+/// A picture's name: read when it's shown, for a photo in the Photos library.
+private struct NameLabel: View {
+    let item: ImageItem
+    @State private var read: String?
+
+    var body: some View {
+        let unread = read == nil && item.name.isEmpty && PhotosCatalog.shared.name(of: item.url) == nil
+        Text(unread ? " " : read ?? item.shownName)
+            .task(id: unread) {
+                if unread { read = await PhotosCatalog.shared.readName(item.url) }
+            }
     }
 }
 
@@ -63,55 +82,30 @@ struct FlagBadge: View {
 struct FilmstripView: View {
     @Environment(ViewerModel.self) private var model
 
-    /// An image on its own, or a spread-out stack's images together.
-    private struct Segment: Identifiable {
-        var items: [ImageItem]
-        /// The stack, when spread out.
-        let stack: URL?
-        var id: String { stack.map { "stack:" + $0.path } ?? items[0].url.path }
-    }
-
-    private var segments: [Segment] {
-        var result: [Segment] = []
-        for item in model.items {
-            let stack = model.stackOf[item.url].flatMap { model.expandedStacks.contains($0) ? $0 : nil }
-            if let stack, result.last?.stack == stack {
-                result[result.count - 1].items.append(item)
-            } else {
-                result.append(Segment(items: [item], stack: stack))
-            }
-        }
-        return result
-    }
-
     var body: some View {
-        let segments = segments
-        ScrollViewReader { proxy in
-            ScrollView(.horizontal, showsIndicators: false) {
-                LazyHStack(spacing: 6) {
-                    ForEach(segments) { segment in
-                        if segment.stack != nil {
-                            HStack(spacing: 2) {
-                                ForEach(segment.items) { cell($0) }
-                            }
-                            .background(RoundedRectangle(cornerRadius: 9).fill(.quaternary))
-                            .id(segment.id)
-                        } else {
-                            cell(segment.items[0]).id(segment.id)
-                        }
-                    }
-                }
-                .padding(.horizontal, 10)
-                .padding(.vertical, 8)
-            }
-            .frame(height: 84)
-            .background(.bar)
-            .onChange(of: model.currentURL, initial: true) { _, url in
-                guard let url else { return }
-                guard let target = segments.first(where: { $0.items.contains { $0.url == url } })?.id else { return }
-                withAnimation(.easeOut(duration: 0.18)) { proxy.scrollTo(target, anchor: .center) }
-            }
+        TileScroll(items: model.items, axis: .horizontal, tile: CGSize(width: 68, height: 68), spacing: 6,
+                   margins: CGSize(width: 10, height: 8), current: model.currentIndex, centers: true) { i, item in
+            cell(item).background { stackBackground(i) }
         }
+        .frame(height: 84)
+        .background(.bar)
+    }
+
+    /// Behind a spread-out stack's images, from the first to the last.
+    @ViewBuilder
+    private func stackBackground(_ i: Int) -> some View {
+        if let stack = spreadStack(i) {
+            let before = spreadStack(i - 1) == stack, after = spreadStack(i + 1) == stack
+            UnevenRoundedRectangle(topLeadingRadius: before ? 0 : 9, bottomLeadingRadius: before ? 0 : 9,
+                                   bottomTrailingRadius: after ? 0 : 9, topTrailingRadius: after ? 0 : 9)
+                .fill(.quaternary)
+                .padding(.trailing, after ? -6 : 0)
+        }
+    }
+
+    private func spreadStack(_ i: Int) -> URL? {
+        guard !model.expandedStacks.isEmpty, model.items.indices.contains(i) else { return nil }
+        return model.stackOf[model.items[i].url].flatMap { model.expandedStacks.contains($0) ? $0 : nil }
     }
 
     private func cell(_ item: ImageItem) -> some View {
@@ -210,7 +204,7 @@ struct FilmstripCell: View {
                     .strokeBorder(isCurrent ? Color.accentColor : .clear, lineWidth: 2.5)
             }
             .opacity(item.flag == .reject ? 0.55 : 1)
-            .help(item.name)
+            .help(item.shownName)
             .contentShape(Rectangle())
     }
 }
@@ -218,29 +212,17 @@ struct FilmstripCell: View {
 struct GridPane: View {
     @Environment(ViewerModel.self) private var model
     @AppStorage(PrefKey.showGridLabels) private var showLabels = true
-
     var body: some View {
         GeometryReader { geo in
             let size = model.gridThumbnailSize
             let spacing: CGFloat = 14
             let columns = max(1, Int((geo.size.width - 28 + spacing) / (size + 8 + spacing)))
-            ScrollViewReader { proxy in
-                ScrollView {
-                    LazyVGrid(columns: Array(repeating: GridItem(.fixed(size + 8), spacing: spacing), count: columns), spacing: spacing) {
-                        ForEach(model.items) { item in
-                            GridCell(item: item, size: size, showLabel: showLabels)
-                                .id(item.url)
-                        }
-                    }
-                    .padding(14)
-                }
-                .onChange(of: model.currentURL) { _, url in
-                    guard let url else { return }
-                    withAnimation(.easeOut(duration: 0.15)) { proxy.scrollTo(url) }
-                }
-                .onAppear {
-                    if let url = model.currentURL { proxy.scrollTo(url, anchor: .center) }
-                }
+            let tile = CGSize(width: size + 8, height: size + 8 + (showLabels ? 5 + GridCell.labelHeight : 0))
+            // (In the middle, whatever's left over at the sides.)
+            let side = max(14, (geo.size.width - CGFloat(columns) * (tile.width + spacing) + spacing) / 2)
+            TileScroll(items: model.items, axis: .vertical, tile: tile, spacing: spacing, margins: CGSize(width: side, height: 14),
+                       columns: columns, current: model.currentIndex, centers: false) { _, item in
+                GridCell(item: item, size: size, showLabel: showLabels)
             }
             .onChange(of: columns, initial: true) { _, value in
                 model.gridColumns = value
@@ -264,6 +246,7 @@ struct GridCell: View {
     let item: ImageItem
     let size: CGFloat
     let showLabel: Bool
+    static let labelHeight: CGFloat = 14
 
     var body: some View {
         let selected = model.selection.contains(item.url)
@@ -308,11 +291,11 @@ struct GridCell: View {
                 .overlay(RoundedRectangle(cornerRadius: 9).strokeBorder(current ? Color.accentColor : .clear, lineWidth: 2))
                 .opacity(item.flag == .reject ? 0.55 : 1)
             if showLabel {
-                Text(item.name)
+                NameLabel(item: item)
                     .font(.caption)
                     .lineLimit(1)
                     .truncationMode(.middle)
-                    .frame(width: size)
+                    .frame(width: size, height: Self.labelHeight)
                     .foregroundStyle(selected ? .primary : .secondary)
             }
         }
@@ -329,7 +312,7 @@ struct GridCell: View {
         })
         .contextMenu { ItemContextMenu(item: item) }
         .onDrag { SharedPicture.provider(for: item.url) }
-        .help(item.name)
+        .help(item.shownName)
     }
 }
 

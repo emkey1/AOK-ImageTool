@@ -85,7 +85,8 @@ nonisolated final class PhotosCatalog: @unchecked Sendable {
     /// What's listed of a photo.
     struct Record: Sendable {
         let id: String
-        let name: String
+        /// What it is, where Photos says (macOS 26).
+        var type: UTType?
         let created: Date?
         var modified: Date?
         var added: Date?
@@ -103,11 +104,13 @@ nonisolated final class PhotosCatalog: @unchecked Sendable {
     private static let itemsPrefix = root.appendingPathComponent("Photos", isDirectory: true).path + "/"
 
     /// (Photos' identifiers have slashes in them: "…/L0/001".)
-    private static func key(_ id: String) -> String { id.replacingOccurrences(of: "/", with: "~") }
+    private static func key(_ id: String) -> String {
+        String(decoding: id.utf8.map { $0 == UInt8(ascii: "/") ? UInt8(ascii: "~") : $0 }, as: UTF8.self)
+    }
     private static func id(_ key: String) -> String { key.replacingOccurrences(of: "~", with: "/") }
 
     /// A name as a file's: no slashes, and not one that means something in a path.
-    private static func fileName(_ name: String, else fallback: String) -> String {
+    static func fileName(_ name: String, else fallback: String) -> String {
         let name = name.replacingOccurrences(of: "/", with: ":").trimmingCharacters(in: .whitespacesAndNewlines)
         return name.isEmpty || name == "." || name == ".." ? fallback : name
     }
@@ -139,9 +142,16 @@ nonisolated final class PhotosCatalog: @unchecked Sendable {
 
     static func isFolder(_ url: URL) -> Bool { place(of: url) != nil }
 
-    static func itemURL(id: String, name: String) -> URL {
-        URL(fileURLWithPath: itemsPrefix + key(id) + "/" + fileName(name, else: "Photo.heic"), isDirectory: false).standardizedFileURL
+    /// (Without the photo's name, which takes Photos a while to look up for a whole library: see `name(of:)`.)
+    static func itemURL(id: String, type: UTType?) -> URL {
+        itemURL(id: id, file: fileName(type))
     }
+
+    private static func itemURL(id: String, file: String) -> URL {
+        URL(fileURLWithPath: itemsPrefix + key(id) + "/" + file, isDirectory: false)
+    }
+
+    private static func fileName(_ type: UTType?) -> String { "Photo." + (type?.preferredFilenameExtension ?? "heic") }
 
     /// The file URL of a photo in the library opened as a folder. (Not one of File ▸ Open from Photos….)
     static func isItem(_ url: URL) -> Bool { url.path.hasPrefix(itemsPrefix) }
@@ -157,6 +167,15 @@ nonisolated final class PhotosCatalog: @unchecked Sendable {
     private var source: any PhotosSource = PhotoKitSource()
     private var sizes: [String: CGSize] = [:]
     private var bytes: [String: Int64] = [:]
+    /// The names the photos came with, as far as they've been read (they don't change).
+    private var names: [String: String] = [:]
+    /// What each photo's URL ends in: as it was first listed, whatever it's turned into since (its edits go by its URL).
+    private var files: [String: String] = [:]
+    private var namesLoaded = false
+    private var unsavedNames = 0
+    private let nameLimiter = AsyncLimiter(3)
+    /// One window at a time reads them all (another then finds them read).
+    private let allNamesLimiter = AsyncLimiter(1)
 
     #if DEBUG
     /// The self-test's stand-in for the library, so it never reads the user's (nil: the library again).
@@ -165,6 +184,9 @@ nonisolated final class PhotosCatalog: @unchecked Sendable {
             source = stand ?? PhotoKitSource()
             sizes = [:]
             bytes = [:]
+            names = [:]
+            files = [:]
+            namesLoaded = true
         }
     }
     #endif
@@ -174,16 +196,20 @@ nonisolated final class PhotosCatalog: @unchecked Sendable {
     /// Whether it's the self-test's stand-in (no access to ask for).
     var isStandIn: Bool { !(reader is PhotoKitSource) }
 
-    /// The pictures in a folder of the library. `recursive`: with a folder of albums, what's in its albums.
-    func items(in place: Place, recursive: Bool) -> [ImageItem] {
+    /// The pictures in a folder of the library. `recursive`: with a folder of albums, what's in its albums. `named`: with
+    /// the names read so far (else none: they're looked up as they're shown).
+    func items(in place: Place, recursive: Bool, named: Bool) -> [ImageItem] {
+        if named { loadNames() }
         let records = reader.photos(in: place, recursive: recursive)
-        let known = lock.withLock {
-            for r in records { sizes[r.id] = r.pixelSize }
-            return bytes
+        let (known, names, files) = lock.withLock {
+            for r in records {
+                sizes[r.id] = r.pixelSize
+                if files[r.id] == nil { files[r.id] = Self.fileName(r.type) }
+            }
+            return (bytes, named ? self.names : [:], files)
         }
         return records.map { r in
-            var item = ImageItem(url: Self.itemURL(id: r.id, name: r.name), name: r.name,
-                                 contentType: UTType(filenameExtension: (r.name as NSString).pathExtension) ?? .image,
+            var item = ImageItem(url: Self.itemURL(id: r.id, file: files[r.id] ?? "Photo.heic"), name: names[r.id] ?? "", contentType: r.type ?? .image,
                                  fileSize: known[r.id] ?? 0, creationDate: r.created, modificationDate: r.modified,
                                  flag: r.isFavorite ? .pick : .none)   // (a pick is a favorite here)
             item.rating = r.rating
@@ -192,6 +218,83 @@ nonisolated final class PhotosCatalog: @unchecked Sendable {
             item.pixelCount = Int(r.pixelSize.width * r.pixelSize.height)
             return item
         }
+    }
+
+    // MARK: Names
+    //
+    // Photos gives a photo's name only with a call to its service for each (on macOS 27 too, asked for with the list):
+    // minutes for a big library. So photos are listed without, and the names read are kept, here and on disk.
+
+    /// The name a photo of the library came with (IMG_1234.HEIC), if it's been read.
+    func name(of url: URL) -> String? {
+        Self.assetID(of: url).flatMap { id in lock.withLock { names[id] } }
+    }
+
+    /// Reads it if need be (nil if that's called off meanwhile).
+    @concurrent
+    func readName(_ url: URL) async -> String? {
+        guard let id = Self.assetID(of: url) else { return nil }
+        loadNames()
+        if let known = lock.withLock({ names[id] }) { return known }
+        await nameLimiter.acquire()
+        let read = Task.isCancelled ? [:] : reader.names(of: [id])
+        await nameLimiter.release()
+        note(read)
+        return read[id]
+    }
+
+    /// Reads the names of all of these, telling how many there are so far.
+    @concurrent
+    func readNames(_ urls: [URL], progress: @Sendable (Int) -> Void) async -> [URL: String] {
+        loadNames()
+        await allNamesLimiter.acquire()
+        let ids = urls.compactMap { url in Self.assetID(of: url).map { (url, $0) } }
+        let known = lock.withLock { names }
+        let missing = ids.map(\.1).filter { known[$0] == nil }
+        var i = 0
+        while i < missing.count, !Task.isCancelled {
+            let some = Array(missing[i..<min(i + 500, missing.count)])
+            note(reader.names(of: some))
+            i += some.count
+            progress(urls.count - missing.count + i)
+        }
+        saveNames()
+        await allNamesLimiter.release()
+        return lock.withLock { Dictionary(ids.compactMap { url, id in names[id].map { (url, $0) } }, uniquingKeysWith: { a, _ in a }) }
+    }
+
+    private func note(_ read: [String: String]) {
+        guard !read.isEmpty else { return }
+        let save = lock.withLock {
+            names.merge(read) { _, new in new }
+            unsavedNames += read.count
+            return unsavedNames >= 2_000
+        }
+        if save { saveNames() }
+    }
+
+    private static let namesFile = PhotosLibrary.folder.deletingLastPathComponent().appendingPathComponent("Photos Names.plist")
+
+    private func loadNames() {
+        guard !lock.withLock({ namesLoaded }) else { return }
+        let stored = (try? Data(contentsOf: Self.namesFile)).flatMap { try? PropertyListDecoder().decode([String: String].self, from: $0) } ?? [:]
+        lock.withLock {
+            guard !namesLoaded else { return }
+            namesLoaded = true
+            names.merge(stored) { now, _ in now }
+        }
+    }
+
+    private func saveNames() {
+        guard !isStandIn, let all = lock.withLock({ () -> [String: String]? in
+            guard unsavedNames > 0 else { return nil }
+            unsavedNames = 0
+            return names
+        }) else { return }
+        let encoder = PropertyListEncoder()
+        encoder.outputFormat = .binary
+        try? FileManager.default.createDirectory(at: Self.namesFile.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try? encoder.encode(all).write(to: Self.namesFile, options: .atomic)
     }
 
     func folders(in place: Place) -> [Folder] { reader.folders(in: place) }
@@ -215,9 +318,11 @@ nonisolated final class PhotosCatalog: @unchecked Sendable {
     }
 
     /// The photo as it looks in Photos now, no bigger than `side`, from what's on this Mac (nothing is downloaded).
-    func picture(of url: URL, side: Int) async -> CGImage? {
+    /// `quick`: what Photos has ready, which may be small.
+    @concurrent
+    func picture(of url: URL, side: Int, quick: Bool = false) async -> CGImage? {
         guard let id = Self.assetID(of: url) else { return nil }
-        return await reader.picture(id, side: side)
+        return await reader.picture(id, side: side, quick: quick)
     }
 
     /// A small picture of any image the app lists: a file's own, or Photos' for a photo in the library.
@@ -234,7 +339,9 @@ nonisolated protocol PhotosSource: Sendable {
     func photos(in place: PhotosCatalog.Place, recursive: Bool) -> [PhotosCatalog.Record]
     func folders(in place: PhotosCatalog.Place) -> [PhotosCatalog.Folder]
     func parent(of place: PhotosCatalog.Place) -> PhotosCatalog.Folder?
-    func picture(_ id: String, side: Int) async -> CGImage?
+    func picture(_ id: String, side: Int, quick: Bool) async -> CGImage?
+    /// The names the photos came with (IMG_1234.HEIC), read one by one.
+    func names(of ids: [String]) -> [String: String]
     /// When each photo's picture was last changed (edited, reverted); none for one that's gone.
     func versions(of ids: [String]) -> [String: Date?]
     /// Makes the photo's file at `file`. Without `network`, only from what's on this Mac. `downloading` is called if
@@ -252,15 +359,12 @@ nonisolated final class PhotoKitSource: PhotosSource, @unchecked Sendable {
     /// The photos listed, so that a thumbnail needs no further lookup. (Looked up one at a time, each is a blocking
     /// call to Photos' service.)
     private var assets: [String: PHAsset] = [:]
-    /// Names read one by one, before macOS 27 reads them with the list.
-    private var names: [String: String] = [:]
 
     private static func options() -> PHFetchOptions {
         let options = PHFetchOptions()
         options.includeAssetSourceTypes = .typeUserLibrary
         options.predicate = NSPredicate(format: "mediaType == %d", PHAssetMediaType.image.rawValue)
         options.wantsIncrementalChangeDetails = false
-        if #available(macOS 27, *) { options.prefetchAssetExtendedMetadata = true }
         return options
     }
 
@@ -281,45 +385,39 @@ nonisolated final class PhotoKitSource: PhotosSource, @unchecked Sendable {
             guard recursive, let list = list(id) else { return [] }
             for album in albums(in: list) { add(PHAsset.fetchAssets(in: album, options: Self.options())) }
         }
-        let names = names(of: found)
         lock.withLock { for asset in found { assets[asset.localIdentifier] = asset } }
-        return zip(found, names).map { asset, name in
-            var r = PhotosCatalog.Record(id: asset.localIdentifier, name: name, created: asset.creationDate, modified: asset.modificationDate,
+        return found.map { asset in
+            var r = PhotosCatalog.Record(id: asset.localIdentifier, created: asset.creationDate, modified: asset.modificationDate,
                                          pixelSize: CGSize(width: asset.pixelWidth, height: asset.pixelHeight))
             r.isFavorite = asset.isFavorite
             r.isLive = asset.mediaSubtypes.contains(.photoLive)
-            if #available(macOS 26, *) { r.added = asset.addedDate }
+            if #available(macOS 26, *) {
+                r.added = asset.addedDate
+                r.type = asset.contentType
+            }
             if #available(macOS 27, *) { r.rating = Double(asset.rating.rawValue) }
             return r
         }
     }
 
-    /// The names the photos came with (IMG_1234.HEIC).
-    private func names(of assets: [PHAsset]) -> [String] {
-        func resourceName(_ asset: PHAsset) -> String {
-            let resources = PHAssetResource.assetResources(for: asset)
-            return (resources.first { $0.type == .photo } ?? resources.first)?.originalFilename ?? "Photo.heic"
+    func names(of ids: [String]) -> [String: String] {
+        let found = ids.compactMap { id in asset(id).map { (id, $0) } }
+        guard !found.isEmpty else { return [:] }
+        let read = UnsafeMutableBufferPointer<String?>.allocate(capacity: found.count)
+        read.initialize(repeating: nil)
+        defer {
+            read.deinitialize()
+            read.deallocate()
         }
-        if #available(macOS 27, *) {
-            return assets.map { $0.extendedMetadata.originalFilename ?? resourceName($0) }
-        }
-        var names = lock.withLock { self.names }
-        let missing = assets.filter { names[$0.localIdentifier] == nil }
-        if !missing.isEmpty {
-            let read = UnsafeMutableBufferPointer<String?>.allocate(capacity: missing.count)
-            read.initialize(repeating: nil)
-            defer {
-                read.deinitialize()
-                read.deallocate()
+        nonisolated(unsafe) let out = read
+        DispatchQueue.concurrentPerform(iterations: found.count) { i in
+            autoreleasepool {
+                let resources = PHAssetResource.assetResources(for: found[i].1)
+                out[i] = (resources.first { $0.type == .photo } ?? resources.first)?.originalFilename
             }
-            nonisolated(unsafe) let out = read
-            DispatchQueue.concurrentPerform(iterations: missing.count) { i in
-                autoreleasepool { out[i] = resourceName(missing[i]) }
-            }
-            for (asset, name) in zip(missing, read) { names[asset.localIdentifier] = name }
-            lock.withLock { self.names = names }
         }
-        return assets.map { names[$0.localIdentifier] ?? "Photo.heic" }
+        // (One that has none won't have one later.)
+        return Dictionary(zip(found, read).map { ($0.0, $1 ?? "Photo.heic") }, uniquingKeysWith: { a, _ in a })
     }
 
     // MARK: Albums
@@ -396,14 +494,20 @@ nonisolated final class PhotoKitSource: PhotosSource, @unchecked Sendable {
     }
 
     @concurrent
-    func picture(_ id: String, side: Int) async -> CGImage? {
+    func picture(_ id: String, side: Int, quick: Bool) async -> CGImage? {
         guard let asset = asset(id) else { return nil }
+        let ready = await request(asset, side: side, mode: .fastFormat)
+        // (Big enough as it is, or all there is to show: most of a photo's life in the grid.)
+        let whole = max(asset.pixelWidth, asset.pixelHeight)
+        if quick || Task.isCancelled { return ready }
+        if let ready, max(ready.width, ready.height) * 4 >= min(side, whole) * 3 { return ready }
         // (Asked for more than is on this Mac, Photos gives nothing, not something smaller: so then less is asked for.)
-        for size in [side, 1024, 512, 256] where size <= side {
-            if Task.isCancelled { return nil }
+        for size in [side, 1024, 512] where size == side || size < side {
+            if Task.isCancelled { return ready }
+            if let ready, max(ready.width, ready.height) >= size { break }
             if let image = await request(asset, side: size, mode: .highQualityFormat) { return image }
         }
-        return await request(asset, side: side, mode: .fastFormat)
+        return ready
     }
 
     private func request(_ asset: PHAsset, side: Int, mode: PHImageRequestOptionsDeliveryMode) async -> CGImage? {
@@ -522,5 +626,14 @@ final class PhotosWatcher {
             lastCall = .now
             onChange()
         }
+    }
+}
+
+nonisolated extension URL {
+    /// The URL to take a picture's name from: for a photo in the Photos library opened as a folder, whose own URL hasn't
+    /// it, one that ends in its name; any other is itself.
+    var named: URL {
+        guard PhotosCatalog.isItem(self), let name = PhotosCatalog.shared.name(of: self) else { return self }
+        return deletingLastPathComponent().appendingPathComponent(PhotosCatalog.fileName(name, else: lastPathComponent), isDirectory: false)
     }
 }

@@ -95,7 +95,8 @@ extension ViewerModel {
     /// File ▸ Revert All Edited Images…: every image in the folder with unsaved edits back to how it was (a photo
     /// from Photos, to what's saved there), after asking, as one step to undo.
     func revertAllEdits() {
-        let urls = unsavedURLs.filter { !savingURLs.contains($0) }
+        let listed = Set(allItems.map(\.url))
+        let urls = unsavedURLs.filter { !savingURLs.contains($0) && listed.contains($0) }
         guard !urls.isEmpty else { return showToast("No unsaved edits", systemImage: "checkmark.circle") }
         let alert = NSAlert()
         alert.messageText = "Revert \(urls.count) image\(urls.count == 1 ? "" : "s") to how \(urls.count == 1 ? "it was" : "they were")?"
@@ -208,7 +209,7 @@ extension ViewerModel {
         // still, its motion going to the Trash: asked every time, as it's more than the edit being saved.
         if !fromPhotos, LiveFiles.shared.looksLive(url), PhotosLibrary.stillOnly(e) {
             let alert = NSAlert()
-            alert.messageText = "Save “\(url.lastPathComponent)” as a still photo?"
+            alert.messageText = "Save “\(url.named.lastPathComponent)” as a still photo?"
             alert.informativeText = "It's a Live Photo. A removed or new background, Extend, removed or changed objects, removed shadows or reflections, Clone & Heal and objects adjusted on their own are for a single picture, so it would be saved without its motion, which is moved to the Trash."
                 + (Prefs.trashOriginalOnSave ? " The original still goes to the Trash too." : "")
             alert.addButton(withTitle: "Save as Still")
@@ -229,7 +230,7 @@ extension ViewerModel {
         // (Photos keeps the original: Revert to Original there undoes the edit, so there's nothing to confirm.)
         if Prefs.confirmOverwrite && !fromPhotos {
             let alert = NSAlert()
-            alert.messageText = "Save changes to “\(url.lastPathComponent)”?"
+            alert.messageText = "Save changes to “\(url.named.lastPathComponent)”?"
             alert.informativeText = Prefs.trashOriginalOnSave
                 ? "The edited image replaces the file. The original is moved to the Trash, so you can still recover it."
                 : "The edited image replaces the original file. This can't be undone."
@@ -271,10 +272,10 @@ extension ViewerModel {
                 if PhotosRoundTrip.isFromPhotos(url) {
                     showToast("Saved to Photos (Revert to Original there undoes it)", systemImage: "photo.on.rectangle")
                 } else {
-                    showToast("Saved \(url.lastPathComponent)", systemImage: "checkmark.circle")
+                    showToast("Saved \(url.named.lastPathComponent)", systemImage: "checkmark.circle")
                 }
             } catch {
-                showError("Couldn't save “\(url.lastPathComponent)”", error)
+                showError("Couldn't save “\(url.named.lastPathComponent)”", error)
             }
         }
     }
@@ -347,7 +348,7 @@ extension ViewerModel {
         window?.isDocumentEdited = hasUnsavedEdits
         fileDidChange(url)
         if let motionFailure {
-            showError("“\(url.lastPathComponent)” was saved, but its Live Photo motion couldn't be replaced with the edited one", motionFailure)
+            showError("“\(url.named.lastPathComponent)” was saved, but its Live Photo motion couldn't be replaced with the edited one", motionFailure)
         }
     }
 
@@ -375,16 +376,16 @@ extension ViewerModel {
                     continue
                 }
                 guard let format = inPlaceFormat(for: d, edits: e) else {
-                    failures.append("\(url.lastPathComponent): can't be saved in its own format")
+                    failures.append("\(url.named.lastPathComponent): can't be saved in its own format")
                     continue
                 }
                 if !PhotosRoundTrip.isFromPhotos(url), LiveFiles.shared.looksLive(url), PhotosLibrary.stillOnly(e) {
-                    failures.append("\(url.lastPathComponent): a Live Photo whose edits are for the still alone (save it on its own to choose)")
+                    failures.append("\(url.named.lastPathComponent): a Live Photo whose edits are for the still alone (save it on its own to choose)")
                     continue
                 }
                 try await writeEdits(url: url, decoded: d, edits: e, format: format)
             } catch {
-                failures.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                failures.append("\(url.named.lastPathComponent): \(error.localizedDescription)")
             }
         }
         return failures
@@ -426,13 +427,13 @@ extension ViewerModel {
             do {
                 try await PhotosLibrary.shared.ensureFile(url)
             } catch {
-                errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                errors.append("\(url.named.lastPathComponent): \(error.localizedDescription)")
                 progress(Double(i + 1) / Double(urls.count))
                 continue
             }
             let e = options.applyEdits ? (edits[url] ?? .identity) : .identity
             let cached = ImagePipeline.shared.cached(url, page: 0, hdr: hdr)
-            let name = (urls.count == 1 ? singleName : nil) ?? url.deletingPathExtension().lastPathComponent
+            let name = (urls.count == 1 ? singleName : nil) ?? url.named.deletingPathExtension().lastPathComponent
             do {
                 let out = try await Task.detached(priority: .userInitiated) { () async throws -> URL in
                     let d = try cached ?? ImageDecoder.decode(url: url, page: 0, allowHDR: hdr)
@@ -449,7 +450,7 @@ extension ViewerModel {
                 }.value
                 written.append(out)
             } catch {
-                errors.append("\(url.lastPathComponent): \(error.localizedDescription)")
+                errors.append("\(url.named.lastPathComponent): \(error.localizedDescription)")
             }
             progress(Double(i + 1) / Double(urls.count))
         }

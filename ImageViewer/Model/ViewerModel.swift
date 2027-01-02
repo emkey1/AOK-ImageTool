@@ -98,7 +98,7 @@ final class ViewerModel {
     // MARK: Source
     private(set) var folderURL: URL?
     private(set) var restrictedTo: Set<URL>?
-    private(set) var allItems: [ImageItem] = []
+    var allItems: [ImageItem] = []
     private(set) var items: [ImageItem] = []
     private(set) var currentIndex: Int?
     var selection: Set<URL> = []
@@ -339,6 +339,9 @@ final class ViewerModel {
     var toolbarRevision = 0
     /// Goes up when the library changes, for its albums in the sidebar.
     var libraryRevision = 0
+    /// Reads the names of the library's photos (see `loadLibraryNames`); goes up when the one showing got its name.
+    @ObservationIgnored var namesTask: Task<Void, Never>?
+    var namesRevision = 0
     /// Photos of the library whose saved edits this window has.
     @ObservationIgnored var libraryEditsTaken: Set<URL> = []
     @ObservationIgnored private var scanTask: Task<Void, Never>?
@@ -400,7 +403,8 @@ final class ViewerModel {
     var trimmedSearch: String { searchText.trimmingCharacters(in: .whitespacesAndNewlines) }
 
     var windowTitle: String {
-        currentItem?.name ?? folderURL?.lastPathComponent ?? "AOK-ImageTool"
+        _ = namesRevision
+        return currentItem?.shownName ?? folderURL?.lastPathComponent ?? "AOK-ImageTool"
     }
 
     var windowSubtitle: String {
@@ -624,6 +628,8 @@ final class ViewerModel {
         folderURL = folder.standardizedFileURL
         self.restrictedTo = restrictedTo
         expandedStacks = []
+        namesTask?.cancel()
+        namesTask = nil
         stackFront = StackFronts.load(in: folder)
         if !PhotosRoundTrip.isFromPhotos(folder) { RecentFolders.add(folder) }
         watchFolder()
@@ -703,7 +709,7 @@ final class ViewerModel {
                 }
             }
             openFolder(url, selecting: nil)
-            showToast("Opened “\(url.lastPathComponent)”", systemImage: "folder.badge.plus")
+            showToast("Opened “\(url.named.lastPathComponent)”", systemImage: "folder.badge.plus")
         }
         if let window { panel.beginSheetModal(for: window, completionHandler: handler) } else { handler(panel.runModal()) }
     }
@@ -736,19 +742,19 @@ final class ViewerModel {
         let library = libraryPlace
         // (Subfolders or hidden files just turned on or off: watched, or not, from now.)
         watchFolder()
+        if let library, restricted == nil {
+            scanTask = Task { await rescanLibrary(library, selecting: selecting) }
+            return
+        }
         scanTask = Task {
             let started = ContinuousClock.now
             let scanned = await Task.detached(priority: .userInitiated) { () -> [ImageItem] in
                 // Chosen files: just those (no need to read the folder, which may not even be allowed).
                 if let restricted { return restricted.compactMap(FolderScanner.item(for:)) }
-                if let library { return PhotosCatalog.shared.items(in: library, recursive: recursive) }
                 return (try? FolderScanner.scan(folder: folder, recursive: recursive, showHidden: hidden)) ?? []
             }.value
             guard !Task.isCancelled, folder == folderURL else { return }
-            isScanning = false
-            // A folder that takes a while to read is read again, for changes in it, a tenth of the time at most.
-            watcher.spacing = min(.seconds(60), (ContinuousClock.now - started) * 10)
-            photosWatcher.spacing = watcher.spacing
+            finishedScan(after: ContinuousClock.now - started)
             var dates: [URL: Date] = [:]
             var previousModified: [URL: Date] = [:]
             var ratings: [URL: Double] = [:]
@@ -763,12 +769,6 @@ final class ViewerModel {
             var currentChanged = false
             for item in scanned {
                 if let old = previousModified[item.url], old != item.modificationDate {
-                    // (Any change to a photo in the library is one to its date, a favorite too: `dropChangedFiles`
-                    // knows which were to the picture.)
-                    if library != nil {
-                        ThumbnailCache.shared.invalidate(item.url)
-                        continue
-                    }
                     ImagePipeline.shared.invalidate(item.url)
                     ThumbnailCache.shared.invalidate(item.url)
                     EditRenderer.shared.forget(item.url)
@@ -778,7 +778,6 @@ final class ViewerModel {
             if currentChanged { decoded = nil }
             allItems = scanned.map { item in
                 var item = item
-                if library != nil { return item }   // (it came with everything)
                 item.dateTaken = dates[item.url]
                 // (A file changed elsewhere is read again.)
                 if previousModified[item.url] == item.modificationDate {
@@ -789,12 +788,18 @@ final class ViewerModel {
             }
             // (The image now on screen: the user may have moved on while the folder was scanned.)
             applySortAndFilter(selecting: selecting ?? currentURL)
-            if library != nil { takeLibraryEdits() }
             if sortKey == .dateTaken { loadDatesTaken() }
             if sortKey == .dimensions { loadPixelCounts() }
             loadRatings()
             intelligence.itemsDidChange()
         }
+    }
+
+    func finishedScan(after time: Duration) {
+        isScanning = false
+        // A folder that takes a while to read is read again, for changes in it, a tenth of the time at most.
+        watcher.spacing = min(.seconds(60), time * 10)
+        photosWatcher.spacing = watcher.spacing
     }
 
     func applySortAndFilter(selecting target: URL? = nil) {
@@ -818,8 +823,10 @@ final class ViewerModel {
         items = stacked.items
         stacks = stacked.stacks
         stackOf = stacked.stackOf
-        let present = Set(items.map(\.url))
-        selection = selection.intersection(present)
+        if !selection.isEmpty {
+            let chosen = selection, present = Set(items.lazy.map(\.url).filter(chosen.contains))
+            if present.count != chosen.count { selection = present }
+        }
 
         if let keep, let idx = items.firstIndex(where: { $0.url == keep }) {
             currentIndex = idx
@@ -838,12 +845,14 @@ final class ViewerModel {
         if sortKey == .rating { loadRatings() }
         if sortKey == .dimensions { loadPixelCounts() }
         if sortKey == .quality { intelligence.ensureIndexed(reason: .quality) }
+        loadLibraryNames()
         applySortAndFilter()
     }
 
     private func searchTextDidChange(_ old: String) {
         let query = trimmedSearch
         if !query.isEmpty { intelligence.ensureIndexed(reason: .search) }
+        loadLibraryNames()
         if query != old.trimmingCharacters(in: .whitespacesAndNewlines) { applySortAndFilter() }
     }
 
@@ -1071,6 +1080,7 @@ final class ViewerModel {
     /// (not for the grid, which has no use for it).
     private func loadLibraryPhoto(_ url: URL, page: Int, hdr: Bool, thumbnail: CGImage?, rapid: Bool) {
         let looking = viewMode == .viewer
+        loadCurrentName(url)
         loadTask = Task {
             var shown = thumbnail
             if shown == nil { shown = await ThumbnailCache.shared.thumbnail(for: url, tier: .large) }
@@ -1244,11 +1254,11 @@ final class ViewerModel {
                     e.keyPhoto = nil
                     setEditsDictionary(url, e.isIdentity ? nil : e)
                     window?.isDocumentEdited = hasUnsavedEdits
-                    showError("Couldn't show the key photo of “\(url.lastPathComponent)”", KeyPhotos.Failure.notLive)
+                    showError("Couldn't show the key photo of “\(url.named.lastPathComponent)”", KeyPhotos.Failure.notLive)
                 }
                 return
             } catch {
-                showError("Couldn't show the key photo of “\(url.lastPathComponent)”", error)
+                showError("Couldn't show the key photo of “\(url.named.lastPathComponent)”", error)
                 return
             }
             if decoded === d { refreshDisplay() }
@@ -1531,6 +1541,9 @@ final class ViewerModel {
         setEditsDictionary(item.url, starting)
         window?.isDocumentEdited = hasUnsavedEdits
     }
+
+    /// One of the pictures this window is on: in its folder, and among the chosen ones when it shows only those.
+    func belongsHere(_ url: URL) -> Bool { isInFolder(url) && restrictedTo?.contains(url) ?? true }
 
     /// In the folder this window is on (or under it, with subfolders shown).
     private func isInFolder(_ url: URL) -> Bool {

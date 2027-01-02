@@ -190,6 +190,7 @@ final class IntelligenceModel {
         guard let viewer else { return }
         var result: [URL: String] = [:]
         for item in viewer.allItems {
+            if item.name.isEmpty, index[item.url] == nil { continue }   // (a photo in the library, its name not read)
             let raw = index[item.url]?.searchBlob(fileName: item.name) ?? item.name.lowercased()
             result[item.url] = Self.normalize(raw)
         }
@@ -738,7 +739,7 @@ final class IntelligenceModel {
 
     func savePlaygroundImage(from tempURL: URL) {
         guard let viewer, let folder = viewer.folderURL else { return }
-        let base = (viewer.currentURL?.deletingPathExtension().lastPathComponent ?? "Image") + " (Playground)"
+        let base = (viewer.currentURL?.named.deletingPathExtension().lastPathComponent ?? "Image") + " (Playground)"
         let ext = tempURL.pathExtension.isEmpty ? "heic" : tempURL.pathExtension
         let dest = ImageWriter.uniqueURL(in: viewer.currentURL?.deletingLastPathComponent() ?? folder, baseName: base, ext: ext)
         do {

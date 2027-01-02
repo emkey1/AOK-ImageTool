@@ -109,7 +109,7 @@ nonisolated enum MetadataFormatting {
         let props = decoded?.properties ?? [:]
 
         var file: [MetadataRow] = [
-            MetadataRow(label: "Name", value: item.name),
+            MetadataRow(label: "Name", value: item.shownName),
             MetadataRow(label: "Kind", value: item.kindDescription),
         ]
         if item.fileSize > 0 || !PhotosCatalog.isItem(item.url) { file.append(MetadataRow(label: "Size", value: fileSize(item.fileSize))) }

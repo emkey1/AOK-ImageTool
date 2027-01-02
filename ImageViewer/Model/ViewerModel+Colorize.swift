@@ -25,7 +25,7 @@ extension ViewerModel {
             ?? defaultFormat
         if e.hasTransparency && !format.supportsAlpha { format = .png }   // a cutout keeps its transparency
         let folder = copyFolder(for: url)
-        let name = url.deletingPathExtension().lastPathComponent + " (\(label))"
+        let name = url.named.deletingPathExtension().lastPathComponent + " (\(label))"
         showToast(working, systemImage: systemImage)
         Task {
             do {
@@ -61,7 +61,7 @@ extension ViewerModel {
             Task {
                 do {
                     try await self.writeOver(url: url, decoded: d, edits: e, format: format, transform: transform)
-                    self.showToast(replaced.isEmpty ? "Replaced “\(url.lastPathComponent)”" : replaced, systemImage: "checkmark.circle")
+                    self.showToast(replaced.isEmpty ? "Replaced “\(url.named.lastPathComponent)”" : replaced, systemImage: "checkmark.circle")
                     then?(url.standardizedFileURL)
                 } catch {
                     self.dismissToast()
@@ -73,7 +73,7 @@ extension ViewerModel {
         let live = LiveFiles.shared.looksLive(url)
         guard Prefs.confirmOverwrite || live else { return go() }
         let alert = NSAlert()
-        alert.messageText = "Replace “\(url.lastPathComponent)” with the \(label.lowercased()) version?"
+        alert.messageText = "Replace “\(url.named.lastPathComponent)” with the \(label.lowercased()) version?"
         alert.informativeText = (live ? "It's a Live Photo: the \(label.lowercased()) version is a still photo, and the motion is moved to the Trash. " : "")
             + (Prefs.trashOriginalOnSave
             ? "The original is moved to the Trash, so you can still recover it."
@@ -204,8 +204,8 @@ extension ViewerModel {
         }
         guard let url = currentURL, let d = decoded, d.url == url else { return }
         saveCopy(of: url, decoded: d, edits: currentEdits, label: "Colorized", undoName: "Colorize", defaultFormat: .heic,
-                 working: "Colorizing…", systemImage: "paintpalette", failure: "Couldn't colorize “\(url.lastPathComponent)”",
-                 operation: .colorize, replaced: "Colorized “\(url.lastPathComponent)”") {
+                 working: "Colorizing…", systemImage: "paintpalette", failure: "Couldn't colorize “\(url.named.lastPathComponent)”",
+                 operation: .colorize, replaced: "Colorized “\(url.named.lastPathComponent)”") {
             try await Colorizer.colorize($0)
         }
     }
@@ -226,10 +226,10 @@ extension ViewerModel {
                 extended.extendFill = fill.extendFill(try ExtendFillStore.save(fill.fill, folded: fill.headroom != nil))
                 saveCopy(of: url, decoded: d, edits: extended, label: "Extended", undoName: "Extend", defaultFormat: .heic,
                          working: "Saving the extended copy…", systemImage: "arrow.up.left.and.arrow.down.right",
-                         failure: "Couldn't extend “\(url.lastPathComponent)”") { $0 }
+                         failure: "Couldn't extend “\(url.named.lastPathComponent)”") { $0 }
             } catch {
                 dismissToast()
-                showError("Couldn't extend “\(url.lastPathComponent)”", error)
+                showError("Couldn't extend “\(url.named.lastPathComponent)”", error)
             }
         }
     }
@@ -257,8 +257,8 @@ extension ViewerModel {
         let working = Prefs.makesCopy(.fixBlur) ? "Fixing the blur…" : "Sharpening…"
         saveCopy(of: url, decoded: d, edits: currentEdits, label: "Sharpened", undoName: "Fix Blur", defaultFormat: .heic,
                  working: working, systemImage: "camera.metering.center.weighted",
-                 failure: "Couldn't fix the blur in “\(url.lastPathComponent)”",
-                 operation: .fixBlur, replaced: "Sharpened “\(url.lastPathComponent)”") {
+                 failure: "Couldn't fix the blur in “\(url.named.lastPathComponent)”",
+                 operation: .fixBlur, replaced: "Sharpened “\(url.named.lastPathComponent)”") {
             try await BlurFixer.fix($0, options) { fraction in
                 Task { @MainActor in
                     // (Only while it's working: a late update mustn't cover "Saved …".)
@@ -278,8 +278,8 @@ extension ViewerModel {
         let copy = Prefs.makesCopy(.blackAndWhite)
         saveCopy(of: url, decoded: d, edits: currentEdits, label: "Black & White", undoName: "Black & White", defaultFormat: .heic,
                  working: copy ? "Making a black and white copy…" : "Making it black and white…", systemImage: "circle.lefthalf.filled",
-                 failure: "Couldn't make “\(url.lastPathComponent)” black and white",
-                 operation: .blackAndWhite, replaced: "Made “\(url.lastPathComponent)” black and white") {
+                 failure: "Couldn't make “\(url.named.lastPathComponent)” black and white",
+                 operation: .blackAndWhite, replaced: "Made “\(url.named.lastPathComponent)” black and white") {
             guard let made = EditRenderer.shared.blackAndWhite($0, bw) else { throw ImageWriteError.finalizeFailed }
             return made
         }

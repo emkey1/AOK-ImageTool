@@ -45,6 +45,97 @@ extension ViewerModel {
         }
     }
 
+    // MARK: Listing
+
+    /// Whether the list needs its photos' names: to sort by them, or to find them.
+    private var needsNames: Bool { sortKey == .name || !trimmedSearch.isEmpty }
+
+    /// `rescan`, for the library: done away from the main thread, which is given only what's changed, since a library
+    /// can be a hundred times the size of a folder.
+    func rescanLibrary(_ place: PhotosCatalog.Place, selecting: URL?) async {
+        let started = ContinuousClock.now, folder = folderURL, before = allItems
+        let recursive = includeSubfolders, key = sortKey
+        let named = needsNames || before.first?.name.isEmpty == false
+        let listed = await Task.detached(priority: .userInitiated) { () -> (items: [ImageItem], changed: [URL], same: Bool) in
+            var items = PhotosCatalog.shared.items(in: place, recursive: recursive, named: named)
+            // (In order already, they take no time to sort.)
+            if key != .random, key != .quality { items = FolderScanner.sort(items, by: key, ascending: true) }
+            if items == before { return (items, [], true) }
+            let dates = Dictionary(before.map { ($0.url, $0.modificationDate) }, uniquingKeysWith: { a, _ in a })
+            return (items, items.filter { item in dates[item.url].map { $0 != item.modificationDate } ?? false }.map(\.url), false)
+        }.value
+        guard !Task.isCancelled, folder == folderURL else { return }
+        finishedScan(after: ContinuousClock.now - started)
+        // (Any change to a photo is one to its date, a favorite too: `dropChangedFiles` knows which were to the picture.)
+        for url in listed.changed { ThumbnailCache.shared.invalidate(url) }
+        if !listed.same || listed.items.isEmpty {
+            allItems = listed.items
+            var wanted = selecting ?? currentURL
+            // (Just opened. A URL remembered by a version that put the photo's name in it is still that photo's.)
+            if before.count < 2, let id = wanted.flatMap(PhotosCatalog.assetID) {
+                wanted = allItems.first { PhotosCatalog.assetID(of: $0.url) == id }?.url
+            }
+            applySortAndFilter(selecting: wanted ?? newest(in: place))
+            intelligence.itemsDidChange()
+        }
+        takeLibraryEdits()
+        loadLibraryNames()
+    }
+
+    /// Where the library opens: on its newest photo, as in Photos. (An album opens at its start.)
+    private func newest(in place: PhotosCatalog.Place) -> URL? {
+        switch place {
+        case .all, .smart: break
+        case .album, .list: return nil
+        }
+        func date(_ item: ImageItem) -> Date { (sortKey == .dateAdded ? item.dateAdded : nil) ?? item.creationDate ?? .distantPast }
+        return allItems.max { date($0) < date($1) }?.url
+    }
+
+    /// Names, when they're needed and haven't been read: the first time, a big library's take a while.
+    func loadLibraryNames() {
+        guard libraryPlace != nil, needsNames, namesTask == nil else { return }
+        let urls = allItems.filter(\.name.isEmpty).map(\.url)
+        guard !urls.isEmpty else { return }
+        let folder = folderURL
+        let report: @Sendable (Int) -> Void = { [weak self] n in
+            let model = self
+            guard urls.count > 2_000 else { return }
+            Task { @MainActor in
+                guard let model, model.namesTask != nil else { return }
+                model.showToast("Reading names from Photos: \(n.formatted()) of \(urls.count.formatted())", systemImage: "textformat")
+            }
+        }
+        namesTask = Task {
+            let names = await PhotosCatalog.shared.readNames(urls, progress: report)
+            namesTask = nil
+            guard !Task.isCancelled, folder == folderURL else { return }
+            let current = allItems, key = sortKey
+            let items = await Task.detached(priority: .userInitiated) {
+                let named = current.map { item in
+                    var item = item
+                    if item.name.isEmpty { item.name = names[item.url] ?? "" }
+                    return item
+                }
+                return key == .name ? FolderScanner.sort(named, by: key, ascending: true) : named
+            }.value
+            // (Listed again meanwhile: that list has the names read so far, and asks for the rest.)
+            guard folder == folderURL, allItems == current else { return loadLibraryNames() }
+            allItems = items
+            intelligence.itemsDidChange()
+            applySortAndFilter()
+        }
+    }
+
+    /// The name of the photo showing, for the title.
+    func loadCurrentName(_ url: URL) {
+        guard PhotosCatalog.shared.name(of: url) == nil else { return }
+        Task {
+            guard await PhotosCatalog.shared.readName(url) != nil, currentURL == url else { return }
+            namesRevision += 1
+        }
+    }
+
     /// Something changed in the library: photos edited elsewhere are read again, and the list with them.
     func libraryDidChange() {
         Task {
@@ -206,9 +297,9 @@ struct SharedPicture: Transferable {
     static func provider(for url: URL) -> NSItemProvider {
         guard PhotosCatalog.isItem(url) else { return NSItemProvider(object: url as NSURL) }
         let provider = NSItemProvider()
-        provider.suggestedName = url.deletingPathExtension().lastPathComponent
+        provider.suggestedName = url.named.deletingPathExtension().lastPathComponent
         // (A type of its own, by its name: dropped in a folder, it's given that type's extension.)
-        let type = UTType(filenameExtension: url.pathExtension) ?? .image
+        let type = UTType(filenameExtension: url.named.pathExtension) ?? .image
         provider.registerFileRepresentation(forTypeIdentifier: type.identifier, fileOptions: [], visibility: .all) { completion in
             Task { @MainActor in
                 do {
